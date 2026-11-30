@@ -84,7 +84,9 @@
 // own `#[cfg(not(target_arch = "wasm32"))]` inside this module. PP-WCT-1 Stage B
 // adds the wasm browser-fetch transport.
 mod inner {
-    use crate::plugins::modeling::definition_assets::{DefinitionAppExt, DefinitionWorldExt};
+    use crate::plugins::modeling::definition_assets::DefinitionWorldExt;
+    #[cfg(test)]
+    use crate::plugins::modeling::definition_assets::DefinitionAppExt;
     use std::{
         collections::{HashMap, HashSet},
         sync::{Arc, Mutex},

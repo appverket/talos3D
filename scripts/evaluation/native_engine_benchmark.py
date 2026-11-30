@@ -35,6 +35,8 @@ def main():
     parser.add_argument("--credentials", type=Path, required=True)
     parser.add_argument("--instance", required=True)
     parser.add_argument("--root", type=int, required=True)
+    parser.add_argument("--grip", choices=("center", "min-corner"), default="center",
+                        help="Pick the occurrence bounds corner for Move activation")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--replace-disposable-document", action="store_true", required=True)
     parser.add_argument("--repeat", type=int, default=3, choices=range(1, 11))
@@ -50,7 +52,7 @@ def main():
     args = parser.parse_args()
     report = {"schema": "talos.native_engine_benchmark.v1", "pass": False,
               "fixture_sha256": hashlib.sha256(args.project.read_bytes()).hexdigest(),
-              "declared_build": args.build_label, "camera": args.camera,
+              "declared_build": args.build_label, "camera": args.camera, "grip": args.grip,
               "budget_active_p95_ms": args.budget_ms, "yaw_drag": args.yaw_drag, "runs": []}
     client = Client(json.loads(args.credentials.read_text()))
     active_times = []
@@ -85,7 +87,8 @@ def main():
             time.sleep(0.35)  # Let the camera and selection-dependent chrome settle.
             observation = client.call("ux_observe")
             selected = next(e for e in observation["entities"] if e["element_id"] == args.root)
-            start = selected["screen_center"]
+            start = (selected["screen_bounds"]["min"] if args.grip == "min-corner"
+                     else selected["screen_center"])
             report["window"] = observation["window"]
             end = [start[0]+110, start[1]-35]
             if args.yaw_drag:
