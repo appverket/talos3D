@@ -1,5 +1,8 @@
 //! Bounded read projection shared by the property inspector and MCP. No stored
 //! explanation graph, prose-to-edit parser, geometry, or provider dependency.
+use crate::plugins::modeling::{
+    definition::DefinitionLookup, definition_assets::DefinitionWorldExt,
+};
 use crate::{
     authored_entity::BoxedEntity,
     capability_registry::{CapabilityRegistry, ElementClassAssignment},
@@ -9,7 +12,7 @@ use crate::{
         identity::ElementId,
         modeling::{
             assembly::{SemanticAssembly, SemanticRelation},
-            definition::{DefinitionRegistry, OverridePolicy, ParameterMutability},
+            definition::{OverridePolicy, ParameterMutability},
             dependency_graph::EntityDependencies,
             group::GroupMembers,
             occurrence::OccurrenceIdentity,
@@ -24,7 +27,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const MAX_ROWS: usize = 24;
 const MAX_TEXT: usize = 512;
@@ -241,7 +244,7 @@ pub fn explain_design(world: &World, element_id: u64) -> Result<DesignExplanatio
             // second obligation graph. This also exposes withdrawn host anchors
             // and legacy role identities after loading a newer concept pack.
             use crate::semantics::{
-                evaluate, PlanIntent, SemanticPlan, Verdict, WorldSemanticContext,
+                PlanIntent, SemanticPlan, Verdict, WorldSemanticContext, evaluate,
             };
             let claim = SemanticPlan::none().with(PlanIntent::AssignConcept {
                 entity: ElementId(element_id),
@@ -307,7 +310,7 @@ pub fn explain_design(world: &World, element_id: u64) -> Result<DesignExplanatio
         }
     }
     if let Some(identity) = entity.get::<OccurrenceIdentity>() {
-        if let Some(registry) = world.get_resource::<DefinitionRegistry>() {
+        if let Some(registry) = world.try_definitions() {
             if let Some(definition) = registry.get(&identity.definition_id) {
                 source.add("Reusable source", &definition.name, json!({"definition_id":identity.definition_id,"version":definition.definition_version,"occurrence_version":identity.definition_version,"next_tool":"definition.explain"}));
                 // Resolve through the existing authority, never infer parameter values.
@@ -541,7 +544,7 @@ pub fn explain_design(world: &World, element_id: u64) -> Result<DesignExplanatio
     }
     if let Some(identity) = entity.get::<OccurrenceIdentity>() {
         if world
-            .get_resource::<DefinitionRegistry>()
+            .try_definitions()
             .is_some_and(|r| r.get(&identity.definition_id).is_some())
         {
             evidence.add("Reusable source context", "Inspect the Definition for its source evidence and limits; these do not establish this instance's claims.", json!({"definition_id":identity.definition_id,"next_tool":"definition.explain","scope":"context_only_not_inherited_claim_grounding"}));
@@ -747,43 +750,59 @@ mod tests {
         });
         world.spawn((ElementId(6), identity));
         let root = explain_design(&world, 2).unwrap();
-        assert!(root.sections[1]
-            .rows
-            .iter()
-            .any(|r| r.details["authority"] == "semantic_intent" && r.details["value"] == 4));
-        assert!(root.sections[1]
-            .rows
-            .iter()
-            .any(|r| r.details["authority"] == "setting_out_contract"
-                && r.details["contract"]["revision"] == 1));
-        assert!(root.sections[0]
-            .rows
-            .iter()
-            .any(|r| r.details["child_element_id"] == 3));
+        assert!(
+            root.sections[1]
+                .rows
+                .iter()
+                .any(|r| r.details["authority"] == "semantic_intent" && r.details["value"] == 4)
+        );
+        assert!(
+            root.sections[1]
+                .rows
+                .iter()
+                .any(|r| r.details["authority"] == "setting_out_contract"
+                    && r.details["contract"]["revision"] == 1)
+        );
+        assert!(
+            root.sections[0]
+                .rows
+                .iter()
+                .any(|r| r.details["child_element_id"] == 3)
+        );
         let child = explain_design(&world, 3).unwrap();
-        assert!(child.sections[4]
-            .rows
-            .iter()
-            .any(|r| r.details["scope"] == "parent_context_not_local_obligation"));
+        assert!(
+            child.sections[4]
+                .rows
+                .iter()
+                .any(|r| r.details["scope"] == "parent_context_not_local_obligation")
+        );
         let opening = explain_design(&world, 5).unwrap();
-        assert!(opening.sections[2]
-            .rows
-            .iter()
-            .any(|r| r.details["element_id"] == 6 && r.details["role"] == "opening_driver"));
+        assert!(
+            opening.sections[2]
+                .rows
+                .iter()
+                .any(|r| r.details["element_id"] == 6 && r.details["role"] == "opening_driver")
+        );
         let host = explain_design(&world, 1).unwrap();
-        assert!(host.sections[1]
-            .rows
-            .iter()
-            .any(|r| r.details["element_id"] == 2
-                && r.details["authority"] == "setting_out_contract"));
-        assert!(host.sections[0]
-            .rows
-            .iter()
-            .any(|r| r.details["element_id"] == 3 && r.details["relationship"] == "member_of"));
-        assert!(host.sections[2]
-            .rows
-            .iter()
-            .any(|r| r.details["element_id"] == 5));
+        assert!(
+            host.sections[1]
+                .rows
+                .iter()
+                .any(|r| r.details["element_id"] == 2
+                    && r.details["authority"] == "setting_out_contract")
+        );
+        assert!(
+            host.sections[0]
+                .rows
+                .iter()
+                .any(|r| r.details["element_id"] == 3 && r.details["relationship"] == "member_of")
+        );
+        assert!(
+            host.sections[2]
+                .rows
+                .iter()
+                .any(|r| r.details["element_id"] == 5)
+        );
         assert_eq!(
             world.resource::<History>().revision_token(),
             root.model_revision.unwrap()
@@ -812,10 +831,12 @@ mod tests {
         let result = explain_design(&world, 1).unwrap();
         assert_eq!(result.sections[4].rows.len(), MAX_ROWS);
         assert_eq!(result.sections[4].omitted, 6);
-        assert!(result.sections[4]
-            .rows
-            .iter()
-            .all(|r| r.text.chars().count() < 540));
+        assert!(
+            result.sections[4]
+                .rows
+                .iter()
+                .all(|r| r.text.chars().count() < 540)
+        );
         assert_eq!(world.resource::<History>().revision_token(), revision);
         assert_eq!(
             world
@@ -873,9 +894,9 @@ mod tests {
     fn resolved_controls_use_definition_authority_and_override_policy() {
         let mut world = world();
         let definition: Definition = serde_json::from_value(json!({"id":"fixture","name":"Fixture","definition_kind":"Solid","definition_version":1,"interface":{"parameters":[{"name":"width","param_type":"Numeric","default_value":1.0,"override_policy":"Overridable"},{"name":"constant","param_type":"Numeric","default_value":0.1,"override_policy":"Locked"}]},"body":{},"domain_data":{}})).unwrap();
-        let mut definitions = DefinitionRegistry::default();
+        let mut definitions = DefinitionSnapshot::default();
         definitions.insert(definition);
-        world.insert_resource(definitions);
+        world.replace_definitions(definitions);
         let mut identity = OccurrenceIdentity::new(DefinitionId("fixture".into()), 1);
         identity.overrides.set("width", json!(1.2f32 as f64));
         world.spawn((ElementId(4), identity));

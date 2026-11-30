@@ -21,6 +21,10 @@
 //! through `&World` accessors and returns owned data. World mutation
 //! lives in slice B2.
 
+use crate::plugins::modeling::{
+    definition::DefinitionLookup, definition_assets::DefinitionWorldExt,
+};
+
 use bevy::{ecs::world::EntityRef, prelude::*};
 
 use crate::plugins::{
@@ -1056,7 +1060,7 @@ pub fn materialize_self_root_templates_for_occurrences(world: &mut World) {
         crate::plugins::modeling::definition::DefinitionId,
         crate::plugins::modeling::definition::Definition,
     > = {
-        let registry = world.resource::<crate::plugins::modeling::definition::DefinitionRegistry>();
+        let registry = world.definitions();
         snapshots
             .iter()
             .filter_map(|(_, def_id)| {
@@ -1299,11 +1303,13 @@ mod tests {
         // The source assembly (`elem(1)`) must not appear in the
         // external memberships list — adapter handles self-retarget on
         // its own through the replace-source policy.
-        assert!(input
-            .external_graph
-            .memberships
-            .iter()
-            .all(|m| m.assembly_id != elem(1)));
+        assert!(
+            input
+                .external_graph
+                .memberships
+                .iter()
+                .all(|m| m.assembly_id != elem(1))
+        );
     }
 
     #[test]
@@ -1404,11 +1410,12 @@ mod tests {
         // 2 members -> 2 child slots.
         assert_eq!(out.plan.declared_slot_ids().len(), 2);
         // Replace-source self-retarget is recorded.
-        assert!(out
-            .migration_diff
-            .retargeted_assemblies
-            .iter()
-            .any(|r| r.assembly_id == elem(1)));
+        assert!(
+            out.migration_diff
+                .retargeted_assemblies
+                .iter()
+                .any(|r| r.assembly_id == elem(1))
+        );
         // Capability projection is missing descriptor metadata, so a
         // warning is recorded — gather does NOT fill descriptor info.
         assert!(out.migration_diff.warnings.iter().any(|w| matches!(
@@ -2109,11 +2116,13 @@ mod tests {
         // The boundary-spanning relation is *also* in
         // `external_graph.relations` so the migration diff's
         // `retargeted_relations` rule still fires for it.
-        assert!(input
-            .external_graph
-            .relations
-            .iter()
-            .any(|r| r.relation_id == elem(32)));
+        assert!(
+            input
+                .external_graph
+                .relations
+                .iter()
+                .any(|r| r.relation_id == elem(32))
+        );
 
         // The relation parameters should be preserved verbatim on the
         // internal snapshot.
@@ -2406,10 +2415,12 @@ mod tests {
                 .get("needs_room"),
             Some(&ExternalRelationClassification::RequiredContext),
         );
-        assert!(!input
-            .relation_classification
-            .by_descriptor
-            .contains_key("ad_hoc"));
+        assert!(
+            !input
+                .relation_classification
+                .by_descriptor
+                .contains_key("ad_hoc")
+        );
         // `default_unknown` stays None — unknown descriptors must
         // surface as warnings, not silently classify.
         assert!(input.relation_classification.default_unknown.is_none());
@@ -2684,11 +2695,11 @@ mod tests {
         defs: Vec<crate::plugins::modeling::definition::Definition>,
     ) -> World {
         let mut world = world_with_allocator();
-        let mut registry = crate::plugins::modeling::definition::DefinitionRegistry::default();
+        let mut registry = crate::plugins::modeling::definition::DefinitionSnapshot::default();
         for def in defs {
             registry.insert(def);
         }
-        world.insert_resource(registry);
+        world.replace_definitions(registry);
         world
     }
 
@@ -2707,9 +2718,9 @@ mod tests {
         let mut def = crate::plugins::definition_authoring::blank_definition("DoorProto");
         def.id = def_id.clone();
         def = def.with_relation_templates(vec![self_root_template("self_marker", elem(30))]);
-        let mut registry = crate::plugins::modeling::definition::DefinitionRegistry::default();
+        let mut registry = crate::plugins::modeling::definition::DefinitionSnapshot::default();
         registry.insert(def);
-        world.insert_resource(registry);
+        world.replace_definitions(registry);
         spawn_occurrence(&mut world, elem(500), &def_id.0);
 
         materialize_self_root_templates_for_occurrences(&mut world);
@@ -2728,9 +2739,9 @@ mod tests {
         let mut def = crate::plugins::definition_authoring::blank_definition("DoorProto");
         def.id = def_id.clone();
         def = def.with_relation_templates(vec![self_root_template("self_marker", elem(30))]);
-        let mut registry = crate::plugins::modeling::definition::DefinitionRegistry::default();
+        let mut registry = crate::plugins::modeling::definition::DefinitionSnapshot::default();
         registry.insert(def);
-        world.insert_resource(registry);
+        world.replace_definitions(registry);
         spawn_occurrence(&mut world, elem(500), &def_id.0);
 
         materialize_self_root_templates_for_occurrences(&mut world);
@@ -2756,10 +2767,10 @@ mod tests {
         let mut b = crate::plugins::definition_authoring::blank_definition("B");
         b.id = def_b.clone();
         b = b.with_relation_templates(vec![self_root_template("b_marker", elem(31))]);
-        let mut registry = crate::plugins::modeling::definition::DefinitionRegistry::default();
+        let mut registry = crate::plugins::modeling::definition::DefinitionSnapshot::default();
         registry.insert(a);
         registry.insert(b);
-        world.insert_resource(registry);
+        world.replace_definitions(registry);
         spawn_occurrence(&mut world, elem(500), &def_a.0);
         spawn_occurrence(&mut world, elem(501), &def_b.0);
         spawn_occurrence(&mut world, elem(502), &def_a.0); // second of A
@@ -2785,8 +2796,8 @@ mod tests {
     fn materialize_system_skips_occurrence_whose_definition_is_missing() {
         let mut world = world_with_allocator();
         // Empty registry — Occurrence's definition won't resolve.
-        let registry = crate::plugins::modeling::definition::DefinitionRegistry::default();
-        world.insert_resource(registry);
+        let registry = crate::plugins::modeling::definition::DefinitionSnapshot::default();
+        world.replace_definitions(registry);
         spawn_occurrence(&mut world, elem(500), "ghost.def");
 
         // Should not panic; just skip.
@@ -2802,9 +2813,9 @@ mod tests {
         let mut def = crate::plugins::definition_authoring::blank_definition("SlotOnly");
         def.id = def_id.clone();
         def = def.with_relation_templates(vec![slot_self_template("hosts", "frame", elem(30))]);
-        let mut registry = crate::plugins::modeling::definition::DefinitionRegistry::default();
+        let mut registry = crate::plugins::modeling::definition::DefinitionSnapshot::default();
         registry.insert(def);
-        world.insert_resource(registry);
+        world.replace_definitions(registry);
         spawn_occurrence(&mut world, elem(500), &def_id.0);
 
         materialize_self_root_templates_for_occurrences(&mut world);

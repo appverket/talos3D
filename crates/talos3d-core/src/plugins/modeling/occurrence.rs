@@ -5,10 +5,16 @@
 //! and an `OccurrenceClassification` (dirty flag). The ECS evaluation
 //! systems consume these components to produce geometry.
 
+#[cfg(test)]
+use super::{definition::DefinitionSnapshot, definition_assets::DefinitionAppExt};
+
+use crate::plugins::modeling::{
+    definition::DefinitionLookup, definition_assets::DefinitionWorldExt,
+};
+
 use std::{
     any::Any,
     collections::{HashMap, HashSet, VecDeque},
-    sync::Arc,
 };
 
 use bevy::prelude::*;
@@ -22,23 +28,23 @@ use crate::{
     },
     capability_registry::{AuthoredEntityFactory, FaceId},
     plugins::{
-        commands::{apply_mesh_primitive, despawn_by_element_id},
+        commands::despawn_by_element_id,
         hosting_contracts::{HostedInteractionKind, HostingContractKindId},
         identity::ElementId,
         layers::LayerAssignment,
         materials::{
-            material_assignment_from_value, material_assignment_option_from_value,
-            MaterialAssignment,
+            MaterialAssignment, material_assignment_from_value,
+            material_assignment_option_from_value,
         },
         modeling::{
             definition::{
                 AxisRef, BodyExpr, ChildSlotDef, ConstraintSeverity, Definition, DefinitionId,
-                DefinitionRegistry, DefinitionVersion, EvaluatorDecl, GeometryParamsHash,
-                OverrideMap, ParamType, RepresentationKind, ResolvedParam, SlotCount, SlotLayout,
-                SlotMultiplicity, TransformBinding,
+                DefinitionVersion, EvaluatorDecl, GeometryParamsHash, OverrideMap, ParamType,
+                RepresentationKind, ResolvedParam, SlotCount, SlotLayout, SlotMultiplicity,
+                TransformBinding,
             },
             mesh_generation::{NeedsMesh, PrimitiveMaterial},
-            primitive_trait::Primitive,
+            primitive_trait::{MeshGenerator, Primitive},
             primitives::ShapeRotation,
             profile::{Profile2d, ProfileExtrusion},
         },
@@ -386,7 +392,7 @@ impl MeshCacheKey {
 #[derive(Debug, Clone, Resource)]
 pub struct RepresentationCache {
     capacity: usize,
-    entries: HashMap<MeshCacheKey, Arc<Handle<Mesh>>>,
+    entries: HashMap<MeshCacheKey, Handle<Mesh>>,
     lru: VecDeque<MeshCacheKey>,
 }
 
@@ -421,21 +427,13 @@ impl RepresentationCache {
         self.entries.contains_key(key)
     }
 
-    pub fn get(&mut self, key: &MeshCacheKey) -> Option<Arc<Handle<Mesh>>> {
+    pub fn get(&mut self, key: &MeshCacheKey) -> Option<Handle<Mesh>> {
         let handle = self.entries.get(key).cloned()?;
         self.touch(key);
         Some(handle)
     }
 
-    pub fn insert(&mut self, key: MeshCacheKey, handle: Handle<Mesh>) -> Arc<Handle<Mesh>> {
-        self.insert_shared(key, Arc::new(handle))
-    }
-
-    pub fn insert_shared(
-        &mut self,
-        key: MeshCacheKey,
-        handle: Arc<Handle<Mesh>>,
-    ) -> Arc<Handle<Mesh>> {
+    pub fn insert(&mut self, key: MeshCacheKey, handle: Handle<Mesh>) -> Handle<Mesh> {
         if self.capacity == 0 {
             self.clear();
             return handle;
@@ -682,7 +680,7 @@ impl AuthoredEntity for OccurrenceSnapshot {
             scale: self.scale,
         };
 
-        let result = world.resource_scope(|world, registry: Mut<DefinitionRegistry>| {
+        let result = world.definition_scope(|world, registry| {
             render_occurrence(
                 world,
                 &registry,
@@ -721,11 +719,7 @@ impl AuthoredEntity for OccurrenceSnapshot {
             return;
         };
 
-        let dirty = classify_occurrence_snapshot_change(
-            world.resource::<DefinitionRegistry>(),
-            self,
-            previous,
-        );
+        let dirty = classify_occurrence_snapshot_change(&world.definitions(), self, previous);
         let material_dirty = dirty.material_dirty;
 
         let entity = crate::plugins::commands::find_entity_by_element_id(world, self.element_id);
@@ -734,10 +728,7 @@ impl AuthoredEntity for OccurrenceSnapshot {
         let cached_pose = dirty.transform_dirty
             && !dirty.mesh_dirty
             && entity.is_some_and(|e| {
-                world.get::<LocalOccurrenceMesh>(e).is_some()
-                    && world.get::<Mesh3d>(e).is_some()
-                    && world.get::<ProfileExtrusion>(e).is_none()
-                    && world.get::<NeedsEval>(e).is_none()
+                world.get::<RetainedOccurrence>(e).is_some() && world.get::<NeedsEval>(e).is_none()
             });
         if (dirty.mesh_dirty || dirty.transform_dirty) && !cached_pose {
             self.apply_to(world);
@@ -745,7 +736,7 @@ impl AuthoredEntity for OccurrenceSnapshot {
             let mut entity_mut = world.entity_mut(entity);
             if cached_pose {
                 let pose = self.preview_transform().unwrap();
-                entity_mut.insert((pose, GlobalTransform::from(pose)));
+                entity_mut.insert((OccurrencePlacement(pose), pose, GlobalTransform::from(pose)));
             }
             entity_mut.insert((self.identity.clone(), Name::new(self.label.clone())));
             if let Some(mut classification) = entity_mut.get_mut::<OccurrenceClassification>() {
@@ -760,7 +751,7 @@ impl AuthoredEntity for OccurrenceSnapshot {
             if let (Some(entity), Ok(definition)) = (
                 crate::plugins::commands::find_entity_by_element_id(world, self.element_id),
                 world
-                    .resource::<DefinitionRegistry>()
+                    .definitions()
                     .effective_definition(&self.identity.definition_id),
             ) {
                 apply_occurrence_material_assignment(world, entity, &definition, &self.identity);
@@ -802,7 +793,7 @@ impl AuthoredEntity for OccurrenceSnapshot {
 }
 
 fn classify_occurrence_snapshot_change(
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     next: &OccurrenceSnapshot,
     previous: &OccurrenceSnapshot,
 ) -> OccurrenceClassification {
@@ -831,7 +822,7 @@ fn classify_occurrence_snapshot_change(
 }
 
 fn classify_override_map_change(
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     next: &OccurrenceIdentity,
     previous: &OccurrenceIdentity,
     dirty: &mut OccurrenceClassification,
@@ -892,10 +883,15 @@ impl AuthoredEntityFactory for OccurrenceFactory {
         let element_id = *entity_ref.get::<ElementId>()?;
         let mut identity = entity_ref.get::<OccurrenceIdentity>()?.clone();
         let live = entity_ref.get::<MaterialAssignment>().cloned();
-        let inherited = world
-            .get_resource::<DefinitionRegistry>()
-            .and_then(|r| r.effective_definition(&identity.definition_id).ok())
-            .and_then(|d| definition_material_assignment(&d));
+        let inherited = entity_ref
+            .get::<InheritedOccurrenceMaterial>()
+            .map(|cached| cached.0.clone())
+            .unwrap_or_else(|| {
+                world
+                    .try_definitions()
+                    .and_then(|r| r.effective_definition(&identity.definition_id).ok())
+                    .and_then(|d| definition_material_assignment(&d))
+            });
         let expected = identity.material_override.clone().or(inherited.clone());
         if live != expected {
             identity.material_override = if live == inherited { None } else { live };
@@ -905,8 +901,9 @@ impl AuthoredEntityFactory for OccurrenceFactory {
             .map(|name| name.as_str().to_string())
             .unwrap_or_else(|| "Occurrence".to_string());
         let transform = entity_ref
-            .get::<bevy::prelude::Transform>()
-            .copied()
+            .get::<OccurrencePlacement>()
+            .map(|p| p.0)
+            .or_else(|| entity_ref.get::<Transform>().copied())
             .unwrap_or_default();
         Some(
             OccurrenceSnapshot {
@@ -981,68 +978,18 @@ impl AuthoredEntityFactory for OccurrenceFactory {
     }
 
     fn draw_selection(&self, world: &World, entity: Entity, gizmos: &mut Gizmos, color: Color) {
-        let Some(owner) = world.get::<ElementId>(entity).copied() else {
-            return;
-        };
-
-        if let Some((extrusion, rotation)) =
-            world.get::<ProfileExtrusion>(entity).map(|extrusion| {
-                (
-                    extrusion,
-                    world
-                        .get::<ShapeRotation>(entity)
-                        .copied()
-                        .unwrap_or_default(),
-                )
-            })
-        {
-            extrusion.draw_wireframe(gizmos, rotation.0, color);
-        }
-
-        let mut drew_generated = false;
-        let mut query = world
-            .try_query::<(
-                &GeneratedOccurrencePart,
-                &ProfileExtrusion,
-                Option<&ShapeRotation>,
-            )>()
-            .unwrap();
-        for (generated, extrusion, rotation) in query.iter(world) {
-            if generated.owner != owner {
-                continue;
-            }
-            extrusion.draw_wireframe(gizmos, rotation.copied().unwrap_or_default().0, color);
-            drew_generated = true;
-        }
-
-        if drew_generated {
-            if let Some(bounds) = occurrence_generated_bounds(world, owner) {
-                draw_occurrence_bounds(gizmos, bounds, color.with_alpha(0.55));
+        if let Some(owner) = world.get::<ElementId>(entity) {
+            if let Some(bounds) = occurrence_generated_bounds(world, *owner) {
+                draw_occurrence_bounds(gizmos, bounds, color);
             }
         }
     }
 
     fn selection_line_count(&self, world: &World, entity: Entity) -> usize {
-        let Some(owner) = world.get::<ElementId>(entity).copied() else {
-            return 0;
-        };
-        let mut count = world
-            .get::<ProfileExtrusion>(entity)
-            .map(ProfileExtrusion::wireframe_line_count)
-            .unwrap_or(0);
-        let mut query = world
-            .try_query::<(&GeneratedOccurrencePart, &ProfileExtrusion)>()
-            .unwrap();
-        for (generated, extrusion) in query.iter(world) {
-            if generated.owner == owner {
-                count += extrusion.wireframe_line_count();
-            }
-        }
-        if count > 0 {
-            count + 12
-        } else {
-            0
-        }
+        world
+            .get::<ElementId>(entity)
+            .and_then(|id| occurrence_generated_bounds(world, *id))
+            .map_or(0, |_| 12)
     }
 
     fn collect_delete_dependencies(
@@ -1101,40 +1048,65 @@ pub(crate) fn all_occurrence_generated_bounds(world: &World) -> HashMap<ElementI
             })
             .or_insert(value);
     };
-    if let Some(mut query) = world.try_query::<(
+    if let Some(mut query) = world.try_query_filtered::<(
         &GeneratedOccurrencePart,
         &ProfileExtrusion,
         Option<&ShapeRotation>,
-    )>() {
+    ), Without<ChildOf>>()
+    {
         for (part, extrusion, rotation) in query.iter(world) {
             if let Some(value) = extrusion.bounds(rotation.copied().unwrap_or_default().0) {
                 include(part.owner, value);
             }
         }
     }
-    if let Some(mut query) = world.try_query::<(
+    if let Some(mut query) = world.try_query_filtered::<(
         &GeneratedOccurrencePart,
         &bevy::camera::primitives::Aabb,
         &GlobalTransform,
-    )>() {
+    ), Without<ChildOf>>()
+    {
         for (part, aabb, transform) in query.iter(world) {
             include(part.owner, aabb_to_entity_bounds(aabb, transform));
         }
     }
-    if let Some(mut query) = world.try_query::<(
-        &ElementId,
-        &OccurrenceIdentity,
-        &bevy::camera::primitives::Aabb,
-        &GlobalTransform,
-    )>() {
-        for (owner, _, aabb, transform) in query.iter(world) {
-            include(*owner, aabb_to_entity_bounds(aabb, transform));
+    if let Some(mut query) = world.try_query::<(Entity, &ElementId, &OccurrenceIdentity)>() {
+        for (entity, owner, _) in query.iter(world) {
+            if let (Some(local), Some(pose)) = (
+                world.get::<OccurrenceLocalBounds>(entity),
+                world.get::<Transform>(entity),
+            ) {
+                include(
+                    *owner,
+                    aabb_to_entity_bounds(
+                        &bevy::camera::primitives::Aabb::from_min_max(local.0.min, local.0.max),
+                        &GlobalTransform::from(*pose),
+                    ),
+                );
+            } else if let (Some(aabb), Some(global)) = (
+                world.get::<bevy::camera::primitives::Aabb>(entity),
+                world.get::<GlobalTransform>(entity),
+            ) {
+                include(*owner, aabb_to_entity_bounds(aabb, global));
+            }
         }
     }
     bounds
 }
 
 pub(crate) fn occurrence_generated_bounds(world: &World, owner: ElementId) -> Option<EntityBounds> {
+    if let Some(entity) = crate::plugins::commands::find_entity_by_element_id_readonly(world, owner)
+    {
+        if let (Some(bounds), Some(pose)) = (
+            world.get::<OccurrenceLocalBounds>(entity),
+            world.get::<Transform>(entity),
+        ) {
+            return Some(aabb_to_entity_bounds(
+                &bevy::camera::primitives::Aabb::from_min_max(bounds.0.min, bounds.0.max),
+                &GlobalTransform::from(*pose),
+            ));
+        }
+    }
     let mut min = Vec3::splat(f32::MAX);
     let mut max = Vec3::splat(f32::MIN);
     let mut any = false;
@@ -1254,12 +1226,12 @@ fn draw_occurrence_bounds(gizmos: &mut Gizmos, bounds: EntityBounds, color: Colo
 /// consumer even though only the leaf's version was bumped.
 fn drain_changed_with_dependents(
     changed: &mut ChangedDefinitions,
-    registry: Option<&DefinitionRegistry>,
+    registry: Option<&dyn crate::plugins::modeling::definition::DefinitionLookup>,
     representation_cache: &mut RepresentationCache,
 ) -> HashSet<DefinitionId> {
     let ids = changed.drain();
     let ids = match registry {
-        Some(registry) if !ids.is_empty() => registry.with_dependents(ids),
+        Some(registry) if !ids.is_empty() => registry.with_dependents(&ids),
         _ => ids.into_iter().collect(),
     };
     for id in &ids {
@@ -1271,12 +1243,15 @@ fn drain_changed_with_dependents(
 /// Mark all occurrences of changed definitions as needing re-evaluation.
 pub fn propagate_definition_changes(
     mut changed: ResMut<ChangedDefinitions>,
-    registry: Option<Res<DefinitionRegistry>>,
+    registry: Option<crate::plugins::modeling::definition_assets::DefinitionRead>,
     mut representation_cache: ResMut<RepresentationCache>,
     mut query: Query<(&OccurrenceIdentity, &mut OccurrenceClassification)>,
 ) {
-    let ids =
-        drain_changed_with_dependents(&mut changed, registry.as_deref(), &mut representation_cache);
+    let ids = drain_changed_with_dependents(
+        &mut changed,
+        registry.as_ref().map(|r| r as &dyn DefinitionLookup),
+        &mut representation_cache,
+    );
     if ids.is_empty() {
         return;
     }
@@ -1290,13 +1265,16 @@ pub fn propagate_definition_changes(
 /// Full-entity variant that can insert the `NeedsEval` marker.
 pub fn propagate_definition_changes_with_commands(
     mut changed: ResMut<ChangedDefinitions>,
-    registry: Option<Res<DefinitionRegistry>>,
+    registry: Option<crate::plugins::modeling::definition_assets::DefinitionRead>,
     mut representation_cache: ResMut<RepresentationCache>,
     query: Query<(Entity, &OccurrenceIdentity)>,
     mut commands: Commands,
 ) {
-    let ids =
-        drain_changed_with_dependents(&mut changed, registry.as_deref(), &mut representation_cache);
+    let ids = drain_changed_with_dependents(
+        &mut changed,
+        registry.as_ref().map(|r| r as &dyn DefinitionLookup),
+        &mut representation_cache,
+    );
     if ids.is_empty() {
         return;
     }
@@ -1330,33 +1308,33 @@ pub fn evaluate_occurrences(world: &mut World) {
     if occurrences.is_empty() {
         return;
     }
-    // Definitions can contain large frozen meshes. Only snapshot the registry
-    // when an occurrence actually needs evaluation, never on navigation frames.
-    let registry = world.resource::<DefinitionRegistry>().clone();
-    for (entity, element_id, identity, transform) in occurrences {
-        if let Err(error) =
-            render_occurrence(world, &registry, element_id, &identity, transform, None)
-        {
-            warn!(
-                "Failed to re-evaluate occurrence {} from definition '{}': {}",
-                element_id.0, identity.definition_id, error
-            );
-            cleanup_generated_occurrence_parts(world, element_id);
-            clear_occurrence_root_geometry(world, entity);
-            if let Ok(mut entity_mut) = world.get_entity_mut(entity) {
-                entity_mut.insert((identity.clone(), transform));
+    // Borrow native assets while materializing; never copy the whole catalog.
+    world.definition_scope(|world, registry| {
+        for (entity, element_id, identity, transform) in occurrences {
+            if let Err(error) =
+                render_occurrence(world, &registry, element_id, &identity, transform, None)
+            {
+                warn!(
+                    "Failed to re-evaluate occurrence {} from definition '{}': {}",
+                    element_id.0, identity.definition_id, error
+                );
+                cleanup_generated_occurrence_parts(world, element_id);
+                clear_occurrence_root_geometry(world, entity);
+                if let Ok(mut entity_mut) = world.get_entity_mut(entity) {
+                    entity_mut.insert((identity.clone(), transform));
+                }
             }
-        }
 
-        if let Ok(mut entity_mut) = world.get_entity_mut(entity) {
-            entity_mut.remove::<NeedsEval>();
-            if let Some(mut classification) = entity_mut.get_mut::<OccurrenceClassification>() {
-                classification.clear_all();
-            } else {
-                entity_mut.insert(OccurrenceClassification::clean());
+            if let Ok(mut entity_mut) = world.get_entity_mut(entity) {
+                entity_mut.remove::<NeedsEval>();
+                if let Some(mut classification) = entity_mut.get_mut::<OccurrenceClassification>() {
+                    classification.clear_all();
+                } else {
+                    entity_mut.insert(OccurrenceClassification::clean());
+                }
             }
         }
-    }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1387,7 +1365,7 @@ pub(crate) struct CompoundSlotOccurrenceContext {
 /// for that child, so consumers can preview or inspect the same occurrence a
 /// compound instance would generate instead of falling back to child defaults.
 pub(crate) fn resolve_compound_slot_occurrence_context(
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     root_definition_id: &DefinitionId,
     slot_path: &str,
 ) -> Result<CompoundSlotOccurrenceContext, String> {
@@ -1400,7 +1378,7 @@ pub(crate) fn resolve_compound_slot_occurrence_context(
 }
 
 pub(crate) fn resolve_compound_slot_occurrence_context_with_root_overrides(
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     root_definition_id: &DefinitionId,
     root_overrides: &OverrideMap,
     slot_path: &str,
@@ -1451,11 +1429,25 @@ pub(crate) fn resolve_compound_slot_occurrence_context_with_root_overrides(
 }
 
 #[derive(Component)]
-struct LocalOccurrenceMesh;
+struct RetainedOccurrence;
+
+/// Authored placement. Bevy Transform is presentation state and can temporarily
+/// differ during a shared-plan preview; capturing history must never read it.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct OccurrencePlacement(pub Transform);
+
+/// Derived aggregate bounds in the occurrence frame, computed only on evaluation.
+#[derive(Component, Debug, Clone)]
+struct OccurrenceLocalBounds(EntityBounds);
+
+/// Definition-derived material binding, refreshed at evaluation boundaries.
+/// Snapshot capture must not clone/evaluate a potentially large Definition body.
+#[derive(Component, Clone)]
+struct InheritedOccurrenceMaterial(Option<MaterialAssignment>);
 
 pub(crate) fn render_occurrence(
     world: &mut World,
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     element_id: ElementId,
     identity: &OccurrenceIdentity,
     transform: Transform,
@@ -1479,18 +1471,50 @@ pub(crate) fn render_occurrence(
                 &state,
                 CompoundSpawnContext {
                     owner: element_id,
-                    parent_translation: transform.translation,
-                    parent_rotation: transform.rotation,
+                    parent_translation: Vec3::ZERO,
+                    parent_rotation: Quat::IDENTITY,
                     slot_path: slot.slot_id.clone(),
                     local_translation_offset: Vec3::ZERO,
                 },
             )?;
         }
     }
+    let mut local_bounds = root_geometry.as_ref().and_then(|g| match g {
+        PreparedGeometry::Extrusion(e) => {
+            let mut local = e.clone();
+            local.centre = Vec3::ZERO;
+            local.bounds(Quat::IDENTITY)
+        }
+        PreparedGeometry::Frozen(_) => prepared_geometry_bounds(g, Transform::IDENTITY),
+    });
+    for part in &parts {
+        if let Some(bounds) = prepared_geometry_bounds(&part.geometry, part.transform) {
+            local_bounds = Some(match local_bounds {
+                Some(current) => EntityBounds {
+                    min: current.min.min(bounds.min),
+                    max: current.max.max(bounds.max),
+                },
+                None => bounds,
+            });
+        }
+    }
     let root_entity = ensure_occurrence_root_entity(world, element_id, identity, transform, label);
-    world
-        .entity_mut(root_entity)
-        .remove::<LocalOccurrenceMesh>();
+    apply_occurrence_material_assignment(world, root_entity, &definition, identity);
+    if let Some(bounds) = local_bounds {
+        world
+            .entity_mut(root_entity)
+            .insert(OccurrenceLocalBounds(bounds));
+    } else {
+        world
+            .entity_mut(root_entity)
+            .remove::<OccurrenceLocalBounds>();
+    }
+    if let Some(handle) = registry.handle(&identity.definition_id) {
+        world
+            .entity_mut(root_entity)
+            .insert(super::definition_assets::OccurrenceDefinition(handle));
+    }
+    world.entity_mut(root_entity).remove::<RetainedOccurrence>();
     let selected_parts: std::collections::HashSet<_> = world
         .query_filtered::<&GeneratedOccurrencePart, With<crate::plugins::selection::Selected>>()
         .iter(world)
@@ -1505,7 +1529,7 @@ pub(crate) fn render_occurrence(
         apply_occurrence_material_assignment(world, root_entity, &definition, identity);
         if let Ok(mut entity_mut) = world.get_entity_mut(root_entity) {
             entity_mut.insert((
-                LocalOccurrenceMesh,
+                RetainedOccurrence,
                 identity.clone(),
                 OccurrenceClassification::clean(),
                 transform,
@@ -1535,7 +1559,20 @@ pub(crate) fn render_occurrence(
             part.identity.slot_path.clone(),
             part.identity.definition_id.clone(),
         ));
-        let entity_id = world.spawn((Visibility::Visible, part.identity)).id();
+        let definition_handle = registry.handle(&part.identity.definition_id);
+        let entity_id = world
+            .spawn((
+                Visibility::Inherited,
+                ChildOf(root_entity),
+                part.transform,
+                part.identity,
+            ))
+            .id();
+        if let Some(handle) = definition_handle {
+            world
+                .entity_mut(entity_id)
+                .insert(super::definition_assets::OccurrenceDefinition(handle));
+        }
         apply_prepared_geometry(
             world,
             entity_id,
@@ -1545,6 +1582,7 @@ pub(crate) fn render_occurrence(
             &part.cache_key,
         );
         let mut entity = world.entity_mut(entity_id);
+        entity.insert(GlobalTransform::from(transform).mul_transform(part.transform));
         apply_spawned_material_assignment(&mut entity, &part.definition);
         if selected {
             entity.insert(crate::plugins::selection::Selected);
@@ -1552,9 +1590,7 @@ pub(crate) fn render_occurrence(
     }
 
     if let Ok(mut entity_mut) = world.get_entity_mut(root_entity) {
-        if definition.body.compound.is_none() && entity_mut.contains::<Mesh3d>() {
-            entity_mut.insert(LocalOccurrenceMesh);
-        }
+        entity_mut.insert(RetainedOccurrence);
         entity_mut.insert((
             identity.clone(),
             OccurrenceClassification::clean(),
@@ -1581,6 +1617,7 @@ fn ensure_occurrence_root_entity(
             entity_mut.insert((
                 identity.clone(),
                 OccurrenceClassification::clean(),
+                OccurrencePlacement(transform),
                 transform,
             ));
             if let Some(label) = label {
@@ -1593,6 +1630,8 @@ fn ensure_occurrence_root_entity(
             element_id,
             identity.clone(),
             OccurrenceClassification::clean(),
+            OccurrencePlacement(transform),
+            Visibility::Visible,
             transform,
             GlobalTransform::default(),
         ));
@@ -1616,7 +1655,7 @@ struct PreparedOccurrencePart {
 
 fn prepare_compound_slot(
     parts: &mut Vec<PreparedOccurrencePart>,
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     slot: &ChildSlotDef,
     parent_state: &EvaluatedDefinitionState,
     context: CompoundSpawnContext,
@@ -1649,7 +1688,7 @@ fn prepare_compound_slot(
 
 fn prepare_compound_slot_instance(
     parts: &mut Vec<PreparedOccurrencePart>,
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     slot: &ChildSlotDef,
     parent_state: &EvaluatedDefinitionState,
     context: CompoundSpawnContext,
@@ -2210,10 +2249,33 @@ fn build_geometry(
     build_extrusion(definition, state, centre).map(|g| g.map(PreparedGeometry::Extrusion))
 }
 
+fn prepared_geometry_bounds(
+    geometry: &PreparedGeometry,
+    transform: Transform,
+) -> Option<EntityBounds> {
+    match geometry {
+        PreparedGeometry::Extrusion(e) => e.bounds(transform.rotation),
+        PreparedGeometry::Frozen(mesh) => {
+            let mut min = Vec3::splat(f32::INFINITY);
+            let mut max = Vec3::splat(f32::NEG_INFINITY);
+            for vertex in &mesh.vertices {
+                min = min.min(*vertex);
+                max = max.max(*vertex);
+            }
+            (!mesh.vertices.is_empty()).then(|| {
+                aabb_to_entity_bounds(
+                    &bevy::camera::primitives::Aabb::from_min_max(min, max),
+                    &GlobalTransform::from(transform),
+                )
+            })
+        }
+    }
+}
+
 fn apply_prepared_geometry(
     world: &mut World,
     entity: Entity,
-    element_id: ElementId,
+    _element_id: ElementId,
     geometry: PreparedGeometry,
     transform: Transform,
     cache_key: &MeshCacheKey,
@@ -2228,19 +2290,34 @@ fn apply_prepared_geometry(
                     NeedsMesh,
                     cache_key.clone(),
                 ));
-            } else if !apply_cached_occurrence_mesh(
-                world,
-                entity,
-                cache_key,
-                extrusion.entity_transform(transform.rotation),
-            ) {
-                apply_mesh_primitive(
-                    world,
-                    element_id,
-                    extrusion,
-                    ShapeRotation(transform.rotation),
-                );
-                world.entity_mut(entity).insert(cache_key.clone());
+            } else if !apply_cached_occurrence_mesh(world, entity, cache_key, transform) {
+                let mesh = extrusion.to_bevy_mesh(Quat::IDENTITY);
+                let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
+                if let Some(mut cache) = world.get_resource_mut::<RepresentationCache>() {
+                    cache.insert(cache_key.clone(), handle.clone());
+                }
+                let mut local = extrusion.clone();
+                local.centre = Vec3::ZERO;
+                let bounds = local.bounds(Quat::IDENTITY).expect("extrusion bounds");
+                world.entity_mut(entity).insert((
+                    Mesh3d(handle),
+                    cache_key.clone(),
+                    transform,
+                    GlobalTransform::from(transform),
+                    Visibility::Visible,
+                    bevy::camera::primitives::Aabb::from_min_max(bounds.min, bounds.max),
+                ));
+                if let Some(material) = world
+                    .get_resource::<PrimitiveMaterial>()
+                    .map(|m| m.0.clone())
+                {
+                    world.entity_mut(entity).insert(MeshMaterial3d(material));
+                }
+            }
+            if world.get::<ElementId>(entity).is_some() {
+                world
+                    .entity_mut(entity)
+                    .remove::<(ProfileExtrusion, ShapeRotation, NeedsMesh)>();
             }
         }
         PreparedGeometry::Frozen(mesh) => {
@@ -2283,7 +2360,7 @@ fn apply_prepared_geometry(
 /// Pure preflight shared by parameter edits and occurrence materialization.
 /// Resolves the complete body, including late child expressions and constraints.
 pub fn validate_occurrence_geometry(
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     identity: &OccurrenceIdentity,
 ) -> Result<(), String> {
     occurrence_geometry_part_count(registry, identity).map(|_| ())
@@ -2293,7 +2370,7 @@ pub fn validate_occurrence_geometry(
 /// Compare physical output, not cache keys or declared parameter metadata.
 /// This is demand-driven preflight; it does not run in the render loop.
 pub fn validate_geometry_control_changes(
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     before: &OccurrenceIdentity,
     after: &OccurrenceIdentity,
 ) -> Result<(), String> {
@@ -2320,14 +2397,17 @@ pub fn validate_geometry_control_changes(
             None => final_geometry.insert(physical_geometry_signature(registry, after)?),
         };
         if *actual == physical_geometry_signature(registry, &without_change)? {
-            return Err(format!("Geometry control '{}' does not change the evaluated body in this state. Bind it to the Definition body or mark it as metadata; the edit and dependent opening changes were refused.", parameter.name));
+            return Err(format!(
+                "Geometry control '{}' does not change the evaluated body in this state. Bind it to the Definition body or mark it as metadata; the edit and dependent opening changes were refused.",
+                parameter.name
+            ));
         }
     }
     Ok(())
 }
 
 fn physical_geometry_signature(
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     identity: &OccurrenceIdentity,
 ) -> Result<Vec<Value>, String> {
     let definition = registry.effective_definition(&identity.definition_id)?;
@@ -2371,7 +2451,7 @@ fn physical_geometry_signature(
 
 /// Same pure body preflight, with a count for callers that require visible content.
 pub fn occurrence_geometry_part_count(
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     identity: &OccurrenceIdentity,
 ) -> Result<usize, String> {
     let definition = registry.effective_definition(&identity.definition_id)?;
@@ -2426,7 +2506,7 @@ fn apply_cached_occurrence_mesh(
 ) -> bool {
     let Some(cached_handle) = world
         .get_resource_mut::<RepresentationCache>()
-        .and_then(|mut cache| cache.get(cache_key).map(|handle| (*handle).clone()))
+        .and_then(|mut cache| cache.get(cache_key))
     else {
         return false;
     };
@@ -2479,6 +2559,9 @@ fn apply_occurrence_material_assignment(
     identity: &OccurrenceIdentity,
 ) {
     if let Ok(mut entity_mut) = world.get_entity_mut(entity) {
+        entity_mut.insert(InheritedOccurrenceMaterial(definition_material_assignment(
+            definition,
+        )));
         let assignment =
             resolve_occurrence_material_assignment(definition, identity.material_override.as_ref());
         match assignment {
@@ -2574,7 +2657,7 @@ mod pp_098_dirty_taxonomy_tests {
         }
     }
 
-    fn registry_with_definition() -> (DefinitionRegistry, DefinitionId) {
+    fn registry_with_definition() -> (DefinitionSnapshot, DefinitionId) {
         let definition_id = DefinitionId("dirty.test".to_string());
         let definition = Definition {
             id: definition_id.clone(),
@@ -2597,7 +2680,7 @@ mod pp_098_dirty_taxonomy_tests {
             visibility: DefinitionVisibility::PublicRoot,
             domain_data: Value::Null,
         };
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(definition);
         (registry, definition_id)
     }
@@ -2718,13 +2801,13 @@ mod pp_098_representation_cache_tests {
     }
 
     #[test]
-    fn representation_cache_hit_returns_shared_mesh_handle_arc() {
+    fn representation_cache_hit_returns_same_native_asset_handle() {
         let mut cache = RepresentationCache::with_capacity(4);
         let key = key("window", 1, "blake3:a");
         let inserted = cache.insert(key.clone(), Handle::<Mesh>::default());
         let hit = cache.get(&key).expect("cache hit");
 
-        assert!(Arc::ptr_eq(&inserted, &hit));
+        assert_eq!(inserted.id(), hit.id());
         assert_eq!(cache.len(), 1);
     }
 
@@ -2743,6 +2826,31 @@ mod pp_098_representation_cache_tests {
         assert!(cache.contains_key(&a));
         assert!(!cache.contains_key(&b));
         assert!(cache.contains_key(&c));
+    }
+
+    #[test]
+    fn cache_eviction_preserves_live_mesh_and_collects_after_despawn() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>();
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(Mesh::from(Cuboid::default()));
+        let asset_id = handle.id();
+        let entity = app.world_mut().spawn(Mesh3d(handle.clone())).id();
+        let mut cache = RepresentationCache::with_capacity(1);
+        cache.insert(key("first", 1, "a"), handle);
+        cache.insert(key("second", 1, "b"), Handle::<Mesh>::default());
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(app.world().resource::<Assets<Mesh>>().contains(asset_id));
+        app.world_mut().despawn(entity);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(!app.world().resource::<Assets<Mesh>>().contains(asset_id));
     }
 
     #[test]
@@ -2827,7 +2935,7 @@ mod pp_098_occurrence_cache_tests {
         ParameterBinding, ParameterDef, ParameterMetadata, ParameterSchema,
         RectangularExtrusionEvaluator,
     };
-    use crate::plugins::modeling::mesh_generation::{spawn_primitive_meshes, PlaneMaterial};
+    use crate::plugins::modeling::mesh_generation::{PlaneMaterial, spawn_primitive_meshes};
 
     fn numeric_parameter(name: &str, default_value: f64) -> ParameterDef {
         ParameterDef {
@@ -2969,7 +3077,7 @@ mod pp_098_occurrence_cache_tests {
             }
         }
         let compound = compound_definition(child.id.clone());
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(child);
         registry.insert(compound.clone());
 
@@ -2987,7 +3095,7 @@ mod pp_098_occurrence_cache_tests {
     fn slot_occurrence_context_can_use_root_occurrence_overrides() {
         let child = rectangular_definition();
         let compound = compound_definition(child.id.clone());
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(child);
         registry.insert(compound.clone());
 
@@ -3040,7 +3148,7 @@ mod pp_098_occurrence_cache_tests {
         use crate::plugins::selection::Selected;
         let leaf = rectangular_definition();
         let compound = compound_definition(leaf.id.clone());
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(leaf);
         registry.insert(compound.clone());
         let identity = OccurrenceIdentity::new(compound.id.clone(), compound.definition_version);
@@ -3081,7 +3189,7 @@ mod pp_098_occurrence_cache_tests {
     #[test]
     fn render_occurrence_attaches_cached_mesh_without_profile_extrusion() {
         let definition = rectangular_definition();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(definition.clone());
         let identity =
             OccurrenceIdentity::new(definition.id.clone(), definition.definition_version);
@@ -3118,17 +3226,19 @@ mod pp_098_occurrence_cache_tests {
             cached_handle.id()
         );
         assert!(entity_ref.get::<MeshCacheKey>().is_some());
-        assert!(entity_ref
-            .get::<MeshMaterial3d<StandardMaterial>>()
-            .is_some());
+        assert!(
+            entity_ref
+                .get::<MeshMaterial3d<StandardMaterial>>()
+                .is_some()
+        );
         assert!(entity_ref.get::<ProfileExtrusion>().is_none());
         assert!(entity_ref.get::<NeedsMesh>().is_none());
     }
 
     #[test]
-    fn render_occurrence_tags_cache_miss_for_mesh_generation() {
+    fn render_occurrence_materializes_cache_miss_as_shared_native_asset() {
         let definition = rectangular_definition();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(definition.clone());
         let identity =
             OccurrenceIdentity::new(definition.id.clone(), definition.definition_version);
@@ -3153,15 +3263,16 @@ mod pp_098_occurrence_cache_tests {
             .expect("occurrence entity");
         let entity_ref = world.entity(entity);
         assert_eq!(entity_ref.get::<MeshCacheKey>(), Some(&cache_key));
-        assert!(entity_ref.get::<ProfileExtrusion>().is_some());
-        assert!(entity_ref.get::<NeedsMesh>().is_some());
-        assert!(entity_ref.get::<Mesh3d>().is_none());
+        assert!(entity_ref.get::<ProfileExtrusion>().is_none());
+        assert!(entity_ref.get::<NeedsMesh>().is_none());
+        assert!(entity_ref.get::<Mesh3d>().is_some());
+        assert_eq!(world.resource::<Assets<Mesh>>().len(), 1);
     }
 
     #[test]
     fn render_occurrence_cache_hit_short_circuits_rectangular_evaluator() {
         let definition = malformed_rectangular_evaluator_definition();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(definition.clone());
         let identity =
             OccurrenceIdentity::new(definition.id.clone(), definition.definition_version);
@@ -3204,7 +3315,7 @@ mod pp_098_occurrence_cache_tests {
     #[test]
     fn identical_occurrences_share_one_cached_mesh_handle() {
         let definition = rectangular_definition();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(definition.clone());
         let identity =
             OccurrenceIdentity::new(definition.id.clone(), definition.definition_version);
@@ -3249,14 +3360,18 @@ mod pp_098_occurrence_cache_tests {
         }
         // Deletion/undo of one owner must leave the other eleven renderable.
         OccurrenceSnapshot::new(ElementId(100), identity.clone(), "cached").remove_from(&mut world);
-        assert!(world
-            .resource::<Assets<Mesh>>()
-            .contains(cached_handle.id()));
-        world.insert_resource(registry);
+        assert!(
+            world
+                .resource::<Assets<Mesh>>()
+                .contains(cached_handle.id())
+        );
+        world.replace_definitions(registry);
         OccurrenceSnapshot::new(ElementId(100), identity, "cached").apply_to(&mut world);
-        assert!(world
-            .resource::<Assets<Mesh>>()
-            .contains(cached_handle.id()));
+        assert!(
+            world
+                .resource::<Assets<Mesh>>()
+                .contains(cached_handle.id())
+        );
         assert_eq!(world.resource::<RepresentationCache>().len(), 1);
     }
 
@@ -3270,12 +3385,12 @@ mod pp_098_occurrence_cache_tests {
         .unwrap();
         let mut definition = rectangular_definition();
         definition.material_assignment = Some(inherited.clone());
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(definition.clone());
         let identity = OccurrenceIdentity::new(definition.id.clone(), 1);
         let snapshot = OccurrenceSnapshot::new(ElementId(701), identity, "assigned");
         let mut world = world_with_cache();
-        world.insert_resource(registry.clone());
+        world.replace_definitions(registry.clone());
         snapshot.apply_to(&mut world);
         let entity =
             crate::plugins::commands::find_entity_by_element_id(&mut world, ElementId(701))
@@ -3294,7 +3409,7 @@ mod pp_098_occurrence_cache_tests {
         assert!(json["identity"]["material_override"].is_object());
         let loaded = factory.from_persisted_json(&json).unwrap();
         let mut reopened = world_with_cache();
-        reopened.insert_resource(registry);
+        reopened.replace_definitions(registry);
         loaded.apply_to(&mut reopened);
         let entity =
             crate::plugins::commands::find_entity_by_element_id(&mut reopened, ElementId(701))
@@ -3331,10 +3446,10 @@ mod pp_098_occurrence_cache_tests {
         let inherited = MaterialAssignment::new("default");
         let selected = MaterialAssignment::new("selected");
         definition.material_assignment = Some(inherited.clone());
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(definition.clone());
         let mut world = world_with_cache();
-        world.insert_resource(registry);
+        world.replace_definitions(registry);
         OccurrenceSnapshot::new(
             ElementId(702),
             OccurrenceIdentity::new(definition.id.clone(), 1),
@@ -3350,9 +3465,11 @@ mod pp_098_occurrence_cache_tests {
                 .capture_snapshot(&world.entity(entity), world)
                 .unwrap()
         };
-        assert!(capture(&world).to_json()["identity"]
-            .get("material_override")
-            .is_none());
+        assert!(
+            capture(&world).to_json()["identity"]
+                .get("material_override")
+                .is_none()
+        );
         // Compatibility with existing plugin paths that wrote only the live component.
         world.entity_mut(entity).insert(selected.clone());
         let captured = capture(&world);
@@ -3362,9 +3479,11 @@ mod pp_098_occurrence_cache_tests {
         assert_eq!(world.get::<MaterialAssignment>(entity), Some(&selected));
         crate::plugins::materials::set_authored_material_assignment(&mut world, entity, None);
         assert_eq!(world.get::<MaterialAssignment>(entity), Some(&inherited));
-        assert!(capture(&world).to_json()["identity"]
-            .get("material_override")
-            .is_none());
+        assert!(
+            capture(&world).to_json()["identity"]
+                .get("material_override")
+                .is_none()
+        );
         // Old documents without the override remain readable and inherit their family.
         let old = factory
             .from_persisted_json(&capture(&world).to_json())
@@ -3376,7 +3495,7 @@ mod pp_098_occurrence_cache_tests {
     #[test]
     fn occurrence_material_only_snapshot_change_keeps_cached_mesh_handle() {
         let definition = rectangular_definition();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(definition.clone());
         let identity = OccurrenceIdentity::new(definition.id.clone(), 1);
         let params = registry
@@ -3384,7 +3503,7 @@ mod pp_098_occurrence_cache_tests {
             .unwrap();
         let key = mesh_cache_key_for_definition(&definition, &resolved_param_values(&params));
         let mut world = world_with_cache();
-        world.insert_resource(registry);
+        world.replace_definitions(registry);
         let mesh = world.resource_mut::<Assets<Mesh>>().add(Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -3413,7 +3532,7 @@ mod pp_098_occurrence_cache_tests {
     #[test]
     fn material_only_override_preserves_cached_mesh_handle() {
         let definition = rectangular_definition();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(definition.clone());
         let identity =
             OccurrenceIdentity::new(definition.id.clone(), definition.definition_version);
@@ -3424,7 +3543,7 @@ mod pp_098_occurrence_cache_tests {
         let cache_key = mesh_cache_key_for_definition(&definition, &resolved_values);
 
         let mut world = world_with_cache();
-        world.insert_resource(registry.clone());
+        world.replace_definitions(registry.clone());
         let cached_handle = world.resource_mut::<Assets<Mesh>>().add(Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -3468,7 +3587,7 @@ mod pp_098_occurrence_cache_tests {
     #[test]
     fn geometry_override_regenerates_only_changed_occurrence_cache_entry() {
         let definition = rectangular_definition();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(definition.clone());
         let identity =
             OccurrenceIdentity::new(definition.id.clone(), definition.definition_version);
@@ -3496,7 +3615,7 @@ mod pp_098_occurrence_cache_tests {
             .insert_resource(PrimitiveMaterial(Handle::default()))
             .insert_resource(PlaneMaterial(Handle::default()))
             .add_systems(Update, spawn_primitive_meshes::<ProfileExtrusion>);
-        app.world_mut().insert_resource(registry.clone());
+        app.world_mut().replace_definitions(registry.clone());
 
         let cached_handle = app
             .world_mut()
@@ -3545,7 +3664,8 @@ mod pp_098_occurrence_cache_tests {
                     .expect("unchanged occurrence entity");
             let changed_ref = world.entity(changed_entity);
             assert_eq!(changed_ref.get::<MeshCacheKey>(), Some(&changed_key));
-            assert!(changed_ref.get::<NeedsMesh>().is_some());
+            assert!(changed_ref.get::<NeedsMesh>().is_none());
+            assert!(changed_ref.get::<Mesh3d>().is_some());
 
             let unchanged_ref = world.entity(unchanged_entity);
             assert_eq!(
@@ -3555,8 +3675,8 @@ mod pp_098_occurrence_cache_tests {
             assert!(unchanged_ref.get::<NeedsMesh>().is_none());
             assert_eq!(
                 world.resource::<RepresentationCache>().len(),
-                1,
-                "changed geometry should not populate the cache before mesh generation"
+                2,
+                "changed geometry is materialized once into its own shared native asset"
             );
         }
 
@@ -3599,7 +3719,7 @@ mod pp_098_occurrence_cache_tests {
     fn definition_version_bump_rebuilds_occurrences_with_one_new_cache_entry() {
         let definition_v1 = rectangular_definition_with_version(1);
         let definition_v2 = rectangular_definition_with_version(2);
-        let mut registry_v1 = DefinitionRegistry::default();
+        let mut registry_v1 = DefinitionSnapshot::default();
         registry_v1.insert(definition_v1.clone());
         let identity =
             OccurrenceIdentity::new(definition_v1.id.clone(), definition_v1.definition_version);
@@ -3609,7 +3729,7 @@ mod pp_098_occurrence_cache_tests {
         let values_v1 = resolved_param_values(&resolved_v1);
         let key_v1 = mesh_cache_key_for_definition(&definition_v1, &values_v1);
 
-        let mut registry_v2 = DefinitionRegistry::default();
+        let mut registry_v2 = DefinitionSnapshot::default();
         registry_v2.insert(definition_v2.clone());
         let resolved_v2 = registry_v2
             .resolve_params_checked(&definition_v2.id, &identity.overrides)
@@ -3627,7 +3747,7 @@ mod pp_098_occurrence_cache_tests {
             .init_resource::<RepresentationCache>()
             .insert_resource(PrimitiveMaterial(Handle::default()))
             .insert_resource(PlaneMaterial(Handle::default()))
-            .insert_resource(registry_v1.clone())
+            .replace_definitions(registry_v1.clone())
             .add_systems(
                 Update,
                 (
@@ -3681,7 +3801,7 @@ mod pp_098_occurrence_cache_tests {
             );
         }
 
-        app.world_mut().insert_resource(registry_v2);
+        app.world_mut().replace_definitions(registry_v2);
         app.world_mut()
             .resource_mut::<ChangedDefinitions>()
             .mark_changed(definition_v1.id.clone());
@@ -3721,7 +3841,7 @@ mod pp_098_occurrence_cache_tests {
     fn compound_geometry_change_regenerates_only_changed_child_cache_entry() {
         let child = rectangular_definition();
         let compound = compound_definition(child.id.clone());
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(child);
         registry.insert(compound.clone());
         let identity = OccurrenceIdentity::new(compound.id.clone(), compound.definition_version);
@@ -3734,7 +3854,7 @@ mod pp_098_occurrence_cache_tests {
             .init_resource::<RepresentationCache>()
             .insert_resource(PrimitiveMaterial(Handle::default()))
             .insert_resource(PlaneMaterial(Handle::default()))
-            .insert_resource(registry.clone())
+            .replace_definitions(registry.clone())
             .add_systems(Update, spawn_primitive_meshes::<ProfileExtrusion>);
 
         render_occurrence(
@@ -3812,7 +3932,7 @@ mod pp_098_occurrence_cache_tests {
         const GEOMETRY_WIDTHS: [f64; 5] = [2.5, 3.0, 3.5, 4.0, 4.5];
 
         let definition = rectangular_definition();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(definition.clone());
         let mut identities =
             vec![
@@ -3828,7 +3948,7 @@ mod pp_098_occurrence_cache_tests {
             .init_resource::<RepresentationCache>()
             .insert_resource(PrimitiveMaterial(Handle::default()))
             .insert_resource(PlaneMaterial(Handle::default()))
-            .insert_resource(registry.clone())
+            .replace_definitions(registry.clone())
             .add_systems(Update, spawn_primitive_meshes::<ProfileExtrusion>);
 
         for (index, identity) in identities.iter().enumerate() {
@@ -3842,7 +3962,7 @@ mod pp_098_occurrence_cache_tests {
             )
             .expect("render occurrence");
         }
-        assert_eq!(needs_mesh_count(app.world_mut()), OCCURRENCE_COUNT);
+        assert_eq!(needs_mesh_count(app.world_mut()), 0);
         app.update();
         assert_eq!(needs_mesh_count(app.world_mut()), 0);
         assert_eq!(app.world().resource::<RepresentationCache>().len(), 1);
@@ -4075,7 +4195,7 @@ mod trig_and_rotation_tests {
         let leaf = leaf_definition("rot.leaf");
         let compound = compound_with_z_rotation(leaf.id.clone());
 
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(leaf);
         registry.insert(compound.clone());
 
@@ -4153,7 +4273,7 @@ mod trig_and_rotation_tests {
             domain_data: Value::Null,
         };
 
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(leaf);
         registry.insert(compound.clone());
 
@@ -4316,7 +4436,7 @@ mod frozen_mesh_occurrence_tests {
     }
     #[test]
     fn rigid_rotation_orbits_the_occurrence_origin_with_an_off_center_body() {
-        use crate::plugins::transform::{rigid_after, TransformMotion};
+        use crate::plugins::transform::{TransformMotion, rigid_after};
         let mut before = OccurrenceSnapshot::new(
             ElementId(1),
             OccurrenceIdentity::new(definition().id, 1),
@@ -4353,7 +4473,7 @@ mod frozen_mesh_occurrence_tests {
         let encoded = serde_json::to_value(&def).unwrap();
         assert!(encoded.get("evaluators").is_none());
         let def: Definition = serde_json::from_value(encoded).unwrap();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(def.clone());
         let identity = OccurrenceIdentity::new(def.id, 1);
         let mut w = world();
@@ -4411,7 +4531,7 @@ mod frozen_mesh_occurrence_tests {
                 "transform_binding":{"translation":[{"expr_kind":"literal","value":2},{"expr_kind":"literal","value":0},{"expr_kind":"literal","value":0}]},
                 "multiplicity":"Single"}]}}, "domain_data":{}
         })).unwrap();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(child);
         registry.insert(root.clone());
         let identity = OccurrenceIdentity::new(root.id, 1);
@@ -4452,7 +4572,7 @@ mod frozen_mesh_occurrence_tests {
     #[test]
     fn leaf_definition_update_re_evaluates_compound_occurrences_transitively() {
         let mut leaf = definition();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(leaf.clone());
         registry.insert(compound_of("test.compound", "test.frozen"));
         registry.insert(compound_of("test.outer", "test.compound"));
@@ -4461,7 +4581,7 @@ mod frozen_mesh_occurrence_tests {
         registry.insert(variant);
         registry.insert(compound_of("test.unrelated", "test.other"));
         let mut affected = registry
-            .with_dependents([leaf.id.clone()])
+            .with_dependents(&[leaf.id.clone()])
             .into_iter()
             .map(|id| id.0)
             .collect::<Vec<_>>();
@@ -4483,7 +4603,7 @@ mod frozen_mesh_occurrence_tests {
             .init_resource::<Assets<Mesh>>()
             .init_resource::<RepresentationCache>()
             .insert_resource(PrimitiveMaterial(Handle::default()))
-            .insert_resource(registry.clone())
+            .replace_definitions(registry.clone())
             .add_systems(
                 Update,
                 (
@@ -4516,9 +4636,7 @@ mod frozen_mesh_occurrence_tests {
             json!([[0, 0, 0], [2400, 0, 0], [0, 1400, 0]]);
         encoded["definition_version"] = json!(2);
         leaf = serde_json::from_value(encoded).unwrap();
-        app.world_mut()
-            .resource_mut::<DefinitionRegistry>()
-            .insert(leaf.clone());
+        app.world_mut().insert_definition(leaf.clone());
         app.world_mut()
             .resource_mut::<ChangedDefinitions>()
             .mark_changed(leaf.id.clone());
@@ -4547,7 +4665,7 @@ mod frozen_mesh_occurrence_tests {
             "default_value":2,"override_policy":"Overridable","geometry_affecting":true,"metadata":{"unit":"m"}}]);
         let def: Definition = serde_json::from_value(encoded).unwrap();
         def.validate_with(|_| false).unwrap();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(def.clone());
         let mut identity = OccurrenceIdentity::new(def.id, 1);
         let mut w = world();
@@ -4569,7 +4687,7 @@ mod frozen_mesh_occurrence_tests {
     #[test]
     fn frozen_mesh_bad_body_is_rejected_before_existing_geometry_changes() {
         let mut def = definition();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(def.clone());
         let identity = OccurrenceIdentity::new(def.id.clone(), 1);
         let mut w = world();
@@ -4585,15 +4703,17 @@ mod frozen_mesh_occurrence_tests {
         def.interface.parameters.0[0].geometry_affecting = true;
         assert!(def.validate_with(|_| false).is_err());
         registry.insert(def);
-        assert!(render_occurrence(
-            &mut w,
-            &registry,
-            ElementId(1),
-            &identity,
-            Transform::IDENTITY,
-            None
-        )
-        .is_err());
+        assert!(
+            render_occurrence(
+                &mut w,
+                &registry,
+                ElementId(1),
+                &identity,
+                Transform::IDENTITY,
+                None
+            )
+            .is_err()
+        );
         assert_eq!(w.resource::<Assets<Mesh>>().len(), 1);
     }
 }

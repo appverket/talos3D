@@ -1,22 +1,25 @@
 //! Retained foreign input is a project asset, never a second component authority.
 //! Adaptation and interpretation are pure drafts for the shared edit-plan carrier.
+use crate::plugins::modeling::{
+    definition::DefinitionLookup, definition_assets::DefinitionWorldExt,
+};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    authored_edit_plan::{capture_snapshot, modifiers::EditPlanDraft, PlanContext},
+    authored_edit_plan::{PlanContext, capture_snapshot, modifiers::EditPlanDraft},
     identity::{ElementId, ElementIdAllocator},
     modeling::{
-        definition::{DefinitionId, DefinitionRegistry},
+        definition::DefinitionId,
         dependency_graph::EntityDependencies,
         group::GroupMembers,
-        occurrence::{occurrence_geometry_part_count, OccurrenceIdentity, OccurrenceSnapshot},
+        occurrence::{OccurrenceIdentity, OccurrenceSnapshot, occurrence_geometry_part_count},
         primitives::TriangleMesh,
         snapshots::TriangleMeshSnapshot,
     },
-    semantic_shadow::{semantic_shadow_for_import_request, SemanticShadow},
+    semantic_shadow::{SemanticShadow, semantic_shadow_for_import_request},
 };
 
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
@@ -541,7 +544,7 @@ pub fn native_draft(world: &World, request: ForeignNativeRequest) -> Result<Edit
         }
     }
     let registry = world
-        .get_resource::<DefinitionRegistry>()
+        .try_definitions()
         .ok_or("No native Definition registry")?;
     let definition = registry
         .get(&DefinitionId(request.definition_id.clone()))
@@ -554,7 +557,7 @@ pub fn native_draft(world: &World, request: ForeignNativeRequest) -> Result<Edit
         identity.overrides.set(key, value);
     }
     registry.validate_overrides(&identity.definition_id, &identity.overrides)?;
-    if occurrence_geometry_part_count(registry, &identity)? == 0 {
+    if occurrence_geometry_part_count(&registry, &identity)? == 0 {
         return Err(
             "Native interpretation must resolve visible geometry; reference retained".into(),
         );

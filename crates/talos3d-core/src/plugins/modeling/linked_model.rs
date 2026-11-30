@@ -1,12 +1,13 @@
+use crate::plugins::modeling::definition_assets::DefinitionWorldExt;
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
 };
 
 use bevy::{ecs::world::EntityRef, prelude::*};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[cfg(test)]
 use crate::plugins::persistence::deserialize_project_entity_records;
@@ -15,34 +16,34 @@ use crate::{
     capability_registry::CapabilityRegistry,
     plugins::{
         command_registry::CommandResult,
-        commands::{snapshot_dependency_order, ApplyEntityChangesCommand, CreateEntityCommand},
+        commands::{ApplyEntityChangesCommand, CreateEntityCommand, snapshot_dependency_order},
         document_state::DocumentState,
         history::{EditorCommand, History, PendingCommandQueue},
         identity::{ElementId, ElementIdAllocator},
         layers::{LayerRegistry, ObjectVisibility},
-        materials::{ensure_builtin_materials, MaterialRegistry, TextureRegistry},
+        materials::{MaterialRegistry, TextureRegistry, ensure_builtin_materials},
         modeling::{
-            definition::DefinitionRegistry,
+            definition::DefinitionSnapshot,
             dependency_graph::stamp_authored_entity_dependencies,
             group::{
+                GroupFrame, GroupMembers, GroupSnapshot, LinkedModelIdMapping, LinkedModelRef,
                 collect_group_members_recursive, compose_snapshot_into_frame,
                 compute_group_bounds_from_world, compute_group_bounds_in_frame_from_world,
-                group_frame, group_frame_change_snapshots, is_group, GroupFrame, GroupMembers,
-                GroupSnapshot, LinkedModelIdMapping, LinkedModelRef,
+                group_frame, group_frame_change_snapshots, is_group,
             },
             primitives::TriangleMesh,
             snapshots::{EditableMeshSnapshot, TriangleMeshSnapshot},
         },
         persistence::{
+            PersistedEntityRecord, PersistedSemanticSidecars, ProjectEntityRecords,
             apply_semantic_sidecars, capture_semantic_sidecars,
             deserialize_project_entity_records_with_assets, load_project_from_path,
-            serialize_entity_records_as_project, PersistedEntityRecord, PersistedSemanticSidecars,
-            ProjectEntityRecords,
+            serialize_entity_records_as_project,
         },
         selection::Selected,
         storage::Storage,
         transform::{
-            apply_transform_plan_modifiers, TransformMode, TransformStartOptions, TransformState,
+            TransformMode, TransformStartOptions, TransformState, apply_transform_plan_modifiers,
         },
     },
 };
@@ -464,7 +465,7 @@ pub fn plan_linked_model_placement(
         })?;
         before.push(snapshot);
     }
-    use crate::plugins::transform::{rigid_after, TransformMotion};
+    use crate::plugins::transform::{TransformMotion, rigid_after};
     let motion = match operation {
         LinkedModelPlacementOperation::Translate { delta } => TransformMotion::Move(delta),
         LinkedModelPlacementOperation::Rotate { rotation, .. } => TransformMotion::Rotate(rotation),
@@ -1477,7 +1478,7 @@ fn load_linked_project(
                 .collect::<HashMap<_, _>>()
         })
         .unwrap_or_default();
-    let mut imported_definitions = DefinitionRegistry::default();
+    let mut imported_definitions = DefinitionSnapshot::default();
     if let Some(definitions) = definitions {
         for definition in definitions.list() {
             let mut value = serde_json::to_value(definition).map_err(|error| error.to_string())?;
@@ -1588,7 +1589,7 @@ struct LinkedProject {
     layers: LayerRegistry,
     hidden_objects: std::collections::BTreeSet<ElementId>,
     sidecars: HashMap<ElementId, Value>,
-    definitions: DefinitionRegistry,
+    definitions: DefinitionSnapshot,
     snapshots: Vec<BoxedEntity>,
     materials: Option<MaterialRegistry>,
     textures: Option<TextureRegistry>,
@@ -1693,13 +1694,11 @@ fn apply_linked_snapshots(
     hash: u64,
     linked_project: LinkedProject,
 ) -> Result<(), String> {
-    if world.get_resource::<DefinitionRegistry>().is_none() {
-        world.insert_resource(DefinitionRegistry::default());
+    if world.try_definitions().is_none() {
+        world.replace_definitions(DefinitionSnapshot::default());
     }
     for definition in linked_project.definitions.list() {
-        world
-            .resource_mut::<DefinitionRegistry>()
-            .insert(definition.clone());
+        world.insert_definition(definition.clone());
     }
     merge_linked_project_assets(world, linked_project.materials, linked_project.textures);
     if world.get_resource::<LayerRegistry>().is_none() {
@@ -2144,7 +2143,7 @@ mod tests {
         capability_registry::CapabilityRegistry,
         plugins::{
             commands::ApplyEntityChangesCommand,
-            history::{apply_pending_history_commands_for_test, History},
+            history::{History, apply_pending_history_commands_for_test},
             materials::{MaterialAssignment, MaterialDef, MaterialRegistry},
             modeling::{
                 assembly::{
@@ -2304,20 +2303,24 @@ mod tests {
         execute_create_linked_model(&mut host, &json!({"group_id":root.0, "path":path})).unwrap();
         let original_bytes = std::fs::read(&path).unwrap();
         let records = deserialize_project_entity_records_with_assets(&original_bytes).unwrap();
-        assert!(records
-            .entities
-            .iter()
-            .all(|r| r.type_name != "scene_light"));
+        assert!(
+            records
+                .entities
+                .iter()
+                .all(|r| r.type_name != "scene_light")
+        );
         assert!(!records.layers.unwrap().layers["Alternative"].visible);
         assert!(records.hidden_objects.contains(&ElementId(1)));
         assert!(
             find_entity(&host, ElementId(4)).is_some(),
             "host environment is retained"
         );
-        assert!(!group_members(&host, root)
-            .unwrap()
-            .member_ids
-            .contains(&ElementId(4)));
+        assert!(
+            !group_members(&host, root)
+                .unwrap()
+                .member_ids
+                .contains(&ElementId(4))
+        );
 
         // Simulate a link cached by the old importer, with unchanged source bytes.
         let mut legacy_hash = DefaultHasher::new();
@@ -2328,20 +2331,25 @@ mod tests {
             .as_mut()
             .unwrap()
             .content_hash = legacy_hash.finish();
-        assert!(refresh_linked_group(&mut host, root, false)
-            .unwrap()
-            .is_some());
-        assert!(refresh_linked_group(&mut host, root, false)
-            .unwrap()
-            .is_none());
+        assert!(
+            refresh_linked_group(&mut host, root, false)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            refresh_linked_group(&mut host, root, false)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(std::fs::read(&path).unwrap(), original_bytes);
         let layer = &host.get::<LayerAssignment>(child).unwrap().layer;
         assert!(layer.starts_with("Linked "));
         assert!(!host.resource::<LayerRegistry>().layers[layer].visible);
-        assert!(host
-            .resource::<ObjectVisibility>()
-            .hidden
-            .contains(&ElementId(1)));
+        assert!(
+            host.resource::<ObjectVisibility>()
+                .hidden
+                .contains(&ElementId(1))
+        );
         assert_eq!(host.query::<&SceneLightNode>().iter(&host).count(), 1);
 
         // The exact same exported file also works when placed into another host.
@@ -2353,10 +2361,12 @@ mod tests {
             .unwrap()
             .layer;
         assert!(!other.resource::<LayerRegistry>().layers[layer].visible);
-        assert!(other
-            .resource::<ObjectVisibility>()
-            .hidden
-            .contains(&mapped_id(&other, placed, 1)));
+        assert!(
+            other
+                .resource::<ObjectVisibility>()
+                .hidden
+                .contains(&mapped_id(&other, placed, 1))
+        );
     }
 
     #[test]
@@ -2420,29 +2430,35 @@ mod tests {
         assert_ne!(layer_name, "Alternative");
         assert!(!host.resource::<LayerRegistry>().layers[&layer_name].visible);
         assert!(host.resource::<LayerRegistry>().layers["Alternative"].visible);
-        assert!(host
-            .resource::<ObjectVisibility>()
-            .hidden
-            .contains(&hidden_id));
-        assert!(!linked_model_relationship(&host, root)
-            .unwrap()
-            .source_to_scene_ids
-            .iter()
-            .any(|mapping| mapping.source_id == 4));
+        assert!(
+            host.resource::<ObjectVisibility>()
+                .hidden
+                .contains(&hidden_id)
+        );
+        assert!(
+            !linked_model_relationship(&host, root)
+                .unwrap()
+                .source_to_scene_ids
+                .iter()
+                .any(|mapping| mapping.source_id == 4)
+        );
         assert_eq!(host.query::<&SceneLightNode>().iter(&host).count(), 1);
 
         host.resource_mut::<PendingCommandQueue>().queue_undo();
         apply_pending_history_commands_for_test(&mut host);
-        assert!(!host
-            .resource::<ObjectVisibility>()
-            .hidden
-            .contains(&hidden_id));
+        assert!(
+            !host
+                .resource::<ObjectVisibility>()
+                .hidden
+                .contains(&hidden_id)
+        );
         host.resource_mut::<PendingCommandQueue>().queue_redo();
         apply_pending_history_commands_for_test(&mut host);
-        assert!(host
-            .resource::<ObjectVisibility>()
-            .hidden
-            .contains(&hidden_id));
+        assert!(
+            host.resource::<ObjectVisibility>()
+                .hidden
+                .contains(&hidden_id)
+        );
         assert_eq!(
             host.get::<LayerAssignment>(find_entity(&host, root).unwrap())
                 .unwrap()
@@ -2473,22 +2489,26 @@ mod tests {
         assert!(find_entity(&host, ElementId(500)).is_none());
         assert!(find_entity(&host, ElementId(80)).is_some());
         assert_eq!(host.query::<&SceneLightNode>().iter(&host).count(), 1);
-        assert!(!group_members(&host, root)
-            .unwrap()
-            .member_ids
-            .contains(&ElementId(500)));
+        assert!(
+            !group_members(&host, root)
+                .unwrap()
+                .member_ids
+                .contains(&ElementId(500))
+        );
         let saved = save_source(&mut host, &dir.path().join("placed.talos3d"));
         let records = deserialize_project_entity_records_with_assets(&saved).unwrap();
         assert!(!records.layers.unwrap().layers[&layer_name].visible);
         assert!(records.hidden_objects.contains(&hidden_id));
-        assert!(records
-            .entities
-            .iter()
-            .filter_map(|r| r.semantic.as_ref())
-            .any(|s| s
-                .layer_assignment
-                .as_ref()
-                .is_some_and(|a| a.layer == layer_name)));
+        assert!(
+            records
+                .entities
+                .iter()
+                .filter_map(|r| r.semantic.as_ref())
+                .any(|s| s
+                    .layer_assignment
+                    .as_ref()
+                    .is_some_and(|a| a.layer == layer_name))
+        );
     }
 
     #[test]
@@ -2629,10 +2649,12 @@ mod tests {
                     .scene_id
             )
         );
-        assert!(!refreshed
-            .source_to_scene_ids
-            .iter()
-            .any(|m| m.source_id == 4));
+        assert!(
+            !refreshed
+                .source_to_scene_ids
+                .iter()
+                .any(|m| m.source_id == 4)
+        );
         assert!(find_entity(&host, mapped_id(&host, other, 4)).is_some());
         assert_eq!(
             group_members(&host, root).unwrap().member_ids,
@@ -2689,14 +2711,18 @@ mod tests {
             "document"
         );
         assert_eq!(group_members(&host, multi).unwrap().member_ids.len(), 2);
-        assert!(group_members(&host, multi)
-            .unwrap()
-            .member_ids
-            .contains(&mapped_id(&host, multi, 10)));
-        assert!(group_members(&host, multi)
-            .unwrap()
-            .member_ids
-            .contains(&mapped_id(&host, multi, 11)));
+        assert!(
+            group_members(&host, multi)
+                .unwrap()
+                .member_ids
+                .contains(&mapped_id(&host, multi, 10))
+        );
+        assert!(
+            group_members(&host, multi)
+                .unwrap()
+                .member_ids
+                .contains(&mapped_id(&host, multi, 11))
+        );
     }
 
     #[test]
@@ -2887,10 +2913,11 @@ mod tests {
             plan.subject.mapping_fingerprint,
             subject.mapping_fingerprint
         );
-        assert!(plan
-            .after()
-            .iter()
-            .any(|snapshot| snapshot.element_id() == root_id));
+        assert!(
+            plan.after()
+                .iter()
+                .any(|snapshot| snapshot.element_id() == root_id)
+        );
         crate::plugins::commands::enqueue_apply_entity_changes(
             &mut target,
             plan.into_apply_command("Place linked instance"),
@@ -3052,10 +3079,12 @@ mod tests {
 
         let refreshed = linked_model_placement_subject(&target, root_id).unwrap();
         assert_eq!(refreshed.host_dependent_scene_ids, vec![host_id.0]);
-        assert!(group_members(&target, root_id)
-            .unwrap()
-            .member_ids
-            .contains(&host_id));
+        assert!(
+            group_members(&target, root_id)
+                .unwrap()
+                .member_ids
+                .contains(&host_id)
+        );
         assert!(find_entity(&target, host_id).is_some());
         let resolved = resolve_linked_model_dependency_anchor(&target, anchor).unwrap();
         assert_eq!(resolved.scene_id, root_id.0);
@@ -3300,10 +3329,12 @@ mod tests {
             deserialize_project_entity_records(&std::fs::read(&path).unwrap()).unwrap();
         assert!(records.iter().any(|record| record.type_name == "foundation"
             && record.data.get("element_id") == Some(&json!(10))));
-        assert!(!records
-            .iter()
-            .any(|record| record.type_name == "triangle_mesh"
-                && record.data.get("element_id") == Some(&json!(10))));
+        assert!(
+            !records
+                .iter()
+                .any(|record| record.type_name == "triangle_mesh"
+                    && record.data.get("element_id") == Some(&json!(10)))
+        );
     }
 
     #[test]
@@ -3714,14 +3745,18 @@ mod tests {
             .scene_id;
         let assembly_entity = find_entity(&world, mapped_assembly).unwrap();
         let assembly = world.get::<SemanticAssembly>(assembly_entity).unwrap();
-        assert!(assembly
-            .members
-            .iter()
-            .any(|member| member.target == group_id && member.role == "linked_model_root"));
-        assert!(assembly
-            .members
-            .iter()
-            .any(|member| member.target == mapped_detail && member.role == "new_detail"));
+        assert!(
+            assembly
+                .members
+                .iter()
+                .any(|member| member.target == group_id && member.role == "linked_model_root")
+        );
+        assert!(
+            assembly
+                .members
+                .iter()
+                .any(|member| member.target == mapped_detail && member.role == "new_detail")
+        );
     }
 
     #[test]
@@ -3798,9 +3833,11 @@ mod tests {
         assert!(world.get_resource::<MaterialRegistry>().is_none());
         execute_refresh_linked_models(&mut world, &json!({ "group_ids": [group_id.0] }))
             .expect("refresh should succeed");
-        assert!(world
-            .resource::<MaterialRegistry>()
-            .contains("mat-linked-falu-red"));
+        assert!(
+            world
+                .resource::<MaterialRegistry>()
+                .contains("mat-linked-falu-red")
+        );
     }
 
     fn assert_bounds_close(left: EntityBounds, right: EntityBounds) {

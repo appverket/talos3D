@@ -1,10 +1,14 @@
 //! Bounded translation of a curated relational representation into ordinary
 //! draft Definitions. No relational instance store is required after translation.
 //! This does not infer controls from frozen geometry or create a release digest.
+#[cfg(test)]
+use super::definition_assets::DefinitionWorldExt;
+
 use super::{
     definition::*,
-    occurrence::{validate_occurrence_geometry, OccurrenceIdentity},
+    occurrence::{OccurrenceIdentity, validate_occurrence_geometry},
 };
+use crate::plugins::modeling::definition::DefinitionLookup;
 use crate::{
     plugins::units::{ParameterUnit, Unit},
     relational::{
@@ -183,7 +187,7 @@ pub fn translate_representation(
         domain_data: json!({"translated_representation": {"source_type_id": source.id, "source_driver_policies": source.params,
             "scope": "draft_native_geometry_and_controls", "source_member_units": "mm", "source_rotation_units": "deg"}}),
     });
-    let mut registry = DefinitionRegistry::default();
+    let mut registry = DefinitionSnapshot::default();
     for definition in &definitions {
         registry.validate_definition(definition)?;
         registry.insert(definition.clone());
@@ -257,12 +261,12 @@ mod tests {
         let encoded = serde_json::to_vec(&defs).unwrap();
         assert!(!String::from_utf8_lossy(&encoded).contains("ParametricStore"));
         let loaded: Vec<Definition> = serde_json::from_slice(&encoded).unwrap();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         for def in loaded {
             registry.insert(def);
         }
         let mut world = World::new();
-        world.insert_resource(registry);
+        world.replace_definitions(registry);
         let origin = Vec3::new(5.0, 2.0, -4.0);
         let rotation = Quat::from_rotation_y(0.4);
         for width in [2000.0, 3500.0] {
@@ -286,27 +290,25 @@ mod tests {
             assert_eq!(part.slot_path, "member_000");
             let e = &expected[0];
             assert!(geometry.centre.abs_diff_eq(
-                origin + rotation * Vec3::from_array(e.translate.map(|v| v as f32 * 0.001)),
+                Vec3::from_array(e.translate.map(|v| v as f32 * 0.001)),
                 1e-6
             ));
             assert!((geometry.height - e.size[1] as f32 * 0.001).abs() < 1e-6);
-            assert!(shape_rotation.0.abs_diff_eq(
-                rotation * Quat::from_rotation_y(30.0_f32.to_radians()),
-                1e-6
-            ));
+            assert!(
+                shape_rotation
+                    .0
+                    .abs_diff_eq(Quat::from_rotation_y(30.0_f32.to_radians()), 1e-6)
+            );
             let points = geometry.profile.tessellate(1);
             for p in &e.profile_xz {
-                assert!(points
-                    .iter()
-                    .any(|v| v
-                        .abs_diff_eq(Vec2::new(p[0] as f32 * 0.001, p[1] as f32 * 0.001), 1e-6)));
+                assert!(points.iter().any(|v| {
+                    v.abs_diff_eq(Vec2::new(p[0] as f32 * 0.001, p[1] as f32 * 0.001), 1e-6)
+                }));
             }
         }
         let mut locked = OccurrenceIdentity::new(DefinitionId("native.test".into()), 1);
         locked.overrides.set("depth", json!(500.0));
-        assert!(
-            validate_occurrence_geometry(world.resource::<DefinitionRegistry>(), &locked).is_err()
-        );
+        assert!(validate_occurrence_geometry(&world.definitions(), &locked).is_err());
     }
 
     #[test]
@@ -322,12 +324,12 @@ mod tests {
         source.representation.as_mut().unwrap().members.push(second);
         let definitions =
             translate_representation(&source, DefinitionId("atomic.profile".into())).unwrap();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         for definition in definitions {
             registry.insert(definition);
         }
         let mut world = World::new();
-        world.insert_resource(registry.clone());
+        world.replace_definitions(registry.clone());
         let identity = OccurrenceIdentity::new(DefinitionId("atomic.profile".into()), 1);
         super::super::occurrence::render_occurrence(
             &mut world,
@@ -345,15 +347,17 @@ mod tests {
             .collect();
         let mut invalid = identity.clone();
         invalid.overrides.set("width", json!(4000.0));
-        assert!(super::super::occurrence::render_occurrence(
-            &mut world,
-            &registry,
-            ElementId(7),
-            &invalid,
-            Transform::default(),
-            None
-        )
-        .is_err());
+        assert!(
+            super::super::occurrence::render_occurrence(
+                &mut world,
+                &registry,
+                ElementId(7),
+                &invalid,
+                Transform::default(),
+                None
+            )
+            .is_err()
+        );
         let after: Vec<_> = world
             .query::<(Entity, &GeneratedOccurrencePart, &ProfileExtrusion)>()
             .iter(&world)

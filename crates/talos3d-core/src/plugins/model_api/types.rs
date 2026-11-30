@@ -1600,9 +1600,12 @@ pub struct GeneratedOccurrencePartEntry {
     pub slot_path: String,
     pub definition_id: String,
     pub center: [f32; 3],
-    pub profile_min: [f32; 2],
-    pub profile_max: [f32; 2],
-    pub height: f32,
+    /// Profile dimensions are local to the representation; frozen meshes have none.
+    pub profile_min: Option<[f32; 2]>,
+    pub profile_max: Option<[f32; 2]>,
+    pub height: Option<f32>,
+    /// Full affine placement preserves rotation, non-uniform scale and reflection.
+    pub local_to_world: [[f32; 4]; 4],
 }
 
 #[cfg_attr(feature = "model-api", derive(JsonSchema))]

@@ -1,3 +1,6 @@
+use crate::plugins::modeling::{
+    definition::DefinitionLookup, definition_assets::DefinitionWorldExt,
+};
 use crate::time::{SystemTime, UNIX_EPOCH};
 use std::{
     collections::{HashMap, HashSet},
@@ -6,7 +9,7 @@ use std::{
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::plugins::{
     commands::{enqueue_create_definition, enqueue_update_definition},
@@ -15,7 +18,7 @@ use crate::plugins::{
     modeling::definition::{
         AnchorDef, AxisRef, BodyExpr, ChildSlotDef, CompoundDefinition, ConstraintDef, Definition,
         DefinitionBody, DefinitionId, DefinitionKind, DefinitionLibraryId,
-        DefinitionLibraryRegistry, DefinitionRegistry, DefinitionVisibility, DerivedParameterDef,
+        DefinitionLibraryRegistry, DefinitionSnapshot, DefinitionVisibility, DerivedParameterDef,
         EvaluatorDecl, Interface, OverridePolicy, ParameterBinding, ParameterDef,
         ParameterMetadata, ParameterSchema, RepresentationDecl, SlotCount, SlotLayout,
         SlotMultiplicity, TransformBinding,
@@ -317,7 +320,7 @@ pub fn blank_definition(name: impl Into<String>) -> Definition {
 }
 
 pub fn resolve_definition_for_authoring(
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     definition_id: &str,
     library_id: Option<&str>,
@@ -342,7 +345,7 @@ pub fn resolve_definition_for_authoring(
                 definition_id, library_id
             )
         })?;
-        let mut preview = definitions.clone();
+        let mut preview = definitions.snapshot();
         for library_definition in library.definitions.values() {
             preview.insert(library_definition.clone());
         }
@@ -384,11 +387,11 @@ pub fn derive_definition_from_base(
 }
 
 pub fn preview_registry_for_draft(
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     draft: &DefinitionDraft,
-) -> Result<DefinitionRegistry, String> {
-    let mut preview = definitions.clone();
+) -> Result<DefinitionSnapshot, String> {
+    let mut preview = definitions.snapshot();
     if let Some(library_id) = draft.source_library_id.as_ref() {
         let library = libraries
             .get(library_id)
@@ -402,7 +405,7 @@ pub fn preview_registry_for_draft(
 }
 
 pub fn draft_effective_definition(
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     draft: &DefinitionDraft,
 ) -> Result<Definition, String> {
@@ -411,7 +414,7 @@ pub fn draft_effective_definition(
 }
 
 pub fn validate_draft(
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     draft: &DefinitionDraft,
 ) -> Result<Definition, String> {
@@ -421,10 +424,10 @@ pub fn validate_draft(
 }
 
 pub fn compile_definition_summary(
-    preview_registry: &DefinitionRegistry,
+    preview_registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     definition: &Definition,
 ) -> Result<DefinitionCompileSummary, String> {
-    let mut preview = preview_registry.clone();
+    let mut preview = preview_registry.snapshot();
     preview.insert(definition.clone());
     let effective = preview.effective_definition(&definition.id)?;
 
@@ -562,10 +565,10 @@ fn collect_expression_dependencies(expr: &BodyExpr, declared: &[String]) -> Vec<
 }
 
 pub fn explain_definition(
-    preview_registry: &DefinitionRegistry,
+    preview_registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     raw_definition: &Definition,
 ) -> Result<Value, String> {
-    let mut preview = preview_registry.clone();
+    let mut preview = preview_registry.snapshot();
     preview.insert(raw_definition.clone());
     let effective = preview.effective_definition(&raw_definition.id)?;
     let compile = compile_definition_summary(preview_registry, raw_definition)?;
@@ -917,7 +920,7 @@ fn scale_vec3(value: [f32; 3], scale: f32) -> [f32; 3] {
 }
 
 pub fn apply_patch_to_draft(
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     draft_id: &DefinitionDraftId,
@@ -958,14 +961,14 @@ pub fn publish_draft(
     ensure_draft_dependencies_available(world, &draft)?;
 
     let effective = {
-        let registry = world.resource::<DefinitionRegistry>();
+        let registry = world.definitions();
         let libraries = world.resource::<DefinitionLibraryRegistry>();
-        validate_draft(registry, libraries, &draft)?
+        validate_draft(&registry, libraries, &draft)?
     };
 
     if let Some(source_definition_id) = &draft.source_definition_id {
         let before = world
-            .resource::<DefinitionRegistry>()
+            .definitions()
             .get(source_definition_id)
             .cloned()
             .ok_or_else(|| format!("Definition '{}' not found", source_definition_id))?;
@@ -1018,7 +1021,7 @@ fn ensure_draft_dependencies_available(
 
     for dependency in to_import {
         let already_present = {
-            let definitions = world.resource::<DefinitionRegistry>();
+            let definitions = world.definitions();
             definitions.get(&dependency.id).is_some()
         };
         if !already_present && dependency.id != draft.working_copy.id {
@@ -1370,7 +1373,7 @@ mod tests {
         };
         let mut drafts = DefinitionDraftRegistry::default();
         let draft_id = drafts.insert(draft);
-        let definitions = DefinitionRegistry::default();
+        let definitions = DefinitionSnapshot::default();
         let libraries = DefinitionLibraryRegistry::default();
         apply_patch_to_draft(&definitions, &libraries, &mut drafts, &draft_id, patch)?;
         Ok(drafts
@@ -1402,7 +1405,7 @@ mod tests {
 
         // Now clear it with None.
         let mut drafts = DefinitionDraftRegistry::default();
-        let definitions = DefinitionRegistry::default();
+        let definitions = DefinitionSnapshot::default();
         let libraries = DefinitionLibraryRegistry::default();
         let draft = DefinitionDraft {
             draft_id: DefinitionDraftId::new(),
@@ -1454,7 +1457,7 @@ mod tests {
     #[test]
     fn remove_material_assignment_patch_clears_core_slot() {
         let mut drafts = DefinitionDraftRegistry::default();
-        let definitions = DefinitionRegistry::default();
+        let definitions = DefinitionSnapshot::default();
         let libraries = DefinitionLibraryRegistry::default();
         let mut definition = blank_definition("Test");
         definition.material_assignment = Some(MaterialAssignment::new("oak_finish"));
@@ -1476,12 +1479,14 @@ mod tests {
         )
         .expect("patch should succeed");
 
-        assert!(drafts
-            .get(&draft_id)
-            .expect("draft still exists")
-            .working_copy
-            .material_assignment
-            .is_none());
+        assert!(
+            drafts
+                .get(&draft_id)
+                .expect("draft still exists")
+                .working_copy
+                .material_assignment
+                .is_none()
+        );
     }
 
     #[test]

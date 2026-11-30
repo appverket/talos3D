@@ -16,6 +16,8 @@
 //! function wired into `run_validation`. A richer scheduling engine with Bevy
 //! change detection and caching will land in PP74.
 
+use crate::plugins::modeling::definition_assets::DefinitionWorldExt;
+
 use crate::plugins::commands::find_entity_by_element_id_readonly;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -2043,8 +2045,8 @@ fn apply_promote_refinement_inner(
     declared_links: Vec<(ObligationId, u64)>,
 ) -> Result<RefinementState, PromoteError> {
     use crate::capability_registry::{
-        effective_obligations, effective_promotion_critical_paths, ElementClassAssignment,
-        GenerateInput, RecipeFamilyId,
+        ElementClassAssignment, GenerateInput, RecipeFamilyId, effective_obligations,
+        effective_promotion_critical_paths,
     };
 
     let eid = ElementId(request.entity_element_id);
@@ -3171,8 +3173,7 @@ fn native_input_basis(
 ) -> (BTreeMap<String, String>, BTreeMap<String, u64>) {
     use crate::capability_registry::CapabilityRegistry;
     use crate::plugins::modeling::{
-        definition::DefinitionRegistry, dependency_graph::EntityDependencies, group::GroupMembers,
-        occurrence::OccurrenceIdentity,
+        dependency_graph::EntityDependencies, group::GroupMembers, occurrence::OccurrenceIdentity,
     };
     let Some(mut query) = world.try_query::<EntityRef>() else {
         return Default::default();
@@ -3295,7 +3296,7 @@ fn native_input_basis(
         );
         if let Some(identity) = entity.get::<OccurrenceIdentity>() {
             let definition = world
-                .get_resource::<DefinitionRegistry>()
+                .try_definitions()
                 .and_then(|r| r.get(&identity.definition_id));
             inputs.insert(
                 format!("definition:{}", identity.definition_id.0),
@@ -3336,8 +3337,8 @@ fn obligation_schema_version(
     recipe_id: Option<&RecipeId>,
 ) -> String {
     use crate::capability_registry::{
-        effective_obligations, effective_promotion_critical_paths, ElementClassAssignment,
-        RecipeFamilyId,
+        ElementClassAssignment, RecipeFamilyId, effective_obligations,
+        effective_promotion_critical_paths,
     };
 
     let Some(parent) = find_entity_by_element_id_readonly(world, parent_eid) else {
@@ -4648,14 +4649,18 @@ mod tests {
             221.0
         );
         for id in [1, 2, 3, 4] {
-            assert!(baseline
-                .input_fingerprints
-                .contains_key(&format!("element:{id}")));
+            assert!(
+                baseline
+                    .input_fingerprints
+                    .contains_key(&format!("element:{id}"))
+            );
         }
         for id in [6, 99] {
-            assert!(!baseline
-                .input_fingerprints
-                .contains_key(&format!("element:{id}")));
+            assert!(
+                !baseline
+                    .input_fingerprints
+                    .contains_key(&format!("element:{id}"))
+            );
         }
         // A genuinely unchanged parked branch can still reactivate. Hiding the
         // branch and changing its maturity must not invalidate its own inputs.
@@ -4914,10 +4919,12 @@ mod tests {
             panic!("expected structured stale-branch error")
         };
         assert!(!compatibility.can_reactivate_silently);
-        assert!(compatibility
-            .mismatches
-            .iter()
-            .any(|mismatch| mismatch.field == "dependency_revisions"));
+        assert!(
+            compatibility
+                .mismatches
+                .iter()
+                .any(|mismatch| mismatch.field == "dependency_revisions")
+        );
         assert_eq!(
             query_parked_refined_into(&world, ElementId(1)),
             vec![ElementId(2)]

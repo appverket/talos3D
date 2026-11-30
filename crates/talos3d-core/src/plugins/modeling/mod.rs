@@ -6,6 +6,7 @@ pub mod bsp_csg;
 pub mod composite_solid;
 pub mod csg;
 pub mod definition;
+pub mod definition_assets;
 pub(crate) mod deformable_mesh;
 pub mod dependency_graph;
 pub mod editable_mesh;
@@ -51,22 +52,22 @@ use crate::{
     plugins::{
         clipping_planes::ClipPlaneFactory,
         command_registry::{
-            activate_tool_command, CommandCategory, CommandDescriptor, CommandRegistryAppExt,
-            CommandResult,
+            CommandCategory, CommandDescriptor, CommandRegistryAppExt, CommandResult,
+            activate_tool_command,
         },
         definition_browser::{
-            execute_create_definition_draft, execute_derive_definition_draft,
-            execute_instantiate_definition, execute_open_definition_draft,
-            execute_open_selected_occurrence_definition, execute_patch_definition_draft,
-            execute_promote_parameter_to_definition_default, execute_publish_definition_draft,
-            execute_toggle_definitions_browser, DefinitionSelectionContext, DefinitionsWindowState,
+            DefinitionSelectionContext, DefinitionsWindowState, execute_create_definition_draft,
+            execute_derive_definition_draft, execute_instantiate_definition,
+            execute_open_definition_draft, execute_open_selected_occurrence_definition,
+            execute_patch_definition_draft, execute_promote_parameter_to_definition_default,
+            execute_publish_definition_draft, execute_toggle_definitions_browser,
         },
         handles::arm_move_handles,
         identity::ElementId,
         import::ImportRegistryAppExt,
         modeling::{
             csg::CsgFactory,
-            definition::{DefinitionLibraryRegistry, DefinitionRegistry},
+            definition::DefinitionLibraryRegistry,
             fillet::{
                 ChamferFactory, ChamferNode, ChamferSnapshot, FilletFactory, FilletNode,
                 FilletSnapshot,
@@ -74,8 +75,8 @@ use crate::{
             generic_factory::PrimitiveFactory,
             group::{GroupEditContext, GroupFactory},
             occurrence::{
-                evaluate_occurrences, propagate_definition_changes_with_commands,
-                ChangedDefinitions, OccurrenceFactory, RepresentationCache,
+                ChangedDefinitions, OccurrenceFactory, RepresentationCache, evaluate_occurrences,
+                propagate_definition_changes_with_commands,
             },
             primitives::{BoxPrimitive, CylinderPrimitive, PlanePrimitive, SpherePrimitive},
             profile::{ProfileExtrusion, ProfileRevolve, ProfileSweep},
@@ -84,7 +85,7 @@ use crate::{
         },
         toolbar::{ToolbarDescriptor, ToolbarDock, ToolbarRegistryAppExt, ToolbarSection},
         tools::ActiveTool,
-        transform::{start_transform_mode, TransformMode, TransformState},
+        transform::{TransformMode, TransformState, start_transform_mode},
     },
 };
 use bevy::{ecs::world::EntityRef, prelude::*};
@@ -113,7 +114,8 @@ impl Plugin for ModelingPlugin {
             .init_resource::<DefinitionSelectionContext>()
             .init_resource::<crate::plugins::definition_authoring::DefinitionDraftRegistry>()
             .init_resource::<csg::CsgParentMap>()
-            .init_resource::<DefinitionRegistry>()
+            .init_asset::<definition::Definition>()
+            .init_resource::<definition_assets::DefinitionIndex>()
             .init_resource::<DefinitionLibraryRegistry>()
             .init_resource::<ChangedDefinitions>()
             .init_resource::<RepresentationCache>()

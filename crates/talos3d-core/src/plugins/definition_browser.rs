@@ -1,9 +1,15 @@
+#[cfg(test)]
+use crate::plugins::modeling::definition_assets::DefinitionAppExt;
+use crate::plugins::modeling::{
+    definition::DefinitionLookup, definition_assets::DefinitionWorldExt,
+};
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::{ecs::world::EntityRef, prelude::*};
-use bevy_egui::{egui, EguiContexts};
-use serde_json::{json, Value};
+use bevy_egui::{EguiContexts, egui};
+use serde_json::{Value, json};
 
 use crate::{
     authored_entity::BoxedEntity,
@@ -11,33 +17,33 @@ use crate::{
     plugins::{
         asset_browser::{self, AssetBrowserWindow, AssetListView, BrowsableAsset},
         command_registry::{
-            queue_command_invocation_resource, CommandResult, PendingCommandInvocations,
+            CommandResult, PendingCommandInvocations, queue_command_invocation_resource,
         },
         commands::{enqueue_create_boxed_entity, enqueue_create_definition},
         cursor::CursorWorldPos,
         definition_authoring::{
-            apply_patch_to_draft, blank_definition, preview_registry_for_draft, validate_draft,
             DefinitionDraft, DefinitionDraftId, DefinitionDraftRegistry, DefinitionPatch,
+            apply_patch_to_draft, blank_definition, preview_registry_for_draft, validate_draft,
         },
         definition_preview_scene::{
-            draw_definition_3d_preview, DefinitionPreviewScene, DefinitionPreviewTarget,
-            PendingPreviewClick,
+            DefinitionPreviewScene, DefinitionPreviewTarget, PendingPreviewClick,
+            draw_definition_3d_preview,
         },
         egui_chrome::{remaining_available_rect, show_top_level_panel},
-        history::{apply_pending_history_commands, EditorCommand, PendingCommandQueue},
+        history::{EditorCommand, PendingCommandQueue, apply_pending_history_commands},
         identity::{ElementId, ElementIdAllocator},
-        materials::{material_assignment_from_value, MaterialRegistry},
+        materials::{MaterialRegistry, material_assignment_from_value},
         modeling::{
             assembly::{RelationSnapshot, SemanticRelation},
             definition::{
                 Definition, DefinitionId, DefinitionKind, DefinitionLibrary, DefinitionLibraryId,
-                DefinitionLibraryRegistry, DefinitionRegistry, DefinitionVisibility, OverrideMap,
+                DefinitionLibraryRegistry, DefinitionSnapshot, DefinitionVisibility, OverrideMap,
                 ResolvedParam, SlotMultiplicity, ValueProvenance,
             },
             occurrence::{
+                HostedOccurrenceContext, OccurrenceIdentity, OccurrenceSnapshot,
                 resolve_compound_slot_occurrence_context,
                 resolve_compound_slot_occurrence_context_with_root_overrides,
-                HostedOccurrenceContext, OccurrenceIdentity, OccurrenceSnapshot,
             },
         },
         registry_generation::RegistryGeneration,
@@ -182,16 +188,16 @@ enum PreviewRegistryCacheKey {
 #[derive(Debug, Clone, Default)]
 struct PreviewRegistryCache {
     key: Option<PreviewRegistryCacheKey>,
-    registry: Arc<DefinitionRegistry>,
+    registry: Arc<DefinitionSnapshot>,
 }
 
 impl PreviewRegistryCache {
     fn selected_source(
         &mut self,
-        definitions: &DefinitionRegistry,
+        definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
         libraries: &DefinitionLibraryRegistry,
         library_id: Option<&str>,
-    ) -> Arc<DefinitionRegistry> {
+    ) -> Arc<DefinitionSnapshot> {
         let key = PreviewRegistryCacheKey::SelectedSource {
             definitions: definitions.generation(),
             libraries: libraries.generation(),
@@ -210,11 +216,11 @@ impl PreviewRegistryCache {
 
     fn draft(
         &mut self,
-        definitions: &DefinitionRegistry,
+        definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
         libraries: &DefinitionLibraryRegistry,
         drafts: &DefinitionDraftRegistry,
         draft: &DefinitionDraft,
-    ) -> Result<Arc<DefinitionRegistry>, String> {
+    ) -> Result<Arc<DefinitionSnapshot>, String> {
         let key = PreviewRegistryCacheKey::Draft {
             definitions: definitions.generation(),
             libraries: libraries.generation(),
@@ -235,7 +241,7 @@ impl DefinitionListCache {
     /// `search` must already be trimmed and lowercased.
     fn entries(
         &mut self,
-        definitions: &DefinitionRegistry,
+        definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
         libraries: &DefinitionLibraryRegistry,
         selected_library_id: Option<&str>,
         show_internal: bool,
@@ -283,7 +289,7 @@ impl DefinitionListCache {
 /// name, minus internal parts unless requested, minus entries not matching
 /// the search needle.
 fn build_definition_list_entries(
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     selected_library_id: Option<&str>,
     show_internal: bool,
@@ -487,11 +493,9 @@ pub fn execute_instantiate_definition(
     }
 
     let def_id = DefinitionId(definition_id.clone());
-    let definition = world
-        .resource::<DefinitionRegistry>()
-        .effective_definition(&def_id)?;
+    let definition = world.definitions().effective_definition(&def_id)?;
     let definition_version = world
-        .resource::<DefinitionRegistry>()
+        .definitions()
         .get(&def_id)
         .ok_or_else(|| format!("Definition '{}' not found", definition_id))?
         .definition_version;
@@ -513,7 +517,7 @@ pub fn execute_instantiate_definition(
         &mut overrides,
     );
     {
-        let registry = world.resource::<DefinitionRegistry>();
+        let registry = world.definitions();
         registry.validate_overrides(&def_id, &overrides)?;
     }
 
@@ -660,10 +664,10 @@ pub fn execute_open_definition_draft(
     let definition_id = required_string(object, "definition_id")?;
     let library_id = optional_string(object, "library_id");
     let (definition, source_definition_id, source_library_id, _) = {
-        let definitions = world.resource::<DefinitionRegistry>();
+        let definitions = world.definitions();
         let libraries = world.resource::<DefinitionLibraryRegistry>();
         crate::plugins::definition_authoring::resolve_definition_for_authoring(
-            definitions,
+            &definitions,
             libraries,
             &definition_id,
             library_id.as_deref(),
@@ -735,13 +739,13 @@ pub fn execute_open_selected_occurrence_definition(
         // Verify the slot exists in the opened definition before committing
         // to the selection — best-effort, fall through silently if not found.
         let slot_exists = {
-            let definitions = world.resource::<DefinitionRegistry>();
+            let definitions = world.definitions();
             let libraries = world.resource::<DefinitionLibraryRegistry>();
             let drafts = world.resource::<DefinitionDraftRegistry>();
             if let Some(active_draft_id) = &drafts.active_draft_id.clone() {
                 if let Some(draft) = drafts.get(active_draft_id) {
                     let eff = crate::plugins::definition_authoring::draft_effective_definition(
-                        definitions,
+                        &definitions,
                         libraries,
                         draft,
                     );
@@ -795,10 +799,10 @@ pub fn execute_derive_definition_draft(
     let definition_id = required_string(object, "definition_id")?;
     let library_id = optional_string(object, "library_id");
     let (base_definition, _, source_library_id, effective_base) = {
-        let definitions = world.resource::<DefinitionRegistry>();
+        let definitions = world.definitions();
         let libraries = world.resource::<DefinitionLibraryRegistry>();
         crate::plugins::definition_authoring::resolve_definition_for_authoring(
-            definitions,
+            &definitions,
             libraries,
             &definition_id,
             library_id.as_deref(),
@@ -878,7 +882,7 @@ pub fn execute_patch_definition_draft(
         .ok_or_else(|| "Missing 'patch'".to_string())?;
     let patch =
         serde_json::from_value::<DefinitionPatch>(patch).map_err(|error| error.to_string())?;
-    let definitions = world.resource::<DefinitionRegistry>().clone();
+    let definitions = world.definitions().snapshot();
     let libraries = world.resource::<DefinitionLibraryRegistry>().clone();
     {
         let mut drafts = world.resource_mut::<DefinitionDraftRegistry>();
@@ -943,7 +947,7 @@ pub fn execute_promote_parameter_to_definition_default(
     // --- Read the current definition default ---
     let definition_id = identity.definition_id.clone();
     let current_default = {
-        let registry = world.resource::<DefinitionRegistry>();
+        let registry = world.definitions();
         let def = registry
             .get(&definition_id)
             .ok_or_else(|| format!("Definition '{}' not found", definition_id))?;
@@ -976,7 +980,7 @@ pub fn execute_promote_parameter_to_definition_default(
     };
 
     // --- Build the after-state without mutating the world ---
-    let definitions = world.resource::<DefinitionRegistry>().clone();
+    let definitions = world.definitions().snapshot();
     let libraries = world.resource::<DefinitionLibraryRegistry>().clone();
     let before_draft = {
         let drafts = world.resource::<DefinitionDraftRegistry>();
@@ -1164,7 +1168,7 @@ pub fn draw_definition_lens(
     ctx: &egui::Context,
     state: &mut DefinitionsWindowState,
     drafts: &mut DefinitionDraftRegistry,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     pending: &mut PendingCommandInvocations,
     status: &mut StatusBarData,
 ) {
@@ -1379,9 +1383,9 @@ fn selected_occurrence_definition_context(
         let definition_id = generated.definition_id.clone();
         let overrides = occurrence_identity_for_element(world, owner)
             .and_then(|identity| {
-                let registry = world.resource::<DefinitionRegistry>();
+                let registry = world.definitions();
                 resolve_compound_slot_occurrence_context_with_root_overrides(
-                    registry,
+                    &registry,
                     &identity.definition_id,
                     &identity.overrides,
                     &slot_path,
@@ -1453,7 +1457,7 @@ pub fn draw_definitions_window(
     contexts: &mut EguiContexts,
     state: &mut DefinitionsWindowState,
     selection: &DefinitionSelectionContext,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     pending: &mut PendingCommandInvocations,
@@ -1708,7 +1712,7 @@ fn draw_definition_list_thumbnail(ui: &mut egui::Ui, entry: &DefinitionListEntry
 
 fn ensure_definition_browser_default_source(
     state: &mut DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     library_entries: &[&DefinitionLibrary],
 ) {
     if let Some(selected_library_id) = state.selected_library_id.as_deref() {
@@ -1745,7 +1749,7 @@ fn ensure_definition_browser_default_source(
 fn draw_definition_browser_left_panel(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     library_entries: &[&DefinitionLibrary],
     definition_entries: &[DefinitionListEntry],
     drafts: &mut DefinitionDraftRegistry,
@@ -1916,7 +1920,7 @@ fn draw_selected_definition_workspace(
     preview_scene: &mut DefinitionPreviewScene,
     preview_target: &DefinitionPreviewTarget,
     pending_click: &mut PendingPreviewClick,
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     source_definition_ids: &[DefinitionId],
     selected_library_id: Option<&str>,
     definition: &Definition,
@@ -2063,7 +2067,7 @@ fn draw_empty_definition_workspace(ui: &mut egui::Ui) {
 
 fn selected_source_label(
     state: &DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     library_entries: &[&DefinitionLibrary],
 ) -> String {
     match state.selected_library_id.as_deref() {
@@ -2192,7 +2196,7 @@ fn draw_definition_editor(
     preview_target: &mut DefinitionPreviewTarget,
     pending_click: &mut PendingPreviewClick,
     state: &mut DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     pending: &mut PendingCommandInvocations,
@@ -2212,7 +2216,7 @@ fn draw_definition_editor(
     let preview_registry = state
         .draft_preview_cache
         .draft(definitions, libraries, drafts, &active_draft)
-        .unwrap_or_else(|_| Arc::new(definitions.clone()));
+        .unwrap_or_else(|_| Arc::new(definitions.snapshot()));
     preview_target.request_with_overrides(
         active_draft.working_copy.id.clone(),
         Arc::clone(&preview_registry),
@@ -2417,7 +2421,7 @@ fn draw_property_tree(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
     draft: &DefinitionDraft,
-    preview_registry: &DefinitionRegistry,
+    preview_registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
 ) {
     let def = &draft.working_copy;
     let compound = def.body.compound.as_ref();
@@ -2635,8 +2639,8 @@ fn draw_property_tree(
 }
 
 fn source_definition_ids(
-    source_registry: &DefinitionRegistry,
-    definitions: &DefinitionRegistry,
+    source_registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     selected_library_id: Option<&str>,
 ) -> Vec<DefinitionId> {
@@ -2661,7 +2665,7 @@ fn draw_parents_panel(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
     pending: &mut PendingCommandInvocations,
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     source_definition_ids: &[DefinitionId],
     selected_library_id: Option<&str>,
     current_definition_id: &DefinitionId,
@@ -2703,7 +2707,7 @@ fn draw_parents_panel(
 
 fn draw_definition_composition_tree(
     ui: &mut egui::Ui,
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     focus_definition_id: &DefinitionId,
     selected_definition_id: &mut Option<String>,
     selected_preview_slot_path: &mut Option<String>,
@@ -2736,7 +2740,7 @@ fn draw_definition_composition_tree(
 }
 
 fn composition_root_ids(
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     source_definition_ids: &[DefinitionId],
 ) -> Vec<DefinitionId> {
     let source_set: HashSet<DefinitionId> = source_definition_ids.iter().cloned().collect();
@@ -2772,7 +2776,7 @@ fn composition_root_ids(
 #[allow(clippy::too_many_arguments)]
 fn draw_definition_composition_node(
     ui: &mut egui::Ui,
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     root_definition_id: &DefinitionId,
     definition_id: &DefinitionId,
     slot_label: Option<String>,
@@ -2924,7 +2928,7 @@ fn draw_definition_composition_node(
 }
 
 fn drill_into_definition_composition_node(
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     root_definition_id: &DefinitionId,
     slot_path: Option<&str>,
     selected_definition_id: &mut Option<String>,
@@ -2967,7 +2971,7 @@ struct CompositionPathNode {
 }
 
 fn composition_parent_links(
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     source_definition_ids: &[DefinitionId],
     current_definition_id: &DefinitionId,
 ) -> Vec<CompositionParentLink> {
@@ -2994,7 +2998,7 @@ fn composition_parent_links(
 }
 
 fn collect_composition_parent_links(
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     definition_id: &DefinitionId,
     current_definition_id: &DefinitionId,
     branch: &mut Vec<DefinitionId>,
@@ -3057,7 +3061,7 @@ fn collect_composition_parent_links(
 }
 
 fn collect_child_composition_parent_links(
-    registry: &DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     definition_id: &DefinitionId,
     current_definition_id: &DefinitionId,
     slot_id_from_parent: Option<String>,
@@ -3132,7 +3136,10 @@ fn slot_display_label(slot_id: &str, role: &str, multiplicity: &SlotMultiplicity
     label
 }
 
-fn definition_sort_key(registry: &DefinitionRegistry, definition_id: &DefinitionId) -> String {
+fn definition_sort_key(
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
+    definition_id: &DefinitionId,
+) -> String {
     registry
         .effective_definition(definition_id)
         .map(|definition| format!("{}\t{}", definition.name, definition.id))
@@ -3149,13 +3156,13 @@ fn definition_sort_key(registry: &DefinitionRegistry, definition_id: &Definition
 fn draw_context_editor(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     pending: &mut PendingCommandInvocations,
     active_draft_id: &DefinitionDraftId,
     active_draft: &DefinitionDraft,
-    preview_registry: &DefinitionRegistry,
+    preview_registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     status: &mut StatusBarData,
     material_registry: &MaterialRegistry,
 ) {
@@ -3331,13 +3338,13 @@ fn draw_effective_parameter_table(
 fn draw_context_definition_root(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     pending: &mut PendingCommandInvocations,
     active_draft_id: &DefinitionDraftId,
     active_draft: &DefinitionDraft,
-    preview_registry: &DefinitionRegistry,
+    preview_registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     status: &mut StatusBarData,
 ) {
     let def = &active_draft.working_copy;
@@ -3533,13 +3540,13 @@ fn draw_context_definition_root(
 fn draw_context_parameter(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     active_draft_id: &DefinitionDraftId,
     active_draft: &DefinitionDraft,
     parameter_name: &str,
-    preview_registry: &DefinitionRegistry,
+    preview_registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     status: &mut StatusBarData,
 ) {
     // Resolve the parameter from the effective definition (includes inherited).
@@ -3705,14 +3712,14 @@ fn draw_context_parameter(
 fn draw_context_slot(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     pending: &mut PendingCommandInvocations,
     active_draft_id: &DefinitionDraftId,
     active_draft: &DefinitionDraft,
     slot_id: &str,
-    preview_registry: &DefinitionRegistry,
+    preview_registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     status: &mut StatusBarData,
     material_registry: &MaterialRegistry,
 ) {
@@ -4025,7 +4032,7 @@ fn draw_context_slot(
 fn draw_context_slot_binding(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     active_draft_id: &DefinitionDraftId,
@@ -4108,7 +4115,7 @@ fn draw_context_slot_binding(
 fn draw_context_anchor(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     active_draft_id: &DefinitionDraftId,
@@ -4182,7 +4189,7 @@ fn draw_context_anchor(
 fn draw_context_constraint(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     active_draft_id: &DefinitionDraftId,
@@ -4260,7 +4267,7 @@ fn draw_context_constraint(
 fn draw_context_derived_parameter(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     active_draft_id: &DefinitionDraftId,
@@ -4350,7 +4357,7 @@ fn draw_context_derived_parameter(
 fn draw_technical_view(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     active_draft_id: &DefinitionDraftId,
@@ -4494,7 +4501,7 @@ fn technical_view_json_for_node(
 fn apply_technical_view_edit(
     selected_node: &DefinitionEditorNode,
     buffer: &str,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     active_draft_id: &DefinitionDraftId,
@@ -4625,7 +4632,7 @@ fn apply_technical_view_edit(
 fn draw_assets_strip(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     drafts: &mut DefinitionDraftRegistry,
     pending: &mut PendingCommandInvocations,
@@ -5166,7 +5173,7 @@ pub fn library_effective_definition(
     let library = libraries
         .get(&DefinitionLibraryId(library_id.to_string()))
         .ok_or_else(|| format!("Definition library '{}' not found", library_id))?;
-    let mut registry = DefinitionRegistry::default();
+    let mut registry = DefinitionSnapshot::default();
     for definition in library.definitions.values() {
         registry.insert(definition.clone());
     }
@@ -5174,11 +5181,11 @@ pub fn library_effective_definition(
 }
 
 fn preview_registry_for_selected_source(
-    definitions: &DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &DefinitionLibraryRegistry,
     selected_library_id: Option<&str>,
-) -> DefinitionRegistry {
-    let mut registry = definitions.clone();
+) -> DefinitionSnapshot {
+    let mut registry = definitions.snapshot();
     if let Some(library_id) = selected_library_id {
         if let Some(library) = libraries.get(&DefinitionLibraryId(library_id.to_string())) {
             for definition in library.definitions.values() {
@@ -5204,7 +5211,7 @@ pub fn definition_requires_opening_host_definition(definition: &Definition) -> b
 
 fn definition_requires_opening_host(world: &World, definition_id: &str) -> Result<bool, String> {
     let definition = world
-        .resource::<DefinitionRegistry>()
+        .definitions()
         .effective_definition(&DefinitionId(definition_id.to_string()))?;
     Ok(definition_requires_opening_host_definition(&definition))
 }
@@ -5215,11 +5222,7 @@ fn ensure_definition_available(
     library_id: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let def_id = DefinitionId(definition_id.to_string());
-    if world
-        .resource::<DefinitionRegistry>()
-        .get(&def_id)
-        .is_some()
-    {
+    if world.definitions().get(&def_id).is_some() {
         return Ok(Vec::new());
     }
 
@@ -5261,11 +5264,7 @@ fn ensure_definition_available(
                 }
             }
         }
-        if world
-            .resource::<DefinitionRegistry>()
-            .get(&definition.id)
-            .is_none()
-        {
+        if world.definitions().get(&definition.id).is_none() {
             imported.push(definition.id.to_string());
             enqueue_create_definition(world, definition);
         }
@@ -5379,7 +5378,7 @@ mod tests {
         modeling::{
             definition::{
                 ChildSlotDef, CompoundDefinition, Definition, DefinitionId, DefinitionKind,
-                DefinitionLibraryScope, DefinitionRegistry, Interface, OverridePolicy, ParamType,
+                DefinitionLibraryScope, DefinitionSnapshot, Interface, OverridePolicy, ParamType,
                 ParameterDef, ParameterMetadata, ParameterSchema,
             },
             occurrence::OccurrenceIdentity,
@@ -5393,7 +5392,7 @@ mod tests {
         occurrence_override: f64,
     ) -> (bevy::prelude::App, bevy::prelude::Entity, DefinitionId) {
         let mut app = bevy::prelude::App::new();
-        app.init_resource::<DefinitionRegistry>()
+        app.init_definitions()
             .init_resource::<DefinitionDraftRegistry>()
             .init_resource::<crate::plugins::definition_authoring::DefinitionDraftRegistry>()
             .init_resource::<crate::plugins::modeling::definition::DefinitionLibraryRegistry>()
@@ -5429,9 +5428,7 @@ mod tests {
             visibility: DefinitionVisibility::PublicRoot,
             domain_data: serde_json::Value::Null,
         };
-        app.world_mut()
-            .resource_mut::<DefinitionRegistry>()
-            .insert(definition.clone());
+        app.world_mut().insert_definition(definition.clone());
 
         let mut identity = OccurrenceIdentity::new(def_id.clone(), 1);
         identity.overrides.set(
@@ -5500,7 +5497,7 @@ mod tests {
     fn promote_propagates_to_sibling_without_override() {
         let param_name = "width";
         let mut app = bevy::prelude::App::new();
-        app.init_resource::<DefinitionRegistry>()
+        app.init_definitions()
             .init_resource::<DefinitionDraftRegistry>()
             .init_resource::<crate::plugins::modeling::definition::DefinitionLibraryRegistry>()
             .init_resource::<StatusBarData>()
@@ -5535,9 +5532,7 @@ mod tests {
             visibility: DefinitionVisibility::PublicRoot,
             domain_data: serde_json::Value::Null,
         };
-        app.world_mut()
-            .resource_mut::<DefinitionRegistry>()
-            .insert(definition.clone());
+        app.world_mut().insert_definition(definition.clone());
 
         // Occurrence 1: has override 0.8 → selected.
         let mut identity1 = OccurrenceIdentity::new(def_id.clone(), 1);
@@ -5641,7 +5636,7 @@ mod tests {
 
     #[test]
     fn definition_list_cache_reuses_entries_until_inputs_change() {
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(test_definition("b", "Beta", Vec::new()));
         registry.insert(test_definition("a", "Alpha", Vec::new()));
         let libraries = crate::plugins::modeling::definition::DefinitionLibraryRegistry::default();
@@ -5677,7 +5672,7 @@ mod tests {
 
     #[test]
     fn definition_list_cache_applies_internal_visibility_toggle() {
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(test_definition("pub", "Public", Vec::new()));
         let mut internal = test_definition("int", "Internal", Vec::new());
         internal.visibility = DefinitionVisibility::InternalPart;
@@ -5698,7 +5693,7 @@ mod tests {
 
     #[test]
     fn preview_registry_cache_reuses_source_until_a_generation_changes() {
-        let mut definitions = DefinitionRegistry::default();
+        let mut definitions = DefinitionSnapshot::default();
         definitions.insert(test_definition("a", "Alpha", Vec::new()));
         let libraries = DefinitionLibraryRegistry::default();
         let mut cache = PreviewRegistryCache::default();
@@ -5718,7 +5713,7 @@ mod tests {
 
     #[test]
     fn preview_registry_cache_rebuilds_after_draft_mutation() {
-        let definitions = DefinitionRegistry::default();
+        let definitions = DefinitionSnapshot::default();
         let libraries = DefinitionLibraryRegistry::default();
         let mut drafts = DefinitionDraftRegistry::default();
         let draft_id = drafts.insert(DefinitionDraft {
@@ -5753,7 +5748,7 @@ mod tests {
 
     #[test]
     fn definition_list_cache_follows_selected_library() {
-        let registry = DefinitionRegistry::default();
+        let registry = DefinitionSnapshot::default();
         let mut libraries =
             crate::plugins::modeling::definition::DefinitionLibraryRegistry::default();
         let library_id =
@@ -5763,9 +5758,11 @@ mod tests {
             .unwrap();
 
         let mut cache = DefinitionListCache::default();
-        assert!(cache
-            .entries(&registry, &libraries, None, false, "")
-            .is_empty());
+        assert!(
+            cache
+                .entries(&registry, &libraries, None, false, "")
+                .is_empty()
+        );
 
         let from_library = cache.entries(
             &registry,
@@ -5802,7 +5799,7 @@ mod tests {
     #[test]
     #[ignore = "perf probe; run manually with --ignored --nocapture"]
     fn definition_list_cache_perf_probe() {
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         for i in 0..1000 {
             registry.insert(test_definition(
                 &format!("def{i}"),
@@ -5839,14 +5836,14 @@ mod tests {
         // deserialized one. A naive per-registry counter restarts at the same
         // value on every load, so two different loads would collide; the
         // process-unique stamp must force a rebuild instead.
-        let mut first = DefinitionRegistry::default();
+        let mut first = DefinitionSnapshot::default();
         first.insert(test_definition("a", "Alpha", Vec::new()));
-        let mut second = DefinitionRegistry::default();
+        let mut second = DefinitionSnapshot::default();
         second.insert(test_definition("b", "Beta", Vec::new()));
 
-        let first: DefinitionRegistry =
+        let first: DefinitionSnapshot =
             serde_json::from_str(&serde_json::to_string(&first).unwrap()).unwrap();
-        let second: DefinitionRegistry =
+        let second: DefinitionSnapshot =
             serde_json::from_str(&serde_json::to_string(&second).unwrap()).unwrap();
         let libraries = crate::plugins::modeling::definition::DefinitionLibraryRegistry::default();
 
@@ -5864,7 +5861,7 @@ mod tests {
 
     #[test]
     fn composition_parent_links_include_all_ancestors_with_paths() {
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(test_definition("root", "Root", vec![("frame", "frame")]));
         registry.insert(test_definition("frame", "Frame", vec![("sash", "sash")]));
         registry.insert(test_definition("sash", "Sash", Vec::new()));
@@ -5887,7 +5884,7 @@ mod tests {
 
     #[test]
     fn composition_parent_links_keep_shared_definition_in_multiple_branches() {
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(test_definition(
             "left",
             "Left Window",
@@ -5920,7 +5917,7 @@ mod tests {
 
     #[test]
     fn default_source_selects_non_empty_library_when_document_is_empty() {
-        let definitions = DefinitionRegistry::default();
+        let definitions = DefinitionSnapshot::default();
         let mut libraries =
             crate::plugins::modeling::definition::DefinitionLibraryRegistry::default();
         let library_id =
@@ -5944,7 +5941,7 @@ mod tests {
 
     #[test]
     fn default_source_keeps_manual_empty_document_selection() {
-        let definitions = DefinitionRegistry::default();
+        let definitions = DefinitionSnapshot::default();
         let mut libraries =
             crate::plugins::modeling::definition::DefinitionLibraryRegistry::default();
         let library_id =

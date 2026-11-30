@@ -1,3 +1,4 @@
+use crate::plugins::modeling::definition_assets::DefinitionWorldExt;
 use std::collections::HashMap;
 
 use bevy::{ecs::world::EntityRef, prelude::*};
@@ -9,7 +10,7 @@ use crate::{
         history::{EditorCommand, HistorySet, PendingCommandQueue},
         identity::{ElementId, ElementIdAllocator},
         modeling::{
-            definition::{Definition, DefinitionRegistry},
+            definition::Definition,
             dependency_graph::stamp_authored_entity_dependencies,
             generic_snapshot::PrimitiveSnapshot,
             mesh_generation::NeedsMesh,
@@ -27,8 +28,8 @@ use crate::plugins::drafting::authoring::{
     active_draft_membership_target, active_drafting_frame, draft_membership_add_snapshots,
 };
 use crate::plugins::modeling::group::{
-    compose_snapshot_into_frame, group_membership_add_snapshots, GroupEditContext, GroupFrame,
-    GroupMembers, GroupSnapshot,
+    GroupEditContext, GroupFrame, GroupMembers, GroupSnapshot, compose_snapshot_into_frame,
+    group_membership_add_snapshots,
 };
 #[cfg(feature = "model-api")]
 use crate::plugins::modeling::void_declaration::{OpeningContext, VoidLink, VoidPlacementOutcome};
@@ -831,8 +832,8 @@ pub fn prepare_entity_changes(
     command: ApplyEntityChangesCommand,
 ) -> Result<crate::plugins::authored_edit_plan::modifiers::EditPlanDraft, String> {
     use crate::plugins::authored_edit_plan::{
-        modifiers::{apply_edit_modifiers, EditModifierRequest, EditPlanDraft},
         PlanContext,
+        modifiers::{EditModifierRequest, EditPlanDraft, apply_edit_modifiers},
     };
     let mut draft = EditPlanDraft {
         source_artifacts: Vec::new(),
@@ -1071,15 +1072,11 @@ impl EditorCommand for CreateDefinitionHistoryCommand {
     }
 
     fn apply(&mut self, world: &mut World) {
-        world
-            .resource_mut::<DefinitionRegistry>()
-            .insert(self.definition.clone());
+        world.insert_definition(self.definition.clone());
     }
 
     fn undo(&mut self, world: &mut World) {
-        world
-            .resource_mut::<DefinitionRegistry>()
-            .remove(&self.definition.id);
+        world.remove_definition(&self.definition.id);
     }
 }
 
@@ -1094,18 +1091,14 @@ impl EditorCommand for UpdateDefinitionHistoryCommand {
     }
 
     fn apply(&mut self, world: &mut World) {
-        world
-            .resource_mut::<DefinitionRegistry>()
-            .insert(self.after.clone());
+        world.insert_definition(self.after.clone());
         world
             .resource_mut::<ChangedDefinitions>()
             .mark_changed(self.after.id.clone());
     }
 
     fn undo(&mut self, world: &mut World) {
-        world
-            .resource_mut::<DefinitionRegistry>()
-            .insert(self.before.clone());
+        world.insert_definition(self.before.clone());
         world
             .resource_mut::<ChangedDefinitions>()
             .mark_changed(self.before.id.clone());
@@ -1132,7 +1125,7 @@ mod tests {
     use crate::{
         capability_registry::CapabilityRegistry,
         plugins::{
-            history::{apply_pending_history_commands, History},
+            history::{History, apply_pending_history_commands},
             modeling::{
                 assembly::{RelationFactory, SemanticRelation},
                 group::{

@@ -135,12 +135,12 @@ pub enum MutationScope {
     /// Used by scripts and procedural sessions that author a fresh
     /// structure from scratch rather than refining an existing entity.
     /// Permits creating and mutating top-level document content, including
-    /// Definitions stored in the document's `DefinitionRegistry`; it does
+    /// Definitions stored in the document's `DefinitionSnapshot`; it does
     /// **not** grant organization-library writes (use
     /// `OrgLibraryDefinitions` for those) and is distinct from refining an
     /// existing subtree (`RefinementSubtree`).
     ProjectRoot,
-    /// Writes to the `DefinitionRegistry` at org-library scope only.
+    /// Writes to the `DefinitionSnapshot` at org-library scope only.
     /// Used by scripts that author shared `Definition`s.
     OrgLibraryDefinitions,
     /// Degenerate: script is not permitted to mutate anything (pure

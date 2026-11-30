@@ -38,14 +38,14 @@
 //! carries `ElementId`.
 
 use bevy::{
-    camera::{visibility::RenderLayers, RenderTarget},
+    camera::{RenderTarget, visibility::RenderLayers},
     gizmos::config::{GizmoConfigGroup, GizmoConfigStore},
     prelude::*,
     render::render_resource::{
         Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
     },
 };
-use bevy_egui::{egui, EguiContexts, EguiTextureHandle};
+use bevy_egui::{EguiContexts, EguiTextureHandle, egui};
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -56,9 +56,9 @@ use crate::plugins::{
     definition_browser::{DefinitionEditorNode, DefinitionsWindowState},
     identity::ElementId,
     modeling::{
-        definition::{DefinitionId, DefinitionRegistry, OverrideMap},
+        definition::{DefinitionId, DefinitionSnapshot, OverrideMap},
         mesh_generation::EvaluationSet,
-        occurrence::{render_occurrence, GeneratedOccurrencePart, OccurrenceIdentity},
+        occurrence::{GeneratedOccurrencePart, OccurrenceIdentity, render_occurrence},
         primitive_trait::Primitive as _,
         primitives::ShapeRotation,
         profile::ProfileExtrusion,
@@ -169,26 +169,26 @@ pub struct DefinitionPreviewScene {
 ///
 /// The Definitions browser can preview document definitions, bundled-library
 /// definitions, and unsaved drafts. Those are not always present in the live
-/// document [`DefinitionRegistry`], so the egui layer submits the exact
+/// document [`DefinitionSnapshot`], so the egui layer submits the exact
 /// preview registry to render against.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct DefinitionPreviewTarget {
     pub definition_id: Option<DefinitionId>,
-    pub registry: Arc<DefinitionRegistry>,
+    pub registry: Arc<DefinitionSnapshot>,
     pub overrides: OverrideMap,
     pub registry_generation: Option<RegistryGeneration>,
     pub overrides_signature: u64,
 }
 
 impl DefinitionPreviewTarget {
-    pub fn request(&mut self, definition_id: DefinitionId, registry: Arc<DefinitionRegistry>) {
+    pub fn request(&mut self, definition_id: DefinitionId, registry: Arc<DefinitionSnapshot>) {
         self.request_with_overrides(definition_id, registry, OverrideMap::default());
     }
 
     pub fn request_with_overrides(
         &mut self,
         definition_id: DefinitionId,
-        registry: Arc<DefinitionRegistry>,
+        registry: Arc<DefinitionSnapshot>,
         overrides: OverrideMap,
     ) {
         let registry_generation = registry.generation();
@@ -1037,14 +1037,14 @@ mod tests {
         use crate::plugins::modeling::{
             definition::Definition,
             mesh_generation::PrimitiveMaterial,
-            occurrence::{occurrence_generated_bounds, RepresentationCache},
+            occurrence::{RepresentationCache, occurrence_generated_bounds},
         };
         let def:Definition=serde_json::from_value(serde_json::json!({
             "id":"test.field","name":"Dimensional field","definition_kind":"Solid","definition_version":1,
             "interface":{"parameters":[{"name":"lift","param_type":"Numeric","default_value":0,"override_policy":"Overridable","geometry_affecting":true,"metadata":{"unit":"m"}}]},
             "body":{"schema_version":1,"evaluators":[{"DeformableMesh":{"mesh":{"coordinate_unit":"m","vertices":[[0,0,0],[1,0,0],[1,1,0]],"faces":[[0,1,2]]},"axes":[],"vertex_fields":[{"parameter":"lift","reference_value":0,"weights":[[0,0,0],[0,0,0],[0,1,0]]}]}}]},"domain_data":{}
         })).unwrap();
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(def.clone());
         let registry = Arc::new(registry);
         let mut world = World::new();

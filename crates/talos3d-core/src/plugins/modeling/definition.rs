@@ -1,7 +1,7 @@
 //! Reusable Definition Foundation (PP51).
 //!
 //! A `Definition` is a parameterised, versioned template for a reusable modeled element.
-//! A `DefinitionRegistry` holds all live definitions and can resolve parameter
+//! A `DefinitionSnapshot` holds all live definitions and can resolve parameter
 //! values for a given set of occurrence overrides.
 
 use crate::time::{SystemTime, UNIX_EPOCH};
@@ -12,7 +12,7 @@ use std::{
 };
 
 use bevy::prelude::*;
-use serde::{de, Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 
 use super::void_declaration::VoidDeclaration;
@@ -1702,7 +1702,7 @@ impl DefinitionVisibility {
 ///
 /// `Definition`s are immutable once published; the `definition_version` is
 /// bumped on every edit and used to propagate changes to all occurrences.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Asset, TypePath)]
 #[cfg_attr(feature = "model-api", derive(schemars::JsonSchema))]
 pub struct Definition {
     /// Globally unique identifier.
@@ -2747,19 +2747,24 @@ impl OverrideMap {
 }
 
 // ---------------------------------------------------------------------------
-// DefinitionRegistry
+// DefinitionSnapshot
 // ---------------------------------------------------------------------------
 
-/// Bevy resource holding all live `Definition`s indexed by `DefinitionId`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, Resource)]
-pub struct DefinitionRegistry {
+/// Detached authored snapshot used for transactions, validation and persistence.
+/// Live Definitions are owned by Bevy `Assets<Definition>`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DefinitionSnapshot {
     definitions: HashMap<DefinitionId, Definition>,
     /// Change stamp for UI caches; see [`RegistryGeneration`].
     #[serde(skip)]
     generation: RegistryGeneration,
 }
 
-impl DefinitionRegistry {
+impl DefinitionSnapshot {
+    pub fn into_definitions(self) -> impl Iterator<Item = Definition> {
+        self.definitions.into_values()
+    }
+
     /// Current change stamp. Differs from the stamp of any prior observation
     /// if the registry could have changed since.
     pub fn generation(&self) -> RegistryGeneration {
@@ -2782,45 +2787,6 @@ impl DefinitionRegistry {
         self.definitions.values().collect()
     }
 
-    /// `ids` plus every registered Definition whose evaluated content depends
-    /// on one of them, transitively: compounds that place it in a child slot
-    /// and variants derived from it through `base_definition_id`.
-    ///
-    /// A dependent keeps its own `definition_version`; this closure is how a
-    /// change to a shared child reaches the occurrences of its consumers.
-    pub fn with_dependents(
-        &self,
-        ids: impl IntoIterator<Item = DefinitionId>,
-    ) -> HashSet<DefinitionId> {
-        let mut dependents: HashMap<&DefinitionId, Vec<&DefinitionId>> = HashMap::new();
-        for definition in self.definitions.values() {
-            let slots =
-                definition.body.compound.iter().flat_map(|compound| {
-                    compound.child_slots.iter().map(|slot| &slot.definition_id)
-                });
-            for dependency in definition.base_definition_id.iter().chain(slots) {
-                dependents
-                    .entry(dependency)
-                    .or_default()
-                    .push(&definition.id);
-            }
-        }
-        let mut closure = HashSet::new();
-        let mut pending: Vec<DefinitionId> = ids.into_iter().collect();
-        while let Some(id) = pending.pop() {
-            if let Some(direct) = dependents.get(&id) {
-                pending.extend(
-                    direct
-                        .iter()
-                        .filter(|dependent| !closure.contains(**dependent))
-                        .map(|dependent| (*dependent).clone()),
-                );
-            }
-            closure.insert(id);
-        }
-        closure
-    }
-
     /// Remove a definition, returning it if it existed.
     pub fn remove(&mut self, id: &DefinitionId) -> Option<Definition> {
         self.generation.bump();
@@ -2841,23 +2807,78 @@ impl DefinitionRegistry {
         migrated.sort_by(|a, b| a.0.cmp(&b.0));
         migrated
     }
+}
+
+/// Shared semantic resolver for native live assets and detached authored snapshots.
+/// Storage never changes Definition inheritance, constraints or override semantics.
+pub trait DefinitionLookup {
+    /// Runtime binding; detached snapshots intentionally have no asset identity.
+    fn handle(&self, _id: &DefinitionId) -> Option<Handle<Definition>> {
+        None
+    }
+    fn get(&self, id: &DefinitionId) -> Option<&Definition>;
+    fn list(&self) -> Vec<&Definition>;
+    fn generation(&self) -> RegistryGeneration;
+
+    fn snapshot(&self) -> DefinitionSnapshot {
+        DefinitionSnapshot {
+            definitions: self
+                .list()
+                .into_iter()
+                .map(|d| (d.id.clone(), d.clone()))
+                .collect(),
+            generation: self.generation(),
+        }
+    }
+
+    /// `ids` plus every registered Definition whose evaluated content depends
+    /// on one of them, transitively: compounds that place it in a child slot
+    /// and variants derived from it through `base_definition_id`.
+    ///
+    /// A dependent keeps its own `definition_version`; this closure is how a
+    /// change to a shared child reaches the occurrences of its consumers.
+    fn with_dependents(&self, ids: &[DefinitionId]) -> HashSet<DefinitionId> {
+        let mut dependents: HashMap<&DefinitionId, Vec<&DefinitionId>> = HashMap::new();
+        for definition in self.list() {
+            let slots =
+                definition.body.compound.iter().flat_map(|compound| {
+                    compound.child_slots.iter().map(|slot| &slot.definition_id)
+                });
+            for dependency in definition.base_definition_id.iter().chain(slots) {
+                dependents
+                    .entry(dependency)
+                    .or_default()
+                    .push(&definition.id);
+            }
+        }
+        let mut closure = HashSet::new();
+        let mut pending: Vec<DefinitionId> = ids.to_vec();
+        while let Some(id) = pending.pop() {
+            if let Some(direct) = dependents.get(&id) {
+                pending.extend(
+                    direct
+                        .iter()
+                        .filter(|dependent| !closure.contains(**dependent))
+                        .map(|dependent| (*dependent).clone()),
+                );
+            }
+            closure.insert(id);
+        }
+        closure
+    }
 
     /// Validate a definition against the current registry.
-    pub fn validate_definition(&self, def: &Definition) -> Result<(), String> {
+    fn validate_definition(&self, def: &Definition) -> Result<(), String> {
         def.validate_with(|id| id == &def.id || self.get(id).is_some())?;
 
-        let mut preview = self.clone();
+        let mut preview = self.snapshot();
         preview.insert(def.clone());
         let _ = preview.effective_definition(&def.id)?;
         Ok(())
     }
 
     /// Validate occurrence overrides against the target definition.
-    pub fn validate_overrides(
-        &self,
-        id: &DefinitionId,
-        overrides: &OverrideMap,
-    ) -> Result<(), String> {
+    fn validate_overrides(&self, id: &DefinitionId, overrides: &OverrideMap) -> Result<(), String> {
         self.validate_param_overrides(id, overrides, false)
     }
 
@@ -2866,7 +2887,7 @@ impl DefinitionRegistry {
     /// Internal definition bindings are allowed to drive locked child
     /// parameters because those values are part of the family definition, not
     /// user-authored occurrence overrides.
-    pub fn validate_bound_overrides(
+    fn validate_bound_overrides(
         &self,
         id: &DefinitionId,
         overrides: &OverrideMap,
@@ -2903,7 +2924,7 @@ impl DefinitionRegistry {
 
     /// Resolve the effective parameter values for an occurrence and fail on
     /// invalid or missing required parameters.
-    pub fn resolve_params_checked(
+    fn resolve_params_checked(
         &self,
         id: &DefinitionId,
         overrides: &OverrideMap,
@@ -2913,7 +2934,7 @@ impl DefinitionRegistry {
 
     /// Resolve effective parameter values when the inputs come from internal
     /// definition bindings instead of direct occurrence overrides.
-    pub fn resolve_bound_params_checked(
+    fn resolve_bound_params_checked(
         &self,
         id: &DefinitionId,
         overrides: &OverrideMap,
@@ -2961,7 +2982,7 @@ impl DefinitionRegistry {
     }
 
     /// Resolve the effective parameter values for an occurrence.
-    pub fn resolve_params(
+    fn resolve_params(
         &self,
         id: &DefinitionId,
         overrides: &OverrideMap,
@@ -2970,7 +2991,7 @@ impl DefinitionRegistry {
     }
 
     /// Resolve a definition together with any base-definition ancestry.
-    pub fn effective_definition(&self, id: &DefinitionId) -> Result<Definition, String> {
+    fn effective_definition(&self, id: &DefinitionId) -> Result<Definition, String> {
         self.effective_definition_internal(id, &mut Vec::new())
     }
 
@@ -2989,7 +3010,6 @@ impl DefinitionRegistry {
         }
 
         let definition = self
-            .definitions
             .get(id)
             .cloned()
             .ok_or_else(|| format!("Definition '{}' not found", id))?;
@@ -3002,6 +3022,18 @@ impl DefinitionRegistry {
         };
         stack.pop();
         Ok(effective)
+    }
+}
+
+impl DefinitionLookup for DefinitionSnapshot {
+    fn get(&self, id: &DefinitionId) -> Option<&Definition> {
+        self.get(id)
+    }
+    fn list(&self) -> Vec<&Definition> {
+        self.list()
+    }
+    fn generation(&self) -> RegistryGeneration {
+        self.generation
     }
 }
 
@@ -3370,9 +3402,11 @@ mod canonical_definition_body_tests {
         let mut value = legacy_definition_with_expr(ExprNode::Literal { value: json!(1.0) });
         value["body"] = json!({"schema_version": 1});
         let error = serde_json::from_value::<Definition>(value).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("both canonical 'body' and legacy"));
+        assert!(
+            error
+                .to_string()
+                .contains("both canonical 'body' and legacy")
+        );
     }
 
     #[test]
@@ -3383,9 +3417,11 @@ mod canonical_definition_body_tests {
         value.as_object_mut().unwrap().remove("compound");
         value["body"] = json!({"schema_version": 99});
         let error = serde_json::from_value::<Definition>(value).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("unsupported Definition body schema version 99"));
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported Definition body schema version 99")
+        );
     }
 
     #[test]
@@ -3616,9 +3652,11 @@ mod pp_dhost_param_type_tests {
         parameter_ref
             .validate_value(&json!("wall_thickness"), "parameter reference")
             .unwrap();
-        assert!(parameter_ref
-            .validate_value(&json!(false), "parameter reference")
-            .is_err());
+        assert!(
+            parameter_ref
+                .validate_value(&json!(false), "parameter reference")
+                .is_err()
+        );
     }
 
     #[test]
@@ -3747,9 +3785,11 @@ mod pp_dhost_param_type_tests {
                 ..
             })
         ));
-        assert!(parameter
-            .validate_value(&json!(1.0), "catalog_value")
-            .is_ok());
+        assert!(
+            parameter
+                .validate_value(&json!(1.0), "catalog_value")
+                .is_ok()
+        );
 
         parameter.metadata.unit = Some(ParameterUnit::typed(Unit::Count));
         assert_eq!(
@@ -4094,7 +4134,7 @@ mod pp_097_slot_multiplicity_tests {
 #[cfg(test)]
 mod pp_098_geometry_param_hash_tests {
     use super::*;
-    use serde_json::{json, Map};
+    use serde_json::{Map, json};
     use std::collections::HashMap;
 
     fn parameter(name: &str, default_value: Value, geometry_affecting: bool) -> ParameterDef {
@@ -4554,7 +4594,7 @@ mod pp_099_material_assignment_relocation_tests {
 
     #[test]
     fn registry_bulk_migration_returns_sorted_ids() {
-        let mut registry = DefinitionRegistry::default();
+        let mut registry = DefinitionSnapshot::default();
         registry.insert(legacy_material_def("zeta.def", "z"));
         registry.insert(legacy_material_def("alpha.def", "a"));
         registry.insert(blank_definition_with_id("clean.def"));
@@ -4594,11 +4634,13 @@ mod pp_099_material_assignment_relocation_tests {
             .as_ref()
             .and_then(|a| a.render_material_id(None));
         assert_eq!(render.as_deref(), Some("foo.material"));
-        assert!(library
-            .get(&DefinitionId("baz.clean".into()))
-            .unwrap()
-            .material_assignment
-            .is_none());
+        assert!(
+            library
+                .get(&DefinitionId("baz.clean".into()))
+                .unwrap()
+                .material_assignment
+                .is_none()
+        );
     }
 
     #[test]

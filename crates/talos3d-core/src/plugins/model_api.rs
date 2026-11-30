@@ -1,4 +1,7 @@
 #[cfg(feature = "model-api")]
+use crate::plugins::modeling::{
+    definition::DefinitionLookup, definition_assets::DefinitionWorldExt,
+};
 use crate::time::{SystemTime, UNIX_EPOCH};
 #[cfg(feature = "model-api")]
 pub mod concept_tools;
@@ -21,9 +24,9 @@ use bevy::window::PrimaryWindow;
 use bevy::winit::{EventLoopProxy, EventLoopProxyWrapper, WinitSettings, WinitUserEvent};
 use bevy::{ecs::world::EntityRef, prelude::*};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 #[cfg(feature = "model-api")]
 use serde_json::json;
-use serde_json::Value;
 
 #[cfg(feature = "model-api")]
 use crate::authored_entity::AuthoredEntity;
@@ -34,9 +37,9 @@ use crate::capability_registry::{
     FaceId, GeneratedEdgeRef, GeneratedFaceRef, SelectableSubobjectInfo, SubobjectDisplayOverrides,
     SubobjectSelection,
 };
+use crate::curation::MaterialSpecBody;
 #[cfg(feature = "model-api")]
 use crate::curation::api::{DraftMaterialSpecRequest, ListMaterialSpecsFilter, MaterialSpecInfo};
-use crate::curation::MaterialSpecBody;
 #[cfg(feature = "model-api")]
 use crate::plugins::agent_skills::{
     AgentSkill, AgentSkillDraftRequest, AgentSkillId, AgentSkillRegistry, AgentSkillSearch,
@@ -60,15 +63,15 @@ use crate::plugins::identity::ElementId;
 #[cfg(feature = "model-api")]
 use crate::plugins::identity::ElementIdAllocator;
 use crate::plugins::materials::MaterialAssignment;
-#[cfg(feature = "model-api")]
-use crate::plugins::modeling::group::{
-    collect_group_members_recursive, compute_group_bounds_from_world, group_frame,
-    group_frame_change_snapshots, is_group, GroupFrame, GroupSnapshot,
-};
 use crate::plugins::modeling::group::{GroupEditContext, GroupMembers};
 #[cfg(feature = "model-api")]
+use crate::plugins::modeling::group::{
+    GroupFrame, GroupSnapshot, collect_group_members_recursive, compute_group_bounds_from_world,
+    group_frame, group_frame_change_snapshots, is_group,
+};
+#[cfg(feature = "model-api")]
 use crate::plugins::modeling::occurrence::HostedAnchor;
-use crate::plugins::modeling::semantics::{geometry_semantics_for_snapshot, GeometrySemantics};
+use crate::plugins::modeling::semantics::{GeometrySemantics, geometry_semantics_for_snapshot};
 #[cfg(feature = "model-api")]
 use crate::plugins::modeling::subobject_topology::{
     canonical_edge_indices, canonical_half_edge_index, evaluated_subobject_mesh,
@@ -78,35 +81,35 @@ use crate::plugins::modeling::subobject_topology::{
 #[cfg(feature = "model-api")]
 use crate::plugins::render_pipeline::{EdgeDisplayMode, RenderSettings, RenderTonemapping};
 #[cfg(feature = "model-api")]
-use crate::plugins::transform::{prepare_transform_edit, TransformMode, TransformState};
+use crate::plugins::transform::{TransformMode, TransformState, prepare_transform_edit};
 #[cfg(feature = "model-api")]
 use crate::plugins::{
     camera::{
-        focus_orbit_camera_on_bounds, perspective_distance_to_orthographic_scale,
-        restore_live_camera, CameraProjectionMode, OrbitCamera,
+        CameraProjectionMode, OrbitCamera, focus_orbit_camera_on_bounds,
+        perspective_distance_to_orthographic_scale, restore_live_camera,
     },
     commands::{
-        find_entity_by_element_id, ApplyEntityChangesCommand, BeginCommandGroup,
-        CreateEntityCommand, DeleteEntitiesCommand, EndCommandGroup, ResolvedDeleteEntitiesCommand,
+        ApplyEntityChangesCommand, BeginCommandGroup, CreateEntityCommand, DeleteEntitiesCommand,
+        EndCommandGroup, ResolvedDeleteEntitiesCommand, find_entity_by_element_id,
     },
     dimension_line::constrained_box_edge_dimension_line_point,
     document_properties::DocumentProperties,
     document_state::DocumentState,
     history::History,
-    import::{import_file_now, ImportRegistry, ImporterDescriptor},
+    import::{ImportRegistry, ImporterDescriptor, import_file_now},
     layers::{LayerAssignment, LayerRegistry, LayerState},
     lighting::{
-        create_daylight_rig, scene_light_object_exposed, SceneLightNode, SceneLightingSettings,
+        SceneLightNode, SceneLightingSettings, create_daylight_rig, scene_light_object_exposed,
     },
     materials::{
-        normalize_material_textures, MaterialDef, MaterialRegistry, TextureRef, TextureRegistry,
+        MaterialDef, MaterialRegistry, TextureRef, TextureRegistry, normalize_material_textures,
     },
     named_views::NamedViewRegistry,
     persistence::{load_project_from_path, save_project_to_path},
-    selection::{retain_selected_entity, Selected},
+    selection::{Selected, retain_selected_entity},
     toolbar::{
-        update_toolbar_layout_entry, ToolbarDock, ToolbarLayoutState, ToolbarRegistry,
-        ToolbarSection,
+        ToolbarDock, ToolbarLayoutState, ToolbarRegistry, ToolbarSection,
+        update_toolbar_layout_entry,
     },
 };
 
@@ -115,12 +118,13 @@ use std::{
     env, fs,
     net::TcpListener as StdTcpListener,
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     thread,
 };
 
 #[cfg(feature = "model-api")]
 use rmcp::{
+    ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, tool::ToolCallContext, wrapper::Parameters},
     model::{
         CallToolRequestParams, CallToolResult, Content, ListToolsResult, PaginatedRequestParams,
@@ -128,18 +132,18 @@ use rmcp::{
     },
     schemars::JsonSchema,
     service::RequestContext,
-    tool, tool_router, transport, ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
+    tool, tool_router, transport,
 };
 
 #[cfg(all(feature = "model-api", not(target_arch = "wasm32")))]
 use rmcp::transport::streamable_http_server::{
-    session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
+    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 
 #[cfg(feature = "model-api")]
 use tokio::sync::oneshot;
 #[cfg(feature = "model-api")]
-use tokio::time::{sleep, Duration};
+use tokio::time::{Duration, sleep};
 
 #[cfg(feature = "model-api")]
 pub struct ModelApiPlugin;
@@ -824,8 +828,8 @@ mod request;
 use request::handle_model_api_request;
 #[cfg(feature = "model-api")]
 use request::{
-    poll_model_api_requests, ApiResult, ModelApiReceiver, ModelApiRequest, ObligationResolution,
-    ResolveObligationRequest, ResolveObligationResult,
+    ApiResult, ModelApiReceiver, ModelApiRequest, ObligationResolution, ResolveObligationRequest,
+    ResolveObligationResult, poll_model_api_requests,
 };
 
 #[cfg(all(feature = "model-api", not(target_arch = "wasm32")))]
@@ -833,8 +837,8 @@ use request::{
 mod runtime_transport;
 #[cfg(all(feature = "model-api", not(target_arch = "wasm32")))]
 use runtime_transport::{
-    annotate_window_title_with_model_api_instance, resolve_model_api_runtime,
-    spawn_model_api_server, ModelApiDiscoveryCleanup,
+    ModelApiDiscoveryCleanup, annotate_window_title_with_model_api_instance,
+    resolve_model_api_runtime, spawn_model_api_server,
 };
 
 #[cfg(feature = "model-api")]
@@ -843,7 +847,7 @@ mod profiles;
 pub use profiles::CapabilityProfile;
 #[cfg(feature = "model-api")]
 use profiles::{
-    default_profile_from_env, profile_allows, profiles_containing, SessionProfileState,
+    SessionProfileState, default_profile_from_env, profile_allows, profiles_containing,
 };
 
 #[cfg(feature = "model-api")]
@@ -854,20 +858,20 @@ mod guidance_relevance;
 mod guidance_session;
 #[cfg(feature = "model-api")]
 use guidance_delivery::{
-    resource_digest, DeliveredGuidance, GuidanceDeliveryKind, GuidanceDeliveryRequest,
-    GuidanceDeliveryStore, GuidanceResource,
+    DeliveredGuidance, GuidanceDeliveryKind, GuidanceDeliveryRequest, GuidanceDeliveryStore,
+    GuidanceResource, resource_digest,
 };
 #[cfg(feature = "model-api")]
 pub use guidance_relevance::{GuidanceTaskContext, OptionalReason};
 #[cfg(feature = "model-api")]
-use guidance_session::{
-    card_key, hook_tool_name, skill_key, GuidanceCompletionRequest, GuidancePreflightRequest,
-    GuidanceSessionStore, GuidanceStateRequest, GUIDANCE_KEY,
-};
-#[cfg(feature = "model-api")]
 pub use guidance_session::{
     AgentGuidanceState, GuidanceNextAction, GuidanceObligation, GuidancePhase, LifecycleHookEvent,
     LifecycleHookProjection,
+};
+#[cfg(feature = "model-api")]
+use guidance_session::{
+    GUIDANCE_KEY, GuidanceCompletionRequest, GuidancePreflightRequest, GuidanceSessionStore,
+    GuidanceStateRequest, card_key, hook_tool_name, skill_key,
 };
 
 #[cfg(feature = "model-api")]
@@ -2185,7 +2189,7 @@ fn resolve_bim_material_target(
     definition_id: Option<&str>,
     element_id: Option<u64>,
 ) -> Result<BimMaterialTarget, String> {
-    use crate::plugins::modeling::definition::{DefinitionId, DefinitionRegistry};
+    use crate::plugins::modeling::definition::DefinitionId;
     use crate::plugins::modeling::occurrence::OccurrenceIdentity;
 
     match (definition_id, element_id) {
@@ -2199,7 +2203,7 @@ fn resolve_bim_material_target(
             }
             let id = DefinitionId(id.to_string());
             world
-                .resource::<DefinitionRegistry>()
+                .definitions()
                 .get(&id)
                 .ok_or_else(|| format!("Definition '{}' not found", id))?;
             Ok(BimMaterialTarget::Definition(id))
@@ -2214,7 +2218,7 @@ fn resolve_bim_material_target(
                     format!("Entity {element_id} is not an occurrence and cannot carry a BIM material override")
                 })?;
             world
-                .resource::<DefinitionRegistry>()
+                .definitions()
                 .get(&identity.definition_id)
                 .ok_or_else(|| format!("Definition '{}' not found", identity.definition_id))?;
             Ok(BimMaterialTarget::Occurrence {
@@ -2329,7 +2333,7 @@ pub fn handle_bim_material_get_effective(
     request: BimMaterialGetEffectiveRequest,
 ) -> Result<Value, String> {
     use crate::plugins::modeling::bim_material_assignment::{
-        effective_assignment, BimMaterialAssignmentOverride, BimMaterialAssignmentRegistry,
+        BimMaterialAssignmentOverride, BimMaterialAssignmentRegistry, effective_assignment,
     };
 
     ensure_bim_material_registry(world);
@@ -3779,7 +3783,7 @@ fn handle_expand_subobject_selection(
                 return Err(
                     "Use bounding_edges for faces, connected_faces for edges, or all_connected"
                         .into(),
-                )
+                );
             }
         };
         refs.sort_by_key(SelectableSubobjectRef::label);
@@ -4637,7 +4641,7 @@ fn handle_get_elevation_profile(
     resolution: Option<usize>,
 ) -> Result<serde_json::Value, String> {
     use crate::plugins::elevation_profile::{
-        compute_elevation_profile, ElevationDirection, DEFAULT_RESOLUTION,
+        DEFAULT_RESOLUTION, ElevationDirection, compute_elevation_profile,
     };
     let direction = ElevationDirection::parse(direction).ok_or_else(|| {
         format!("unknown elevation direction '{direction}'; use north, south, east or west")
@@ -4794,8 +4798,8 @@ fn handle_place_sheet_dimension(
     request: PlaceSheetDimensionRequest,
 ) -> Result<u64, String> {
     use crate::plugins::drafting_sheet::{
-        sheet_paper_to_world, sheet_view_from_active_camera, DEFAULT_MARGIN_MM,
-        DEFAULT_SCALE_DENOMINATOR,
+        DEFAULT_MARGIN_MM, DEFAULT_SCALE_DENOMINATOR, sheet_paper_to_world,
+        sheet_view_from_active_camera,
     };
     let scale = request
         .scale_denominator
@@ -5024,7 +5028,7 @@ fn handle_invoke_command(
     command_id: &str,
     parameters: Value,
 ) -> Result<Value, String> {
-    use crate::plugins::command_registry::{execute_command, CommandResult};
+    use crate::plugins::command_registry::{CommandResult, execute_command};
 
     // Route through the same canonical executor the UI uses, so an MCP
     // `invoke_command` is equivalent to triggering the command from a menu,
@@ -6839,7 +6843,7 @@ fn definition_library_to_entry(
 
 #[cfg(feature = "model-api")]
 fn draft_to_entry(
-    definitions: &crate::plugins::modeling::definition::DefinitionRegistry,
+    definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     libraries: &crate::plugins::modeling::definition::DefinitionLibraryRegistry,
     draft: &crate::plugins::definition_authoring::DefinitionDraft,
 ) -> DefinitionDraftEntry {
@@ -7028,10 +7032,10 @@ fn resolve_definition_analysis_target(
     world: &World,
     object: &serde_json::Map<String, Value>,
 ) -> ApiResult<(
-    crate::plugins::modeling::definition::DefinitionRegistry,
+    crate::plugins::modeling::definition::DefinitionSnapshot,
     crate::plugins::modeling::definition::Definition,
 )> {
-    let definitions = world.resource::<crate::plugins::modeling::definition::DefinitionRegistry>();
+    let definitions = world.definitions();
     let libraries =
         world.resource::<crate::plugins::modeling::definition::DefinitionLibraryRegistry>();
 
@@ -7044,7 +7048,7 @@ fn resolve_definition_analysis_target(
             ))
             .ok_or_else(|| format!("Definition draft '{}' not found", draft_id))?;
         let preview = crate::plugins::definition_authoring::preview_registry_for_draft(
-            definitions,
+            &definitions,
             libraries,
             draft,
         )?;
@@ -7057,12 +7061,12 @@ fn resolve_definition_analysis_target(
         let library_id = object.get("library_id").and_then(Value::as_str);
         let (definition, _, _, _) =
             crate::plugins::definition_authoring::resolve_definition_for_authoring(
-                definitions,
+                &definitions,
                 libraries,
                 definition_id,
                 library_id,
             )?;
-        let mut preview = definitions.clone();
+        let mut preview = definitions.snapshot();
         if let Some(library_id) = library_id {
             let library = libraries
                 .get(&crate::plugins::modeling::definition::DefinitionLibraryId(
@@ -7093,8 +7097,8 @@ pub fn handle_list_definitions_filtered(
     world: &World,
     include_internal: bool,
 ) -> Vec<DefinitionEntry> {
-    use crate::plugins::modeling::definition::{DefinitionRegistry, DefinitionVisibility};
-    let registry = world.resource::<DefinitionRegistry>();
+    use crate::plugins::modeling::definition::DefinitionVisibility;
+    let registry = world.definitions();
     registry
         .list()
         .into_iter()
@@ -7112,9 +7116,9 @@ pub fn handle_list_definitions_filtered(
 
 #[cfg(feature = "model-api")]
 pub fn handle_get_definition(world: &World, definition_id: String) -> ApiResult<DefinitionEntry> {
-    use crate::plugins::modeling::definition::{DefinitionId, DefinitionRegistry};
+    use crate::plugins::modeling::definition::DefinitionId;
     let id = DefinitionId(definition_id.clone());
-    let registry = world.resource::<DefinitionRegistry>();
+    let registry = world.definitions();
     let definition = registry
         .get(&id)
         .ok_or_else(|| format!("Definition '{definition_id}' not found"))?;
@@ -7150,7 +7154,6 @@ pub fn handle_get_definition_library(world: &World, library_id: String) -> ApiRe
 #[cfg(feature = "model-api")]
 pub fn handle_create_definition(world: &mut World, request: Value) -> ApiResult<DefinitionEntry> {
     use crate::plugins::commands::enqueue_create_definition;
-    use crate::plugins::modeling::definition::DefinitionRegistry;
 
     let obj = request
         .as_object()
@@ -7161,9 +7164,9 @@ pub fn handle_create_definition(world: &mut World, request: Value) -> ApiResult<
         crate::plugins::materials::validate_material_assignment(world, assignment)?;
     }
     let entry = {
-        let registry = world.resource::<DefinitionRegistry>();
+        let registry = world.definitions();
         registry.validate_definition(&definition)?;
-        let mut preview = registry.clone();
+        let mut preview = registry.snapshot();
         preview.insert(definition.clone());
         let effective = preview.effective_definition(&definition.id)?;
         definition_to_entry(&definition, &effective)
@@ -7176,7 +7179,7 @@ pub fn handle_create_definition(world: &mut World, request: Value) -> ApiResult<
 #[cfg(feature = "model-api")]
 pub fn handle_update_definition(world: &mut World, request: Value) -> ApiResult<DefinitionEntry> {
     use crate::plugins::commands::enqueue_update_definition;
-    use crate::plugins::modeling::definition::{DefinitionId, DefinitionRegistry};
+    use crate::plugins::modeling::definition::DefinitionId;
 
     let obj = request
         .as_object()
@@ -7189,7 +7192,7 @@ pub fn handle_update_definition(world: &mut World, request: Value) -> ApiResult<
     let id = DefinitionId(id_str.to_string());
 
     let before = world
-        .resource::<DefinitionRegistry>()
+        .definitions()
         .get(&id)
         .cloned()
         .ok_or_else(|| format!("Definition '{id_str}' not found"))?;
@@ -7265,9 +7268,9 @@ pub fn handle_update_definition(world: &mut World, request: Value) -> ApiResult<
     }
 
     let entry = {
-        let registry = world.resource::<DefinitionRegistry>();
+        let registry = world.definitions();
         registry.validate_definition(&after)?;
-        let mut preview = registry.clone();
+        let mut preview = registry.snapshot();
         preview.insert(after.clone());
         let effective = preview.effective_definition(&after.id)?;
         definition_to_entry(&after, &effective)
@@ -7287,7 +7290,7 @@ where
     F: FnOnce(&mut crate::plugins::modeling::definition::Definition) -> Result<(), String>,
 {
     use crate::plugins::commands::enqueue_update_definition;
-    use crate::plugins::modeling::definition::{DefinitionId, DefinitionRegistry};
+    use crate::plugins::modeling::definition::DefinitionId;
 
     let id_str = definition_id.trim();
     if id_str.is_empty() {
@@ -7295,7 +7298,7 @@ where
     }
     let id = DefinitionId(id_str.to_string());
     let before = world
-        .resource::<DefinitionRegistry>()
+        .definitions()
         .get(&id)
         .cloned()
         .ok_or_else(|| format!("Definition '{id_str}' not found"))?;
@@ -7305,9 +7308,9 @@ where
     after.definition_version += 1;
 
     let entry = {
-        let registry = world.resource::<DefinitionRegistry>();
+        let registry = world.definitions();
         registry.validate_definition(&after)?;
-        let mut preview = registry.clone();
+        let mut preview = registry.snapshot();
         preview.insert(after.clone());
         let effective = preview.effective_definition(&after.id)?;
         definition_to_entry(&after, &effective)
@@ -7447,14 +7450,14 @@ pub fn handle_representation_set_update_policy(
 
 #[cfg(feature = "model-api")]
 pub fn handle_list_definition_drafts(world: &World) -> Vec<DefinitionDraftEntry> {
-    let definitions = world.resource::<crate::plugins::modeling::definition::DefinitionRegistry>();
+    let definitions = world.definitions();
     let libraries =
         world.resource::<crate::plugins::modeling::definition::DefinitionLibraryRegistry>();
     let drafts = world.resource::<crate::plugins::definition_authoring::DefinitionDraftRegistry>();
     drafts
         .list()
         .into_iter()
-        .map(|draft| draft_to_entry(definitions, libraries, draft))
+        .map(|draft| draft_to_entry(&definitions, libraries, draft))
         .collect()
 }
 
@@ -7464,14 +7467,14 @@ pub fn handle_get_definition_draft(
     draft_id: String,
 ) -> ApiResult<DefinitionDraftEntry> {
     let draft_id = crate::plugins::definition_authoring::DefinitionDraftId(draft_id);
-    let definitions = world.resource::<crate::plugins::modeling::definition::DefinitionRegistry>();
+    let definitions = world.definitions();
     let libraries =
         world.resource::<crate::plugins::modeling::definition::DefinitionLibraryRegistry>();
     let drafts = world.resource::<crate::plugins::definition_authoring::DefinitionDraftRegistry>();
     let draft = drafts
         .get(&draft_id)
         .ok_or_else(|| format!("Definition draft '{}' not found", draft_id))?;
-    Ok(draft_to_entry(definitions, libraries, draft))
+    Ok(draft_to_entry(&definitions, libraries, draft))
 }
 
 #[cfg(feature = "model-api")]
@@ -7489,12 +7492,11 @@ pub fn handle_open_definition_draft(
     let library_id = object.get("library_id").and_then(Value::as_str);
 
     let (definition, source_definition_id, source_library_id, _) = {
-        let definitions =
-            world.resource::<crate::plugins::modeling::definition::DefinitionRegistry>();
+        let definitions = world.definitions();
         let libraries =
             world.resource::<crate::plugins::modeling::definition::DefinitionLibraryRegistry>();
         crate::plugins::definition_authoring::resolve_definition_for_authoring(
-            definitions,
+            &definitions,
             libraries,
             definition_id,
             library_id,
@@ -7527,8 +7529,8 @@ pub fn handle_create_definition_draft(
     let definition = build_definition_from_object(object)?;
 
     {
-        let registry = world.resource::<crate::plugins::modeling::definition::DefinitionRegistry>();
-        let mut preview = registry.clone();
+        let registry = world.definitions();
+        let mut preview = registry.snapshot();
         preview.insert(definition.clone());
         let _ = preview.effective_definition(&definition.id);
     }
@@ -7563,12 +7565,11 @@ pub fn handle_derive_definition_draft(
     let library_id = object.get("library_id").and_then(Value::as_str);
 
     let (base_definition, _, source_library_id, effective_base) = {
-        let definitions =
-            world.resource::<crate::plugins::modeling::definition::DefinitionRegistry>();
+        let definitions = world.definitions();
         let libraries =
             world.resource::<crate::plugins::modeling::definition::DefinitionLibraryRegistry>();
         crate::plugins::definition_authoring::resolve_definition_for_authoring(
-            definitions,
+            &definitions,
             libraries,
             definition_id,
             library_id,
@@ -7632,9 +7633,7 @@ pub fn handle_patch_definition_draft(
         return Err("Provide either 'patch' or 'patches'".to_string());
     };
 
-    let definitions = world
-        .resource::<crate::plugins::modeling::definition::DefinitionRegistry>()
-        .clone();
+    let definitions = world.definitions().snapshot();
     let libraries = world
         .resource::<crate::plugins::modeling::definition::DefinitionLibraryRegistry>()
         .clone();
@@ -7669,7 +7668,7 @@ pub fn handle_publish_definition_draft(
 ) -> ApiResult<DefinitionEntry> {
     let draft_id = crate::plugins::definition_authoring::DefinitionDraftId(draft_id);
     let definition = crate::plugins::definition_authoring::publish_draft(world, &draft_id)?;
-    let registry = world.resource::<crate::plugins::modeling::definition::DefinitionRegistry>();
+    let registry = world.definitions();
     let effective = registry.effective_definition(&definition.id)?;
     Ok(definition_to_entry(&definition, &effective))
 }
@@ -7683,8 +7682,7 @@ pub fn handle_validate_definition(
         .as_object()
         .ok_or_else(|| "definition.validate expects a JSON object".to_string())?;
     if let Some(draft_id) = object.get("draft_id").and_then(Value::as_str) {
-        let definitions =
-            world.resource::<crate::plugins::modeling::definition::DefinitionRegistry>();
+        let definitions = world.definitions();
         let libraries =
             world.resource::<crate::plugins::modeling::definition::DefinitionLibraryRegistry>();
         let drafts =
@@ -7694,7 +7692,7 @@ pub fn handle_validate_definition(
                 draft_id.to_string(),
             ))
             .ok_or_else(|| format!("Definition draft '{}' not found", draft_id))?;
-        match crate::plugins::definition_authoring::validate_draft(definitions, libraries, draft) {
+        match crate::plugins::definition_authoring::validate_draft(&definitions, libraries, draft) {
             Ok(effective) => Ok(DefinitionValidationResult {
                 ok: true,
                 errors: Vec::new(),
@@ -7712,18 +7710,17 @@ pub fn handle_validate_definition(
             .and_then(Value::as_str)
             .ok_or_else(|| "Provide either 'draft_id' or 'definition_id'".to_string())?;
         let library_id = object.get("library_id").and_then(Value::as_str);
-        let definitions =
-            world.resource::<crate::plugins::modeling::definition::DefinitionRegistry>();
+        let definitions = world.definitions();
         let libraries =
             world.resource::<crate::plugins::modeling::definition::DefinitionLibraryRegistry>();
         let (definition, _, _, _) =
             crate::plugins::definition_authoring::resolve_definition_for_authoring(
-                definitions,
+                &definitions,
                 libraries,
                 definition_id,
                 library_id,
             )?;
-        let mut preview = definitions.clone();
+        let mut preview = definitions.snapshot();
         if let Some(library_id) = library_id {
             let library = libraries
                 .get(&crate::plugins::modeling::definition::DefinitionLibraryId(
@@ -7835,7 +7832,7 @@ pub fn handle_add_definition_to_library(
     request: Value,
 ) -> ApiResult<DefinitionLibraryEntry> {
     use crate::plugins::modeling::definition::{
-        DefinitionId, DefinitionLibraryId, DefinitionLibraryRegistry, DefinitionRegistry,
+        DefinitionId, DefinitionLibraryId, DefinitionLibraryRegistry,
     };
 
     let object = request
@@ -7857,7 +7854,7 @@ pub fn handle_add_definition_to_library(
     );
 
     let definitions_to_add = {
-        let registry = world.resource::<DefinitionRegistry>();
+        let registry = world.definitions();
         let root_definition = registry
             .get(&definition_id)
             .cloned()
@@ -8064,7 +8061,7 @@ fn upsert_workspace_definition_draft(
     tool_name: &str,
 ) -> ApiResult<DefinitionLibraryEntry> {
     use crate::plugins::{
-        definition_authoring::{validate_draft, DefinitionDraftId},
+        definition_authoring::{DefinitionDraftId, validate_draft},
         modeling::definition::DefinitionLibraryId,
     };
 
@@ -8079,11 +8076,10 @@ fn upsert_workspace_definition_draft(
         .cloned()
         .ok_or_else(|| format!("Definition draft '{}' not found", draft_id))?;
     {
-        let definitions =
-            world.resource::<crate::plugins::modeling::definition::DefinitionRegistry>();
+        let definitions = world.definitions();
         let libraries =
             world.resource::<crate::plugins::modeling::definition::DefinitionLibraryRegistry>();
-        validate_draft(definitions, libraries, &draft)?;
+        validate_draft(&definitions, libraries, &draft)?;
     }
 
     let mut library = workspace_library_from_registry(world, &library_id)?;
@@ -8199,7 +8195,7 @@ fn ensure_definition_available_for_request(
 ) -> ApiResult<(String, Vec<String>)> {
     use crate::plugins::commands::enqueue_create_definition;
     use crate::plugins::modeling::definition::{
-        DefinitionId, DefinitionLibraryId, DefinitionLibraryRegistry, DefinitionRegistry,
+        DefinitionId, DefinitionLibraryId, DefinitionLibraryRegistry,
     };
 
     let definition_id = object
@@ -8210,7 +8206,7 @@ fn ensure_definition_available_for_request(
 
     let mut imported_definition_ids = Vec::new();
     let needs_import = {
-        let registry = world.resource::<DefinitionRegistry>();
+        let registry = world.definitions();
         registry.get(&DefinitionId(definition_id.clone())).is_none()
     };
 
@@ -8260,7 +8256,7 @@ fn ensure_definition_available_for_request(
             }
 
             let already_present = {
-                let registry = world.resource::<DefinitionRegistry>();
+                let registry = world.definitions();
                 registry.get(&definition.id).is_some()
             };
             if !already_present {
@@ -8845,8 +8841,8 @@ fn validate_relation_endpoints(
     source: ElementId,
     target: ElementId,
 ) -> ApiResult<()> {
-    use crate::semantics::{evaluate, PlanIntent, SemanticGraph, SemanticPlan, Verdict};
     use crate::semantics::{BindTarget, PredicateId, WorldSemanticContext};
+    use crate::semantics::{PlanIntent, SemanticGraph, SemanticPlan, Verdict, evaluate};
 
     // Coarse descriptor check first: cheap, and it still catches type-level
     // mistakes on unclassified geometry.
@@ -9033,7 +9029,7 @@ fn prepare_hosted_occurrence_request(
     world: &World,
     object: &serde_json::Map<String, Value>,
 ) -> ApiResult<(Value, Option<String>, Option<ElementId>, Value)> {
-    use crate::plugins::modeling::definition::{DefinitionId, DefinitionRegistry, OverridePolicy};
+    use crate::plugins::modeling::definition::{DefinitionId, OverridePolicy};
     use crate::plugins::modeling::occurrence::{HostedAnchor, HostedOccurrenceContext};
 
     let hosting = object
@@ -9129,7 +9125,7 @@ fn prepare_hosted_occurrence_request(
         .and_then(Value::as_str)
         .ok_or_else(|| "Missing 'definition_id'".to_string())?;
     let definition = world
-        .resource::<DefinitionRegistry>()
+        .definitions()
         .get(&DefinitionId(definition_id.to_string()))
         .ok_or_else(|| format!("Definition '{}' not found", definition_id))?;
 
@@ -9240,7 +9236,7 @@ pub fn handle_instantiate_hosted_definition(
 ) -> ApiResult<InstantiateDefinitionResult> {
     use crate::plugins::commands::{enqueue_apply_void_placement, enqueue_create_boxed_entity};
     use crate::plugins::history::PendingCommandQueue;
-    use crate::plugins::modeling::definition::{DefinitionId, DefinitionRegistry};
+    use crate::plugins::modeling::definition::DefinitionId;
     use crate::plugins::modeling::occurrence::HostedOccurrenceContext;
     use crate::plugins::modeling::void_declaration::plan_void_placement;
 
@@ -9313,9 +9309,7 @@ pub fn handle_instantiate_hosted_definition(
     ) {
         (Some(host), Some(opening)) => {
             let definition_key = DefinitionId(definition_id.clone());
-            let definition = world
-                .resource::<DefinitionRegistry>()
-                .effective_definition(&definition_key)?;
+            let definition = world.definitions().effective_definition(&definition_key)?;
             if definition.interface.void_declaration.is_some() {
                 Some(
                     plan_void_placement(
@@ -9371,7 +9365,7 @@ fn build_occurrence_snapshot_for_place(
     request: Value,
 ) -> ApiResult<(u64, BoxedEntity)> {
     use crate::plugins::identity::ElementIdAllocator;
-    use crate::plugins::modeling::definition::{DefinitionId, DefinitionRegistry};
+    use crate::plugins::modeling::definition::DefinitionId;
     use crate::plugins::modeling::occurrence::{
         HostedOccurrenceContext, OccurrenceIdentity, OccurrenceSnapshot,
     };
@@ -9387,7 +9381,7 @@ fn build_occurrence_snapshot_for_place(
     let def_id = DefinitionId(def_id_str.to_string());
 
     let def_version = world
-        .resource::<DefinitionRegistry>()
+        .definitions()
         .get(&def_id)
         .ok_or_else(|| format!("Definition '{def_id_str}' not found"))?
         .definition_version;
@@ -9411,9 +9405,9 @@ fn build_occurrence_snapshot_for_place(
         );
     }
     {
-        let registry = world.resource::<DefinitionRegistry>();
+        let registry = world.definitions();
         registry.validate_overrides(&identity.definition_id, &identity.overrides)?;
-        crate::plugins::modeling::occurrence::validate_occurrence_geometry(registry, &identity)?;
+        crate::plugins::modeling::occurrence::validate_occurrence_geometry(&registry, &identity)?;
     }
 
     let label = obj
@@ -9470,11 +9464,8 @@ pub fn prepare_occurrence_override_request(
     overrides: Value,
 ) -> Result<crate::plugins::authored_edit_plan::modifiers::EditPlanDraft, String> {
     use crate::plugins::{
-        authored_edit_plan::{modifiers::EditPlanDraft, PlanContext},
-        modeling::{
-            definition::DefinitionRegistry,
-            occurrence::{validate_occurrence_geometry, OccurrenceSnapshot},
-        },
+        authored_edit_plan::{PlanContext, modifiers::EditPlanDraft},
+        modeling::occurrence::{OccurrenceSnapshot, validate_occurrence_geometry},
     };
     let eid = ElementId(element_id);
     ensure_user_editable_entity(world, eid, "edited")?;
@@ -9496,11 +9487,11 @@ pub fn prepare_occurrence_override_request(
     for (name, value) in map {
         next.identity.overrides.set(name.clone(), value.clone());
     }
-    let registry = world.resource::<DefinitionRegistry>();
+    let registry = world.definitions();
     registry.validate_overrides(&next.identity.definition_id, &next.identity.overrides)?;
-    validate_occurrence_geometry(registry, &next.identity)?;
+    validate_occurrence_geometry(&registry, &next.identity)?;
     crate::plugins::modeling::occurrence::validate_geometry_control_changes(
-        registry,
+        &registry,
         &original_identity,
         &next.identity,
     )?;
@@ -9644,10 +9635,9 @@ fn opening_size_from_occurrence(
     world: &World,
     identity: &crate::plugins::modeling::occurrence::OccurrenceIdentity,
 ) -> ApiResult<Option<(f32, f32)>> {
-    use crate::plugins::modeling::definition::DefinitionRegistry;
     use crate::plugins::modeling::void_declaration::VoidShape;
 
-    let registry = world.resource::<DefinitionRegistry>();
+    let registry = world.definitions();
     let definition = registry.effective_definition(&identity.definition_id)?;
     let Some(void_declaration) = definition.interface.void_declaration.as_ref() else {
         return Ok(None);
@@ -9774,7 +9764,7 @@ fn append_host_opening_sync_snapshots(
 
 #[cfg(feature = "model-api")]
 fn copy_effective_definition_tree(
-    registry: &crate::plugins::modeling::definition::DefinitionRegistry,
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     source_id: &crate::plugins::modeling::definition::DefinitionId,
     root_name: Option<&str>,
     copy_dependencies: bool,
@@ -9829,7 +9819,6 @@ pub fn handle_make_occurrence_unique(
 ) -> ApiResult<MakeOccurrenceUniqueResult> {
     use crate::plugins::commands::{enqueue_apply_entity_changes, enqueue_create_definition};
     use crate::plugins::history::PendingCommandQueue;
-    use crate::plugins::modeling::definition::DefinitionRegistry;
 
     let occurrence_id = ElementId(request.element_id);
     let before = capture_entity_snapshot(world, occurrence_id)
@@ -9841,9 +9830,9 @@ pub fn handle_make_occurrence_unique(
     let mut copied = HashMap::new();
     let mut copied_definitions = Vec::new();
     let new_definition_id = {
-        let registry = world.resource::<DefinitionRegistry>();
+        let registry = world.definitions();
         copy_effective_definition_tree(
-            registry,
+            &registry,
             &previous_definition_id,
             request.name.as_deref(),
             request.copy_dependencies,
@@ -9852,7 +9841,7 @@ pub fn handle_make_occurrence_unique(
         )?
     };
 
-    let mut preview = world.resource::<DefinitionRegistry>().clone();
+    let mut preview = world.definitions().snapshot();
     for definition in &copied_definitions {
         preview.validate_definition(definition)?;
         preview.insert(definition.clone());
@@ -9956,8 +9945,8 @@ pub fn handle_definition_validate_host_contract(
 ) -> ApiResult<HostingValidationResult> {
     let definition_id = crate::plugins::modeling::definition::DefinitionId(request.definition_id);
     let definitions = world
-        .get_resource::<crate::plugins::modeling::definition::DefinitionRegistry>()
-        .ok_or_else(|| "DefinitionRegistry is not available".to_string())?;
+        .try_definitions()
+        .ok_or_else(|| "DefinitionSnapshot is not available".to_string())?;
     definitions
         .get(&definition_id)
         .ok_or_else(|| format!("Definition '{}' not found", definition_id.0))?;
@@ -9975,7 +9964,6 @@ pub fn handle_definition_validate_host_contract(
 
 #[cfg(feature = "model-api")]
 pub fn handle_resolve_occurrence(world: &World, element_id: u64) -> ApiResult<Value> {
-    use crate::plugins::modeling::definition::DefinitionRegistry;
     use crate::plugins::modeling::occurrence::OccurrenceIdentity;
 
     let eid = ElementId(element_id);
@@ -9991,7 +9979,7 @@ pub fn handle_resolve_occurrence(world: &World, element_id: u64) -> ApiResult<Va
         .clone();
     drop(q);
 
-    let registry = world.resource::<DefinitionRegistry>();
+    let registry = world.definitions();
     let resolved = registry.resolve_params_checked(&identity.definition_id, &identity.overrides)?;
 
     Ok(serde_json::to_value(resolved).unwrap_or(serde_json::Value::Null))
@@ -10003,9 +9991,7 @@ pub fn handle_explain_occurrence(
     element_id: u64,
 ) -> ApiResult<OccurrenceExplainResult> {
     use crate::plugins::modeling::{
-        definition::DefinitionRegistry,
-        occurrence::{GeneratedOccurrencePart, OccurrenceIdentity},
-        primitives::ShapeRotation,
+        occurrence::{GeneratedOccurrencePart, OccurrenceIdentity, OccurrencePlacement},
         profile::ProfileExtrusion,
     };
 
@@ -10020,10 +10006,14 @@ pub fn handle_explain_occurrence(
         .get::<OccurrenceIdentity>()
         .ok_or_else(|| format!("Entity {element_id} is not an occurrence"))?
         .clone();
-    let transform = entity_ref.get::<Transform>().copied().unwrap_or_default();
+    let transform = entity_ref
+        .get::<OccurrencePlacement>()
+        .map(|p| p.0)
+        .or_else(|| entity_ref.get::<Transform>().copied())
+        .unwrap_or_default();
     drop(q);
 
-    let registry = world.resource::<DefinitionRegistry>();
+    let registry = world.definitions();
     let definition = registry
         .get(&identity.definition_id)
         .ok_or_else(|| format!("Definition '{}' not found", identity.definition_id))?;
@@ -10053,22 +10043,24 @@ pub fn handle_explain_occurrence(
     let mut generated_query = world
         .try_query::<(
             &GeneratedOccurrencePart,
-            &ProfileExtrusion,
-            Option<&ShapeRotation>,
+            Option<&ProfileExtrusion>,
+            &Transform,
         )>()
         .ok_or_else(|| "Failed to create generated part query".to_string())?;
     let generated_parts = generated_query
         .iter(world)
         .filter(|(generated, _, _)| generated.owner == eid)
-        .map(|(generated, extrusion, _rotation)| {
-            let (profile_min, profile_max) = extrusion.profile.bounds_2d();
+        .map(|(generated, extrusion, local)| {
+            let world_pose = GlobalTransform::from(transform).mul_transform(*local);
+            let profile = extrusion.map(|e| e.profile.bounds_2d());
             GeneratedOccurrencePartEntry {
                 slot_path: generated.slot_path.clone(),
                 definition_id: generated.definition_id.to_string(),
-                center: [extrusion.centre.x, extrusion.centre.y, extrusion.centre.z],
-                profile_min: [profile_min.x, profile_min.y],
-                profile_max: [profile_max.x, profile_max.y],
-                height: extrusion.height,
+                center: world_pose.translation().to_array(),
+                profile_min: profile.map(|(min, _)| min.to_array()),
+                profile_max: profile.map(|(_, max)| max.to_array()),
+                height: extrusion.map(|e| e.height),
+                local_to_world: world_pose.to_matrix().to_cols_array_2d(),
             }
         })
         .collect();
@@ -10089,7 +10081,7 @@ pub fn handle_explain_occurrence(
         anchors,
         generated_parts,
         evaluation_error: crate::plugins::modeling::occurrence::validate_occurrence_geometry(
-            registry, &identity,
+            &registry, &identity,
         )
         .err(),
     })
@@ -10601,8 +10593,8 @@ impl crate::plugins::procedural_session_mcp::SessionStepExecutor for ModelApiSte
 pub fn register_model_api_session_tools(
     registry: &mut crate::curation::procedural_session::SessionToolRegistry,
 ) {
-    use crate::curation::procedural_session::SessionToolDescriptor;
     use crate::curation::McpToolId;
+    use crate::curation::procedural_session::SessionToolDescriptor;
     registry.register(SessionToolDescriptor {
         tool: McpToolId::new("create_box"),
         mutates: true,
@@ -11458,7 +11450,7 @@ fn prepare_transform_request(
         operation => {
             return Err(format!(
                 "Invalid transform operation '{operation}'. Valid operations: move, rotate, scale"
-            ))
+            ));
         }
     };
     let initial_snapshots = before
@@ -11577,8 +11569,8 @@ pub fn handle_bim_property_set_set(
 ) -> Result<Value, String> {
     use crate::plugins::modeling::definition::DefinitionId;
     use crate::plugins::modeling::property_sets::{
-        set_property_validated, PropertySetChangeKind, PropertySetChanged, PropertySetMap,
-        PropertySetSchemaRegistry, PropertyValue,
+        PropertySetChangeKind, PropertySetChanged, PropertySetMap, PropertySetSchemaRegistry,
+        PropertyValue, set_property_validated,
     };
     use bevy::ecs::message::Messages;
 
@@ -11751,14 +11743,14 @@ pub fn handle_bim_void_declare_for_definition(
     declaration: Value,
 ) -> Result<Value, String> {
     use crate::plugins::commands::enqueue_update_definition;
-    use crate::plugins::modeling::definition::{DefinitionId, DefinitionRegistry};
+    use crate::plugins::modeling::definition::DefinitionId;
     use crate::plugins::modeling::void_declaration::VoidDeclaration;
 
     let parsed: VoidDeclaration = serde_json::from_value(declaration)
         .map_err(|e| format!("declaration must be a typed VoidDeclaration JSON: {e}"))?;
     let id = DefinitionId(definition_id.to_string());
     let before = world
-        .resource::<DefinitionRegistry>()
+        .definitions()
         .get(&id)
         .cloned()
         .ok_or_else(|| format!("Definition '{definition_id}' not found"))?;
@@ -11767,7 +11759,7 @@ pub fn handle_bim_void_declare_for_definition(
     after.definition_version += 1;
     after.interface.void_declaration = Some(parsed);
     {
-        let registry = world.resource::<DefinitionRegistry>();
+        let registry = world.definitions();
         registry.validate_definition(&after)?;
     }
     enqueue_update_definition(world, before, after);
@@ -11787,13 +11779,11 @@ pub fn handle_bim_void_plan_placement(
     filling_element_id: u64,
 ) -> Result<Value, String> {
     use crate::plugins::identity::ElementIdAllocator;
-    use crate::plugins::modeling::definition::{DefinitionId, DefinitionRegistry};
+    use crate::plugins::modeling::definition::DefinitionId;
     use crate::plugins::modeling::void_declaration::plan_void_placement;
 
     let definition_id = DefinitionId(filling_definition.to_string());
-    let definition = world
-        .resource::<DefinitionRegistry>()
-        .effective_definition(&definition_id)?;
+    let definition = world.definitions().effective_definition(&definition_id)?;
     let host = ElementId(host_element_id);
     let filling = ElementId(filling_element_id);
     ensure_entity_exists(world, host)?;
@@ -11830,8 +11820,8 @@ pub fn handle_bim_spatial_assign(
     container_kind: &str,
 ) -> Result<Value, String> {
     use crate::plugins::modeling::spatial_container::{
-        validate_assignment, SpatialContainerKind, SpatialContainerKindRegistry,
-        SpatialContainmentGraph, SpatialMembership,
+        SpatialContainerKind, SpatialContainerKindRegistry, SpatialContainmentGraph,
+        SpatialMembership, validate_assignment,
     };
 
     let child = ElementId(child_element_id);
@@ -12260,7 +12250,7 @@ fn transform_group_as_unit(
     let mut pivoted = request.clone();
     pivoted.pivot = Some([pivot.x as f64, pivot.y as f64, pivot.z as f64]);
     let leaf_snaps = capture_snapshots_by_ids(world, &leaf_ids)?;
-    use crate::plugins::transform::{rigid_after, TransformMotion};
+    use crate::plugins::transform::{TransformMotion, rigid_after};
     let motion = match normalized_transform_operation(&request.operation).as_str() {
         "move" => Some(TransformMotion::Move(transform_move_delta(
             request, authoring,
@@ -12726,7 +12716,7 @@ pub fn handle_get_claim_grounding(
     element_id: u64,
     path_filter: Option<String>,
 ) -> ApiResult<Vec<ClaimGroundingEntry>> {
-    use crate::capability_registry::{effective_promotion_critical_paths, ElementClassAssignment};
+    use crate::capability_registry::{ElementClassAssignment, effective_promotion_critical_paths};
     use crate::plugins::refinement::{ClaimGrounding, RefinementStateComponent};
 
     let eid = ElementId(element_id);
@@ -12864,8 +12854,8 @@ fn promote_refinement_in_transaction(
     overrides: serde_json::Value,
 ) -> Result<PromoteRefinementResult, crate::plugins::refinement::PromoteError> {
     use crate::plugins::refinement::{
-        apply_promote_refinement_with_links, ClaimPath, PromoteError, PromoteRefinementRequest,
-        RecipeId, RefinementState, RefinementStateComponent,
+        ClaimPath, PromoteError, PromoteRefinementRequest, RecipeId, RefinementState,
+        RefinementStateComponent, apply_promote_refinement_with_links,
     };
 
     let transaction_history_depth = world
@@ -13539,7 +13529,7 @@ fn handle_demote_refinement(
     request: DemoteRefinementRequest,
 ) -> ApiResult<DemoteRefinementResult> {
     use crate::plugins::refinement::{
-        apply_refinement_demotion_plan, RefinementState, RefinementStateComponent,
+        RefinementState, RefinementStateComponent, apply_refinement_demotion_plan,
     };
 
     let target_state = RefinementState::from_str(&request.target_state)
@@ -13697,7 +13687,7 @@ pub fn handle_run_validation(
     element_id: u64,
 ) -> ApiResult<Vec<ValidationFindingInfo>> {
     use crate::plugins::refinement::{
-        validate_declared_state_obligations, ObligationSet, RefinementStateComponent,
+        ObligationSet, RefinementStateComponent, validate_declared_state_obligations,
     };
 
     let eid = ElementId(element_id);
@@ -15538,8 +15528,8 @@ pub fn handle_discover_curated_paths(
                 .map(|registry| {
                     let mut assets = Vec::new();
                     for library in registry.list() {
-                        let mut resolver = world.get_resource::<crate::plugins::modeling::definition::DefinitionRegistry>()
-                            .cloned().unwrap_or_default();
+                        let mut resolver = world.try_definitions()
+                            .map(|r| r.snapshot()).unwrap_or_default();
                         for definition in library.definitions.values() {
                             resolver.insert(definition.clone());
                         }
@@ -17220,7 +17210,7 @@ fn governing_physical_thickness_mm(world: &World, root: ElementId) -> Result<Opt
     use crate::plugins::{
         modeling::assembly::SemanticAssembly,
         refinement::{
-            is_parked_refinement_entity, query_refined_into, ObligationSet, ObligationStatus,
+            ObligationSet, ObligationStatus, is_parked_refinement_entity, query_refined_into,
         },
     };
     fn in_active_scope(world: &World, root: ElementId, target: ElementId) -> bool {
@@ -17633,11 +17623,11 @@ fn build_refinement_promotion_plan(
     overrides: serde_json::Value,
 ) -> ApiResult<RefinementPromotionPlanInfo> {
     use crate::capability_registry::{
-        effective_obligations, CapabilityRegistry, ElementClassAssignment,
+        CapabilityRegistry, ElementClassAssignment, effective_obligations,
     };
     use crate::plugins::refinement::{
-        resolve_refinement_subtree, validate_declared_state_obligations, Obligation, ObligationSet,
-        ObligationStatus, RefinementState, RefinementStateComponent,
+        Obligation, ObligationSet, ObligationStatus, RefinementState, RefinementStateComponent,
+        resolve_refinement_subtree, validate_declared_state_obligations,
     };
 
     let target_state = RefinementState::from_str(&target_state_str)
@@ -18048,8 +18038,8 @@ fn context_inference(
     crate::plugins::refinement::RefinementInferenceEvidence,
 )> {
     use crate::plugins::refinement::{
-        list_refinement_branches, RefinementInferenceEvidence, RefinementState,
-        RefinementStateComponent, SemanticIntent,
+        RefinementInferenceEvidence, RefinementState, RefinementStateComponent, SemanticIntent,
+        list_refinement_branches,
     };
     let mut target = RefinementState::Conceptual;
     let mut details = Vec::new();
@@ -18315,8 +18305,8 @@ pub(crate) fn handle_create_refinement_goal(
     request: CreateRefinementGoalRequest,
 ) -> ApiResult<RefinementGoalInfo> {
     use crate::plugins::refinement::{
-        resolve_refinement_subtree, ClaimPath, RecipeId, RefinementGoal, RefinementGoalRegistry,
-        RefinementGoalScopeKind, RefinementGoalStatus, RefinementGoalTarget, RefinementState,
+        ClaimPath, RecipeId, RefinementGoal, RefinementGoalRegistry, RefinementGoalScopeKind,
+        RefinementGoalStatus, RefinementGoalTarget, RefinementState, resolve_refinement_subtree,
     };
 
     if request.requested_outcomes.is_empty() {
@@ -18431,7 +18421,7 @@ fn refinement_goal_info(
     goal: &crate::plugins::refinement::RefinementGoal,
     captured_plans: Option<Vec<RefinementPromotionPlanInfo>>,
 ) -> RefinementGoalInfo {
-    use crate::plugins::refinement::{refinement_goal_coverage, RefinementStateComponent};
+    use crate::plugins::refinement::{RefinementStateComponent, refinement_goal_coverage};
 
     let target_plans = captured_plans.unwrap_or_else(|| {
         goal.proposed_targets
@@ -18573,8 +18563,8 @@ pub(crate) fn handle_apply_refinement_goal(
     goal_id: &str,
 ) -> ApiResult<ApplyRefinementGoalResult> {
     use crate::plugins::refinement::{
-        refinement_goal_coverage, RefinementGoalRegistry, RefinementGoalStatus,
-        RefinementStateComponent,
+        RefinementGoalRegistry, RefinementGoalStatus, RefinementStateComponent,
+        refinement_goal_coverage,
     };
 
     let goal = world
@@ -19157,8 +19147,8 @@ pub fn handle_save_recipe_draft(
     use crate::plugins::corpus_gap::{CorpusGapQueue, CorpusPassageRegistry};
     use crate::plugins::knowledge_assets::KnowledgeResidency;
     use crate::plugins::recipe_drafts::{
-        recipe_draft_meta_for, RecipeDraftArtifact, RecipeDraftParameter, RecipeDraftRegistry,
-        RecipeDraftStatus,
+        RecipeDraftArtifact, RecipeDraftParameter, RecipeDraftRegistry, RecipeDraftStatus,
+        recipe_draft_meta_for,
     };
 
     if let Some(ref gap_id) = request.gap_id {
@@ -19327,8 +19317,8 @@ pub fn handle_save_assembly_pattern_draft(
 ) -> ApiResult<AssemblyPatternDraftInfo> {
     use crate::capability_registry::{AssemblyPatternLayerDescriptor, AssemblyPatternRelationRule};
     use crate::plugins::assembly_pattern_drafts::{
-        assembly_pattern_draft_meta_for, AssemblyPatternDraftArtifact,
-        AssemblyPatternDraftRegistry, AssemblyPatternDraftStatus,
+        AssemblyPatternDraftArtifact, AssemblyPatternDraftRegistry, AssemblyPatternDraftStatus,
+        assembly_pattern_draft_meta_for,
     };
     use crate::plugins::corpus_gap::{CorpusGapQueue, CorpusPassageRegistry};
     use crate::plugins::knowledge_assets::KnowledgeResidency;
@@ -20382,10 +20372,12 @@ mod setting_out_physical_binding_tests {
                 .abs()
                 < 1e-3
         );
-        assert!(!handle_run_validation(&world, 1)
-            .unwrap()
-            .iter()
-            .any(|f| f.validator.starts_with("SettingOut")));
+        assert!(
+            !handle_run_validation(&world, 1)
+                .unwrap()
+                .iter()
+                .any(|f| f.validator.starts_with("SettingOut"))
+        );
         // Exercise the exact final instantiate_recipe metadata grouping stage,
         // not only the preceding promotion. The locator contract survives it.
         use crate::capability_registry::{ElementClassAssignment, ElementClassId};
@@ -20435,9 +20427,11 @@ mod setting_out_physical_binding_tests {
         );
         world.get_mut::<ObligationSet>(group).unwrap().entries[0] =
             obligation("setting_out_reservation", 999);
-        assert!(governing_physical_thickness_mm(&world, ElementId(1))
-            .unwrap_err()
-            .contains("Ambiguous"));
+        assert!(
+            governing_physical_thickness_mm(&world, ElementId(1))
+                .unwrap_err()
+                .contains("Ambiguous")
+        );
         world.entity_mut(group).insert(retained.clone());
         let duplicate = world
             .spawn((
@@ -20446,9 +20440,11 @@ mod setting_out_physical_binding_tests {
                 world.get::<ElementClassAssignment>(group).unwrap().clone(),
             ))
             .id();
-        assert!(governing_physical_thickness_mm(&world, ElementId(1))
-            .unwrap_err()
-            .contains("Ambiguous semantic owners"));
+        assert!(
+            governing_physical_thickness_mm(&world, ElementId(1))
+                .unwrap_err()
+                .contains("Ambiguous semantic owners")
+        );
         world.despawn(duplicate);
         world.entity_mut(root).insert(retained);
         world.despawn(group);
@@ -20457,25 +20453,33 @@ mod setting_out_physical_binding_tests {
             .unwrap()
             .half_extents
             .z = 0.15;
-        assert!(handle_run_validation(&world, 1)
-            .unwrap()
-            .iter()
-            .any(|f| f.validator == "SettingOutContractDrift"));
+        assert!(
+            handle_run_validation(&world, 1)
+                .unwrap()
+                .iter()
+                .any(|f| f.validator == "SettingOutContractDrift")
+        );
         world
             .get_mut::<BoxPrimitive>(physical)
             .unwrap()
             .half_extents
             .z = 0.1391;
         world.get_mut::<ObligationSet>(root).unwrap().entries[1] = obligation("coarse_envelope", 3);
-        assert!(governing_physical_thickness_mm(&world, ElementId(1))
-            .unwrap_err()
-            .contains("Ambiguous"));
+        assert!(
+            governing_physical_thickness_mm(&world, ElementId(1))
+                .unwrap_err()
+                .contains("Ambiguous")
+        );
         world.get_mut::<ObligationSet>(root).unwrap().entries =
             vec![obligation("setting_out_reservation", 999)];
-        assert!(handle_run_validation(&world, 1)
-            .unwrap()
-            .iter()
-            .any(|f| f.validator == "SettingOutPhysicalBinding" && f.message.contains("missing")));
+        assert!(
+            handle_run_validation(&world, 1)
+                .unwrap()
+                .iter()
+                .any(
+                    |f| f.validator == "SettingOutPhysicalBinding" && f.message.contains("missing")
+                )
+        );
         world.get_mut::<ObligationSet>(root).unwrap().entries =
             vec![obligation("setting_out_reservation", 2)];
         world
@@ -20483,9 +20487,11 @@ mod setting_out_physical_binding_tests {
             .unwrap()
             .members
             .clear();
-        assert!(governing_physical_thickness_mm(&world, ElementId(1))
-            .unwrap_err()
-            .contains("not an active member"));
+        assert!(
+            governing_physical_thickness_mm(&world, ElementId(1))
+                .unwrap_err()
+                .contains("not an active member")
+        );
         world
             .get_mut::<SemanticAssembly>(assembly)
             .unwrap()
@@ -20509,9 +20515,11 @@ mod setting_out_physical_binding_tests {
                 metadata: json!({}),
             },
         ));
-        assert!(governing_physical_thickness_mm(&world, ElementId(1))
-            .unwrap_err()
-            .contains("Cyclic"));
+        assert!(
+            governing_physical_thickness_mm(&world, ElementId(1))
+                .unwrap_err()
+                .contains("Cyclic")
+        );
         world
             .entity_mut(physical)
             .remove::<(ObligationSet, SemanticAssembly)>();
@@ -20526,20 +20534,26 @@ mod setting_out_physical_binding_tests {
                 status: crate::plugins::refinement::RefinementBranchStatus::Parked,
                 basis: Default::default(),
             });
-        assert!(governing_physical_thickness_mm(&world, ElementId(1))
-            .unwrap_err()
-            .contains("not an active member"));
+        assert!(
+            governing_physical_thickness_mm(&world, ElementId(1))
+                .unwrap_err()
+                .contains("not an active member")
+        );
         world
             .entity_mut(branch)
             .remove::<crate::plugins::refinement::RefinementBranch>();
         world.entity_mut(physical).remove::<BoxPrimitive>();
-        assert!(governing_physical_thickness_mm(&world, ElementId(1))
-            .unwrap_err()
-            .contains("no measurable authored thickness"));
+        assert!(
+            governing_physical_thickness_mm(&world, ElementId(1))
+                .unwrap_err()
+                .contains("no measurable authored thickness")
+        );
         world.despawn(branch);
-        assert!(governing_physical_thickness_mm(&world, ElementId(1))
-            .unwrap_err()
-            .contains("not an active member"));
+        assert!(
+            governing_physical_thickness_mm(&world, ElementId(1))
+                .unwrap_err()
+                .contains("not an active member")
+        );
         world.entity_mut(root).remove::<ObligationSet>();
         assert!(
             (governing_physical_thickness_mm(&world, ElementId(1))
@@ -20551,9 +20565,11 @@ mod setting_out_physical_binding_tests {
             "an undelegated physical body must still be measured directly"
         );
         world.entity_mut(root).remove::<BoxPrimitive>();
-        assert!(handle_run_validation(&world, 1)
-            .unwrap()
-            .iter()
-            .any(|f| f.validator == "SettingOutPhysicalBinding"));
+        assert!(
+            handle_run_validation(&world, 1)
+                .unwrap()
+                .iter()
+                .any(|f| f.validator == "SettingOutPhysicalBinding")
+        );
     }
 }

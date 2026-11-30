@@ -84,6 +84,7 @@
 // own `#[cfg(not(target_arch = "wasm32"))]` inside this module. PP-WCT-1 Stage B
 // adds the wasm browser-fetch transport.
 mod inner {
+    use crate::plugins::modeling::definition_assets::{DefinitionAppExt, DefinitionWorldExt};
     use std::{
         collections::{HashMap, HashSet},
         sync::{Arc, Mutex},
@@ -101,11 +102,11 @@ mod inner {
 
     use crate::plugins::materials::{MaterialDef, MaterialRegistry};
     use crate::plugins::modeling::definition::{
-        Definition, DefinitionId, DefinitionLibraryRegistry, DefinitionRegistry,
+        Definition, DefinitionId, DefinitionLibraryRegistry,
     };
     use crate::storage::wire::{
-        definition_publish_request, material_def_publish_request, ChangeEvent,
-        PublishArtifactRequest, PublishError, PublishScope,
+        ChangeEvent, PublishArtifactRequest, PublishError, PublishScope,
+        definition_publish_request, material_def_publish_request,
     };
     // ChangesResponse is only decoded on wasm (the native path uses the store's
     // own async subscription loop which returns ChangeEvents directly).
@@ -189,7 +190,7 @@ mod inner {
     }
 
     /// Fired after a `definition.v1` artifact is successfully inserted into
-    /// [`DefinitionRegistry`].
+    /// [`DefinitionSnapshot`].
     ///
     /// Legacy event preserved for downstream consumers. New code should listen
     /// to [`ArtifactApplied`] and filter on `kind == "definition.v1"`.
@@ -919,7 +920,7 @@ mod inner {
 
         // Libraries are the source of truth for bundled content — their
         // namespaced canonical_id is what the catalog already knows the
-        // artifact by. Only fall back to the live DefinitionRegistry
+        // artifact by. Only fall back to the live DefinitionSnapshot
         // when the id is genuinely local (a user-authored definition not
         // promoted to a library).
         //
@@ -936,13 +937,13 @@ mod inner {
             .find_map(|lib| lib.get(&did).map(|d| (d.clone(), Some(lib.id.0.clone()))));
         let (def, library_id) = match from_library {
             Some(pair) => pair,
-            None => match world.resource::<DefinitionRegistry>().get(&did) {
+            None => match world.definitions().get(&did) {
                 Some(def) => (def.clone(), None),
                 None => {
                     return Err(format!(
                         "definition '{}' not found in registry or libraries",
                         local_id
-                    ))
+                    ));
                 }
             },
         };
@@ -962,7 +963,7 @@ mod inner {
     ) -> Result<(), String> {
         let def: Definition = serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
         let id = def.id.clone();
-        world.resource_mut::<DefinitionRegistry>().insert(def);
+        world.insert_definition(def);
         info!(id = %id.as_str(), "definition.v1 hot-reloaded from catalog");
         if let Some(mut messages) = world.get_resource_mut::<Messages<DefinitionRegistryReloaded>>()
         {
@@ -1569,7 +1570,7 @@ mod inner {
             let mut app = App::new();
             app.add_plugins(MinimalPlugins)
                 .init_resource::<MaterialRegistry>()
-                .init_resource::<DefinitionRegistry>()
+                .init_definitions()
                 .init_resource::<DefinitionLibraryRegistry>()
                 .init_resource::<CatalogKindRegistry>()
                 .add_message::<RemoteCatalogChange>()
@@ -1588,7 +1589,7 @@ mod inner {
             let mut app = App::new();
             app.add_plugins(MinimalPlugins)
                 .init_resource::<MaterialRegistry>()
-                .init_resource::<DefinitionRegistry>()
+                .init_definitions()
                 .init_resource::<DefinitionLibraryRegistry>()
                 .init_resource::<CatalogKindRegistry>()
                 .add_message::<PublishArtifactRequested>()
@@ -1662,11 +1663,7 @@ mod inner {
 
             app.update();
 
-            assert!(app
-                .world()
-                .resource::<DefinitionRegistry>()
-                .get(&def_id)
-                .is_some());
+            assert!(app.world().definitions().get(&def_id).is_some());
             assert_eq!(
                 app.world()
                     .resource::<Messages<DefinitionRegistryReloaded>>()
@@ -1765,7 +1762,7 @@ mod inner {
         /// Builds a `ChangesResponse` with a `definition.v1` event, runs each
         /// event through `ingest_change_event` with a stub blob, pushes the
         /// resulting `CatalogBridgeMessage`s through the existing apply path,
-        /// and asserts that the [`DefinitionRegistry`] gained the entry and
+        /// and asserts that the [`DefinitionSnapshot`] gained the entry and
         /// [`DefinitionRegistryReloaded`] fired.
         ///
         /// This test proves the ingest→apply contract on the native host target
@@ -1795,10 +1792,7 @@ mod inner {
             app.update();
 
             assert!(
-                app.world()
-                    .resource::<DefinitionRegistry>()
-                    .get(&def_id)
-                    .is_some(),
+                app.world().definitions().get(&def_id).is_some(),
                 "definition must be present in registry after apply"
             );
             assert_eq!(

@@ -1,3 +1,6 @@
+use crate::plugins::modeling::{
+    definition::DefinitionLookup, definition_assets::DefinitionWorldExt,
+};
 use crate::time::{SystemTime, UNIX_EPOCH};
 use std::{
     collections::BTreeSet,
@@ -30,16 +33,16 @@ use crate::{
         history::{History, HistorySet, PendingCommandQueue},
         identity::{ElementId, ElementIdAllocator},
         layers::{
-            DocumentVisibility, LayerAssignment, LayerRegistry, ObjectVisibility,
-            DEFAULT_LAYER_NAME,
+            DEFAULT_LAYER_NAME, DocumentVisibility, LayerAssignment, LayerRegistry,
+            ObjectVisibility,
         },
-        lighting::{ensure_default_lighting_scene, SceneLightingSettings},
+        lighting::{SceneLightingSettings, ensure_default_lighting_scene},
         materials::{
-            is_builtin_material_id, material_texture_asset_ids, normalize_material_textures,
-            reseed_builtin_materials, MaterialRegistry, TextureRegistry,
+            MaterialRegistry, TextureRegistry, is_builtin_material_id, material_texture_asset_ids,
+            normalize_material_textures, reseed_builtin_materials,
         },
         modeling::{
-            definition::{DefinitionLibraryRegistry, DefinitionRegistry},
+            definition::{DefinitionLibraryRegistry, DefinitionSnapshot},
             dependency_graph::stamp_authored_entity_dependencies,
         },
         named_views::NamedViewRegistry,
@@ -316,7 +319,7 @@ struct ProjectFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     textures: Option<TextureRegistry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    definitions: Option<DefinitionRegistry>,
+    definitions: Option<DefinitionSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     definition_libraries: Option<DefinitionLibraryRegistry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -740,7 +743,7 @@ pub fn new_document(world: &mut World) {
     world.insert_resource(MaterialRegistry::default());
     world.insert_resource(TextureRegistry::default());
     reseed_builtin_materials(world);
-    world.insert_resource(DefinitionRegistry::default());
+    world.replace_definitions(DefinitionSnapshot::default());
     #[allow(unused_mut)]
     let mut libraries = DefinitionLibraryRegistry::default();
     #[cfg(feature = "model-api")]
@@ -1516,7 +1519,7 @@ fn build_project_file(world: &mut World) -> Result<ProjectFile, String> {
     {
         collect(a);
     }
-    for def in world.resource::<DefinitionRegistry>().list() {
+    for def in world.definitions().list() {
         if let Some(a) = &def.material_assignment {
             collect(a)
         }
@@ -1552,7 +1555,7 @@ fn build_project_file(world: &mut World) -> Result<ProjectFile, String> {
     let materials = (material_registry.count() > 0).then_some(material_registry);
     let has_textures = portable_textures.all().next().is_some();
     let textures = has_textures.then_some(portable_textures);
-    let definition_registry = world.resource::<DefinitionRegistry>().clone();
+    let definition_registry = world.definitions().snapshot();
     let definitions = if definition_registry.list().is_empty() {
         None
     } else {
@@ -1600,11 +1603,7 @@ fn build_project_file(world: &mut World) -> Result<ProjectFile, String> {
         .get_resource::<MaterialSpecRegistry>()
         .and_then(|registry| {
             let specs = registry.project_scope_specs();
-            if specs.is_empty() {
-                None
-            } else {
-                Some(specs)
-            }
+            if specs.is_empty() { None } else { Some(specs) }
         });
     let knowledge_recipe_drafts = world.get_resource::<RecipeDraftRegistry>().and_then(|q| {
         let drafts = q.project_assets();
@@ -1626,11 +1625,7 @@ fn build_project_file(world: &mut World) -> Result<ProjectFile, String> {
         });
     let corpus_gaps = world.get_resource::<CorpusGapQueue>().and_then(|q| {
         let gaps = q.snapshot();
-        if gaps.is_empty() {
-            None
-        } else {
-            Some(gaps)
-        }
+        if gaps.is_empty() { None } else { Some(gaps) }
     });
 
     let mut extensions = world
@@ -1732,9 +1727,9 @@ pub(crate) fn serialize_entity_records_as_project(
     let doc_props = world.get_resource::<DocumentProperties>().cloned();
     let layers = referenced_project_layers(world, &entities);
     let definitions = world
-        .get_resource::<DefinitionRegistry>()
+        .try_definitions()
         .filter(|registry| !registry.list().is_empty())
-        .cloned();
+        .map(|registry| registry.snapshot());
     let named_views = world
         .get_resource::<NamedViewRegistry>()
         .filter(|registry| !registry.views.is_empty())
@@ -1945,7 +1940,7 @@ pub(crate) fn deserialize_project_entity_records(
 pub(crate) struct ProjectEntityRecords {
     pub layers: Option<LayerRegistry>,
     pub hidden_objects: BTreeSet<ElementId>,
-    pub definitions: Option<DefinitionRegistry>,
+    pub definitions: Option<DefinitionSnapshot>,
     pub entities: Vec<PersistedEntityRecord>,
     pub materials: Option<MaterialRegistry>,
     pub textures: Option<TextureRegistry>,
@@ -2192,7 +2187,7 @@ fn load_project(world: &mut World, project: ProjectFile) -> Result<(), String> {
     }
     let mut definition_registry = definitions.unwrap_or_default();
     let migrated_definition_materials = definition_registry.migrate_legacy_material_assignments();
-    world.insert_resource(definition_registry);
+    world.replace_definitions(definition_registry);
     if !migrated_definition_materials.is_empty() {
         let mut changed =
             world.resource_mut::<crate::plugins::modeling::occurrence::ChangedDefinitions>();
@@ -2560,9 +2555,9 @@ mod tests {
         layers::LayerRegistry,
         lighting::SceneLightingSettings,
         materials::{
-            ensure_builtin_materials, normalize_material_textures, MaterialDef,
-            TextureChannelIntent, TextureColorSpace, TextureRef, TextureRegistry,
-            BUILTIN_MATERIAL_BLUE_TINT_GLAZING_80,
+            BUILTIN_MATERIAL_BLUE_TINT_GLAZING_80, MaterialDef, TextureChannelIntent,
+            TextureColorSpace, TextureRef, TextureRegistry, ensure_builtin_materials,
+            normalize_material_textures,
         },
         modeling::{
             assembly::{AssemblyFactory, SemanticAssembly},
@@ -2595,7 +2590,7 @@ mod tests {
         w.insert_resource(LayerRegistry::default());
         w.insert_resource(MaterialRegistry::default());
         w.insert_resource(TextureRegistry::default());
-        w.insert_resource(DefinitionRegistry::default());
+        w.replace_definitions(DefinitionSnapshot::default());
         w.insert_resource(DefinitionLibraryRegistry::default());
         w.insert_resource(NamedViewRegistry::default());
         w.insert_resource(ElementIdAllocator::default());
@@ -2700,8 +2695,8 @@ mod tests {
         );
         // Malformed membership is refused before replacing the current document.
         let mut malformed: Value = crate::plugins::project_codec::decode(&edited).unwrap();
-        malformed["core.parametric_instances.v1"]["instances"][instance_id.to_string()]
-            ["geometry"] = serde_json::json!([999999]);
+        malformed["core.parametric_instances.v1"]["instances"][instance_id.to_string()]["geometry"] =
+            serde_json::json!([999999]);
         assert!(open_project_bytes(&mut source, &serde_json::to_vec(&malformed).unwrap()).is_err());
         assert_eq!(
             world_inspect(&mut source, InspectParametricRequest { instance_id })
@@ -2721,11 +2716,13 @@ mod tests {
         );
         let clean = capture_project_bytes(&mut world()).unwrap();
         open_project_bytes(&mut target, &clean).unwrap();
-        assert!(target
-            .resource::<ParametricStore>()
-            .instances()
-            .next()
-            .is_none());
+        assert!(
+            target
+                .resource::<ParametricStore>()
+                .instances()
+                .next()
+                .is_none()
+        );
     }
 
     #[test]
@@ -2751,17 +2748,21 @@ mod tests {
         );
         let clean = capture_project_bytes(&mut shell_world()).unwrap();
         open_project_bytes(&mut target, &clean).unwrap();
-        assert!(target
-            .resource::<AgentSkillRegistry>()
-            .private_skills()
-            .is_empty());
+        assert!(
+            target
+                .resource::<AgentSkillRegistry>()
+                .private_skills()
+                .is_empty()
+        );
         let mut forged: serde_json::Value = crate::plugins::project_codec::decode(&bytes).unwrap();
         forged["core.project_agent_skills.v1"][0]["trust_level"] = serde_json::json!("shipped");
         assert!(open_project_bytes(&mut target, &serde_json::to_vec(&forged).unwrap()).is_err());
-        assert!(target
-            .resource::<AgentSkillRegistry>()
-            .private_skills()
-            .is_empty());
+        assert!(
+            target
+                .resource::<AgentSkillRegistry>()
+                .private_skills()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -2791,16 +2792,20 @@ mod tests {
                 .len(),
             1
         );
-        assert!(target
-            .resource::<CorpusPassageRegistry>()
-            .globally_proactive_passages()
-            .is_empty());
+        assert!(
+            target
+                .resource::<CorpusPassageRegistry>()
+                .globally_proactive_passages()
+                .is_empty()
+        );
         let clean = capture_project_bytes(&mut shell_world()).unwrap();
         open_project_bytes(&mut target, &clean).unwrap();
-        assert!(target
-            .resource::<CorpusPassageRegistry>()
-            .project_passages()
-            .is_empty());
+        assert!(
+            target
+                .resource::<CorpusPassageRegistry>()
+                .project_passages()
+                .is_empty()
+        );
     }
     #[test]
     fn private_library_passages_use_normal_undo_redo_and_cannot_publish() {
@@ -2823,10 +2828,12 @@ mod tests {
         );
         target.resource_mut::<PendingCommandQueue>().queue_undo();
         crate::plugins::history::apply_pending_history_commands(&mut target);
-        assert!(target
-            .resource::<CorpusPassageRegistry>()
-            .project_passages()
-            .is_empty());
+        assert!(
+            target
+                .resource::<CorpusPassageRegistry>()
+                .project_passages()
+                .is_empty()
+        );
         target.resource_mut::<PendingCommandQueue>().queue_redo();
         crate::plugins::history::apply_pending_history_commands(&mut target);
         assert_eq!(
@@ -2889,7 +2896,7 @@ mod tests {
                 .unwrap()
                 .clone(),
         ));
-        let original = serde_json::to_value(world.resource::<DefinitionRegistry>()).unwrap();
+        let original = serde_json::to_value(world.definitions().snapshot()).unwrap();
         let id = install_project_library(&mut world, &bytes, "revision-1").unwrap();
         assert_eq!(id, "project-revision-revision-1");
         assert_eq!(
@@ -2897,7 +2904,7 @@ mod tests {
             1
         );
         assert_eq!(
-            serde_json::to_value(world.resource::<DefinitionRegistry>()).unwrap(),
+            serde_json::to_value(world.definitions().snapshot()).unwrap(),
             original
         );
         assert_eq!(
@@ -2907,10 +2914,12 @@ mod tests {
         assert_eq!(world.resource::<History>().undo_stack_len(), 1);
         world.resource_mut::<PendingCommandQueue>().queue_undo();
         crate::plugins::history::apply_pending_history_commands(&mut world);
-        assert!(world
-            .resource::<DefinitionLibraryRegistry>()
-            .list()
-            .is_empty());
+        assert!(
+            world
+                .resource::<DefinitionLibraryRegistry>()
+                .list()
+                .is_empty()
+        );
         assert_eq!(
             world.resource::<ProjectExtensions>().0["bim"]["estimate"],
             1200
@@ -2935,9 +2944,7 @@ mod tests {
             visibility: Default::default(),
             domain_data: Default::default(),
         };
-        source
-            .resource_mut::<DefinitionRegistry>()
-            .insert(definition.clone());
+        source.insert_definition(definition.clone());
         let mut older = definition.clone();
         older.definition_version = 1;
         older.name = "Earlier library version".into();
@@ -2974,10 +2981,7 @@ mod tests {
                 .definition_version,
             1
         );
-        assert!(target
-            .resource::<DefinitionRegistry>()
-            .get(&definition.id)
-            .is_none());
+        assert!(target.definitions().get(&definition.id).is_none());
     }
 
     #[test]
@@ -3048,10 +3052,12 @@ mod tests {
 
         clear_scene(&mut world);
 
-        assert!(world
-            .resource::<ParametricStore>()
-            .get(instance_id)
-            .is_none());
+        assert!(
+            world
+                .resource::<ParametricStore>()
+                .get(instance_id)
+                .is_none()
+        );
         let mut refs = world.query::<&crate::plugins::parametric_mcp::ParametricInstanceRef>();
         assert_eq!(refs.iter(&world).count(), 0);
     }
@@ -3097,9 +3103,11 @@ mod tests {
                 .count(),
             1
         );
-        assert!(!recent
-            .paths()
-            .contains(&PathBuf::from("/projects/project-0.talos3d")));
+        assert!(
+            !recent
+                .paths()
+                .contains(&PathBuf::from("/projects/project-0.talos3d"))
+        );
     }
 
     #[test]
@@ -3184,7 +3192,7 @@ mod tests {
         world.insert_resource(Assets::<Mesh>::default());
         world.insert_resource(MaterialRegistry::default());
         world.insert_resource(TextureRegistry::default());
-        world.insert_resource(DefinitionRegistry::default());
+        world.replace_definitions(DefinitionSnapshot::default());
         world.insert_resource(DefinitionLibraryRegistry::default());
         world.insert_resource(NamedViewRegistry::default());
         world.insert_resource(ElementIdAllocator::default());
@@ -3200,10 +3208,12 @@ mod tests {
 
         recover_project_from_path(&mut world, recovery_path).expect("recovery project should load");
 
-        assert!(world
-            .resource::<ObjectVisibility>()
-            .hidden
-            .contains(&ElementId(42)));
+        assert!(
+            world
+                .resource::<ObjectVisibility>()
+                .hidden
+                .contains(&ElementId(42))
+        );
         let document = world.resource::<DocumentState>();
         assert_eq!(document.current_path, Some(original_path));
         assert!(
@@ -3226,7 +3236,7 @@ mod tests {
         world.insert_resource(DocumentVisibility::default());
         world.insert_resource(MaterialRegistry::default());
         world.insert_resource(TextureRegistry::default());
-        world.insert_resource(DefinitionRegistry::default());
+        world.replace_definitions(DefinitionSnapshot::default());
         world.insert_resource(NamedViewRegistry::default());
         world.insert_resource(ElementIdAllocator::default());
         world.insert_resource(OpaquePersistedEntities::default());
@@ -3292,7 +3302,7 @@ mod tests {
         world.insert_resource(CapabilityRegistry::default());
         world.insert_resource(MaterialRegistry::default());
         world.insert_resource(TextureRegistry::default());
-        world.insert_resource(DefinitionRegistry::default());
+        world.replace_definitions(DefinitionSnapshot::default());
         world.insert_resource(DefinitionLibraryRegistry::default());
         world.insert_resource(NamedViewRegistry::default());
         world.insert_resource(ElementIdAllocator::default());
@@ -3355,7 +3365,7 @@ mod tests {
         world.insert_resource(DocumentVisibility::default());
         world.insert_resource(MaterialRegistry::default());
         world.insert_resource(TextureRegistry::default());
-        world.insert_resource(DefinitionRegistry::default());
+        world.replace_definitions(DefinitionSnapshot::default());
         world.insert_resource(DefinitionLibraryRegistry::default());
         world.insert_resource(NamedViewRegistry::default());
         world.insert_resource(ElementIdAllocator::default());
@@ -3512,9 +3522,9 @@ mod tests {
         source.insert_resource(LayerRegistry::default());
         source.insert_resource(MaterialRegistry::default());
         source.insert_resource(TextureRegistry::default());
-        let mut definitions = DefinitionRegistry::default();
+        let mut definitions = DefinitionSnapshot::default();
         definitions.insert(definition);
-        source.insert_resource(definitions);
+        source.replace_definitions(definitions);
         source.insert_resource(DefinitionLibraryRegistry::default());
         source.insert_resource(NamedViewRegistry::default());
         source.insert_resource(ElementIdAllocator::default());
@@ -3544,7 +3554,7 @@ mod tests {
         let mut target = World::new();
         target.insert_resource(CapabilityRegistry::default());
         target.insert_resource(MaterialRegistry::default());
-        target.insert_resource(DefinitionRegistry::default());
+        target.replace_definitions(DefinitionSnapshot::default());
         target.insert_resource(DefinitionLibraryRegistry::default());
         target.insert_resource(NamedViewRegistry::default());
         target.insert_resource(ElementIdAllocator::default());
@@ -3559,7 +3569,7 @@ mod tests {
         load_project(&mut target, project).expect("project should load");
 
         let restored = target
-            .resource::<DefinitionRegistry>()
+            .definitions()
             .get(&definition_id)
             .expect("definition survives project load");
         let compound = restored
@@ -3692,9 +3702,9 @@ mod tests {
         source.insert_resource(LayerRegistry::default());
         source.insert_resource(MaterialRegistry::default());
         source.insert_resource(TextureRegistry::default());
-        let mut definitions = DefinitionRegistry::default();
+        let mut definitions = DefinitionSnapshot::default();
         definitions.insert(definition);
-        source.insert_resource(definitions);
+        source.replace_definitions(definitions);
         source.insert_resource(DefinitionLibraryRegistry::default());
         source.insert_resource(NamedViewRegistry::default());
         source.insert_resource(ElementIdAllocator::default());
@@ -3712,7 +3722,7 @@ mod tests {
         let mut target = World::new();
         target.insert_resource(CapabilityRegistry::default());
         target.insert_resource(MaterialRegistry::default());
-        target.insert_resource(DefinitionRegistry::default());
+        target.replace_definitions(DefinitionSnapshot::default());
         target.insert_resource(DefinitionLibraryRegistry::default());
         target.insert_resource(NamedViewRegistry::default());
         target.insert_resource(ElementIdAllocator::default());
@@ -3727,7 +3737,7 @@ mod tests {
         load_project(&mut target, project).expect("project should load");
 
         let restored = target
-            .resource::<DefinitionRegistry>()
+            .definitions()
             .get(&definition_id)
             .expect("definition survives project load");
         let params = &restored.interface.parameters.0;
@@ -3746,7 +3756,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(CapabilityRegistry::default());
         world.insert_resource(MaterialRegistry::default());
-        world.insert_resource(DefinitionRegistry::default());
+        world.replace_definitions(DefinitionSnapshot::default());
         world.insert_resource(DefinitionLibraryRegistry::default());
         world.insert_resource(NamedViewRegistry::default());
         world.insert_resource(ElementIdAllocator::default());
@@ -4026,7 +4036,7 @@ mod tests {
         source.insert_resource(LayerRegistry::default());
         source.insert_resource(MaterialRegistry::default());
         source.insert_resource(TextureRegistry::default());
-        source.insert_resource(DefinitionRegistry::default());
+        source.replace_definitions(DefinitionSnapshot::default());
         source.insert_resource(DefinitionLibraryRegistry::default());
         source.insert_resource(NamedViewRegistry::default());
         source.insert_resource(ElementIdAllocator::default());
@@ -4117,9 +4127,9 @@ mod tests {
         source.insert_resource(LayerRegistry::default());
         source.insert_resource(MaterialRegistry::default());
         source.insert_resource(TextureRegistry::default());
-        let mut source_definitions = DefinitionRegistry::default();
+        let mut source_definitions = DefinitionSnapshot::default();
         source_definitions.insert(definition);
-        source.insert_resource(source_definitions);
+        source.replace_definitions(source_definitions);
         source.insert_resource(DefinitionLibraryRegistry::default());
         source.insert_resource(NamedViewRegistry::default());
         source.insert_resource(ElementIdAllocator::default());
@@ -4148,7 +4158,7 @@ mod tests {
         target.insert_resource(target_factories);
         target.insert_resource(bevy::prelude::Assets::<bevy::prelude::Mesh>::default());
         target.insert_resource(MaterialRegistry::default());
-        target.insert_resource(DefinitionRegistry::default());
+        target.replace_definitions(DefinitionSnapshot::default());
         target.insert_resource(DefinitionLibraryRegistry::default());
         target.insert_resource(NamedViewRegistry::default());
         target.insert_resource(ElementIdAllocator::default());
@@ -4190,7 +4200,7 @@ mod tests {
         source.insert_resource(LayerRegistry::default());
         source.insert_resource(MaterialRegistry::default());
         source.insert_resource(TextureRegistry::default());
-        source.insert_resource(DefinitionRegistry::default());
+        source.replace_definitions(DefinitionSnapshot::default());
         source.insert_resource(DefinitionLibraryRegistry::default());
         source.insert_resource(NamedViewRegistry::default());
         source.insert_resource(ElementIdAllocator::default());
@@ -4302,7 +4312,7 @@ mod tests {
         target.insert_resource(target_factories);
         target.insert_resource(bevy::prelude::Assets::<bevy::prelude::Mesh>::default());
         target.insert_resource(MaterialRegistry::default());
-        target.insert_resource(DefinitionRegistry::default());
+        target.replace_definitions(DefinitionSnapshot::default());
         target.insert_resource(DefinitionLibraryRegistry::default());
         target.insert_resource(NamedViewRegistry::default());
         target.insert_resource(ElementIdAllocator::default());
@@ -4320,9 +4330,11 @@ mod tests {
 
         let entity = entity_for_element_id(&target, ElementId(77)).unwrap();
         assert_eq!(target.get::<LayerAssignment>(entity), Some(&assignment));
-        assert!(!target
-            .resource::<LayerRegistry>()
-            .is_visible(&assignment.layer));
+        assert!(
+            !target
+                .resource::<LayerRegistry>()
+                .is_visible(&assignment.layer)
+        );
         // An ordinary snapshot property edit and its inverse must keep the
         // restored membership even though neither geometry snapshot owns it.
         let before = target
@@ -4382,7 +4394,7 @@ mod tests {
             world.init_resource::<LayerRegistry>();
             world.init_resource::<MaterialRegistry>();
             world.init_resource::<TextureRegistry>();
-            world.init_resource::<DefinitionRegistry>();
+            world.init_definitions();
             world.init_resource::<DefinitionLibraryRegistry>();
             world.init_resource::<NamedViewRegistry>();
             world.init_resource::<ElementIdAllocator>();
@@ -4462,7 +4474,7 @@ mod tests {
         decoded.next_element_id = 1;
         let mut target = world();
         load_project(&mut target, decoded).unwrap();
-        assert!(target.resource::<ElementIdAllocator>().next_id().0 > pair.1 .0);
+        assert!(target.resource::<ElementIdAllocator>().next_id().0 > pair.1.0);
         let root = entity_for_element_id(&target, ElementId(1)).unwrap();
         assert_eq!(target.get::<ObligationSet>(root), Some(&obligations));
         assert_eq!(target.get::<ClaimGrounding>(root), Some(&grounding));
@@ -4489,7 +4501,7 @@ mod tests {
         source.insert_resource(LayerRegistry::default());
         source.insert_resource(MaterialRegistry::default());
         source.insert_resource(TextureRegistry::default());
-        source.insert_resource(DefinitionRegistry::default());
+        source.replace_definitions(DefinitionSnapshot::default());
         source.insert_resource(DefinitionLibraryRegistry::default());
         source.insert_resource(NamedViewRegistry::default());
         source.insert_resource(ElementIdAllocator::default());
@@ -4570,7 +4582,7 @@ mod tests {
         target.insert_resource(target_factories);
         target.insert_resource(bevy::prelude::Assets::<bevy::prelude::Mesh>::default());
         target.insert_resource(MaterialRegistry::default());
-        target.insert_resource(DefinitionRegistry::default());
+        target.replace_definitions(DefinitionSnapshot::default());
         target.insert_resource(DefinitionLibraryRegistry::default());
         target.insert_resource(NamedViewRegistry::default());
         target.insert_resource(ElementIdAllocator::default());
@@ -4631,7 +4643,7 @@ mod tests {
         materials.create("Project Material");
         world.insert_resource(materials);
         world.insert_resource(TextureRegistry::default());
-        world.insert_resource(DefinitionRegistry::default());
+        world.replace_definitions(DefinitionSnapshot::default());
         world.insert_resource(DefinitionLibraryRegistry::default());
         world.insert_resource(NamedViewRegistry::default());
         world.insert_resource(ElementIdAllocator::default());
@@ -4640,9 +4652,11 @@ mod tests {
         let project = build_project_file(&mut world).expect("project should serialize");
         let materials = project.materials.expect("project material should persist");
         assert_eq!(materials.count(), 1);
-        assert!(materials
-            .get(BUILTIN_MATERIAL_BLUE_TINT_GLAZING_80)
-            .is_none());
+        assert!(
+            materials
+                .get(BUILTIN_MATERIAL_BLUE_TINT_GLAZING_80)
+                .is_none()
+        );
         assert_eq!(
             materials
                 .all()
@@ -4683,7 +4697,7 @@ mod tests {
         materials.upsert(material);
         world.insert_resource(materials);
         world.insert_resource(textures);
-        world.insert_resource(DefinitionRegistry::default());
+        world.replace_definitions(DefinitionSnapshot::default());
         world.insert_resource(DefinitionLibraryRegistry::default());
         world.insert_resource(NamedViewRegistry::default());
         world.insert_resource(ElementIdAllocator::default());
@@ -4808,11 +4822,11 @@ mod tests {
     #[test]
     fn drawing_metadata_survives_immediate_capture_and_repeated_same_document_open() {
         use crate::plugins::clipping_planes::{ClipPlaneNode, SECTION_VIEW_METADATA_KEY};
-        use crate::plugins::dimension_line::{DimensionLineNode, DIMENSION_ANNOTATIONS_KEY};
+        use crate::plugins::dimension_line::{DIMENSION_ANNOTATIONS_KEY, DimensionLineNode};
         use crate::plugins::drafting::{
+            DRAFT_PRIMITIVES_METADATA_KEY, DRAFTING_ANNOTATIONS_KEY, DRAFTS_METADATA_KEY,
             DimensionAnnotationNode, DimensionKind, DraftLine, DraftNode, DraftPrimitiveGeometry,
-            DraftPrimitiveNode, DRAFTING_ANNOTATIONS_KEY, DRAFTS_METADATA_KEY,
-            DRAFT_PRIMITIVES_METADATA_KEY,
+            DraftPrimitiveNode,
         };
         use crate::plugins::units::DisplayUnit;
 
@@ -4919,7 +4933,7 @@ mod tests {
         world.insert_resource(CapabilityRegistry::default());
         world.insert_resource(bevy::prelude::Assets::<bevy::prelude::Mesh>::default());
         world.insert_resource(MaterialRegistry::default());
-        world.insert_resource(DefinitionRegistry::default());
+        world.replace_definitions(DefinitionSnapshot::default());
         world.insert_resource(DefinitionLibraryRegistry::default());
         world.insert_resource(NamedViewRegistry::default());
         world.insert_resource(ElementIdAllocator::default());
@@ -4980,12 +4994,16 @@ mod tests {
         load_project(&mut world, project).expect("project should load");
 
         let doc_props = world.resource::<DocumentProperties>();
-        assert!(doc_props
-            .domain_defaults
-            .contains_key(crate::plugins::dimension_line::DIMENSION_ANNOTATIONS_KEY));
-        assert!(doc_props
-            .domain_defaults
-            .contains_key(crate::plugins::clipping_planes::SECTION_VIEW_METADATA_KEY));
+        assert!(
+            doc_props
+                .domain_defaults
+                .contains_key(crate::plugins::dimension_line::DIMENSION_ANNOTATIONS_KEY)
+        );
+        assert!(
+            doc_props
+                .domain_defaults
+                .contains_key(crate::plugins::clipping_planes::SECTION_VIEW_METADATA_KEY)
+        );
     }
 
     /// PP-A2DB-1 slice B3c: a project containing the post-commit
@@ -5000,12 +5018,12 @@ mod tests {
     /// - the new Occurrence at the preserved ElementId reloads with
     ///   the right OccurrenceIdentity;
     /// - the promoted Definition (as registered in
-    ///   `DefinitionRegistry`) round-trips.
+    ///   `DefinitionSnapshot`) round-trips.
     ///
     /// The test assembles the post-commit state by running the full
     /// PP-A2DB-1 pipeline directly: gather → adapter →
     /// commit_assembly_promotion. The Definition is registered into
-    /// `DefinitionRegistry` directly (slice B3b will route this
+    /// `DefinitionSnapshot` directly (slice B3b will route this
     /// through `publish_draft` once the MCP entry point lands).
     #[test]
     fn assembly_promotion_post_commit_state_round_trips_through_save_load() {
@@ -5016,9 +5034,8 @@ mod tests {
         use crate::plugins::modeling::definition::CompoundDefinition;
         use crate::plugins::promotion::{PromotionOutputShape, SemanticAssemblyPromotionSource};
         use crate::plugins::promotion_world::{
-            apply_assembly_migration_diff, commit_assembly_promotion,
-            gather_semantic_assembly_input, spawn_promoted_occurrence, AssemblyCommitConfig,
-            AssemblyPromotionMetadata,
+            AssemblyCommitConfig, AssemblyPromotionMetadata, apply_assembly_migration_diff,
+            commit_assembly_promotion, gather_semantic_assembly_input, spawn_promoted_occurrence,
         };
 
         // === Build the source world ===========================================
@@ -5032,7 +5049,7 @@ mod tests {
         source.insert_resource(LayerRegistry::default());
         source.insert_resource(MaterialRegistry::default());
         source.insert_resource(TextureRegistry::default());
-        source.insert_resource(DefinitionRegistry::default());
+        source.replace_definitions(DefinitionSnapshot::default());
         source.insert_resource(DefinitionLibraryRegistry::default());
         source.insert_resource(NamedViewRegistry::default());
         source.insert_resource(ElementIdAllocator::default());
@@ -5089,9 +5106,7 @@ mod tests {
             });
         }
         promoted_def.definition_version = 1;
-        source
-            .resource_mut::<DefinitionRegistry>()
-            .insert(promoted_def.clone());
+        source.insert_definition(promoted_def.clone());
 
         // Apply the world commit cycle, preserving wall_a's id as the
         // new Occurrence id.
@@ -5136,7 +5151,7 @@ mod tests {
         target.insert_resource(target_registry);
         target.insert_resource(bevy::prelude::Assets::<bevy::prelude::Mesh>::default());
         target.insert_resource(MaterialRegistry::default());
-        target.insert_resource(DefinitionRegistry::default());
+        target.replace_definitions(DefinitionSnapshot::default());
         target.insert_resource(DefinitionLibraryRegistry::default());
         target.insert_resource(NamedViewRegistry::default());
         target.insert_resource(ElementIdAllocator::default());
@@ -5216,10 +5231,10 @@ mod tests {
         assert_eq!(occurrence.definition_version, 1);
 
         // === Verify the promoted Definition reload ===========================
-        let registry = target.resource::<DefinitionRegistry>();
+        let registry = target.definitions();
         let restored_def = registry
             .get(&promoted_definition_id)
-            .expect("promoted definition reloads in DefinitionRegistry");
+            .expect("promoted definition reloads in DefinitionSnapshot");
         assert_eq!(restored_def.id, promoted_definition_id);
         assert_eq!(restored_def.name, "House");
         let compound = restored_def
@@ -5288,9 +5303,9 @@ mod tests {
             SemanticAssemblyPromotionSource,
         };
         use crate::plugins::promotion_world::{
-            apply_assembly_migration_diff, commit_assembly_promotion,
-            gather_semantic_assembly_input, materialize_relation_templates,
-            spawn_promoted_occurrence, AssemblyCommitConfig, AssemblyPromotionMetadata,
+            AssemblyCommitConfig, AssemblyPromotionMetadata, apply_assembly_migration_diff,
+            commit_assembly_promotion, gather_semantic_assembly_input,
+            materialize_relation_templates, spawn_promoted_occurrence,
         };
         use std::collections::HashMap;
 
@@ -5305,7 +5320,7 @@ mod tests {
         source.insert_resource(LayerRegistry::default());
         source.insert_resource(MaterialRegistry::default());
         source.insert_resource(TextureRegistry::default());
-        source.insert_resource(DefinitionRegistry::default());
+        source.replace_definitions(DefinitionSnapshot::default());
         source.insert_resource(DefinitionLibraryRegistry::default());
         source.insert_resource(NamedViewRegistry::default());
         source.insert_resource(ElementIdAllocator::default());
@@ -5410,9 +5425,7 @@ mod tests {
         promoted_def = promoted_def
             .with_relation_templates(out.migration_diff.candidate_relation_templates.clone());
         promoted_def.definition_version = 1;
-        source
-            .resource_mut::<DefinitionRegistry>()
-            .insert(promoted_def.clone());
+        source.insert_definition(promoted_def.clone());
 
         // Commit the assembly migration.
         let committed = commit_assembly_promotion(
@@ -5477,7 +5490,7 @@ mod tests {
         target.insert_resource(target_registry);
         target.insert_resource(bevy::prelude::Assets::<bevy::prelude::Mesh>::default());
         target.insert_resource(MaterialRegistry::default());
-        target.insert_resource(DefinitionRegistry::default());
+        target.replace_definitions(DefinitionSnapshot::default());
         target.insert_resource(DefinitionLibraryRegistry::default());
         target.insert_resource(NamedViewRegistry::default());
         target.insert_resource(ElementIdAllocator::default());
@@ -5509,10 +5522,10 @@ mod tests {
         assert_eq!(occurrence.definition_id, promoted_definition_id);
 
         // === Verify the promoted Definition reload ===========================
-        let registry = target.resource::<DefinitionRegistry>();
+        let registry = target.definitions();
         let restored_def = registry
             .get(&promoted_definition_id)
-            .expect("promoted definition reloads in DefinitionRegistry");
+            .expect("promoted definition reloads in DefinitionSnapshot");
         // Slice C1: external context requirements survive on the
         // Interface.
         assert_eq!(

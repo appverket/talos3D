@@ -36,6 +36,12 @@ The core platform owns:
 
 The core platform should not own discipline-specific entities.
 
+## Definition and Occurrence Storage
+
+Live Definitions are Bevy assets, and occurrences are ECS roots with retained
+local presentation children. See [Definition assets](DEFINITION_ASSETS.md) for
+semantic ownership, handle lifetimes, command boundaries and file compatibility.
+
 ## Content Catalogs And Storage
 
 The platform distinguishes between:

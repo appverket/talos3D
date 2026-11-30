@@ -1,10 +1,11 @@
+use crate::plugins::modeling::definition::DefinitionLookup;
 use std::collections::{HashMap, HashSet};
 
 use bevy::{ecs::system::SystemParam, prelude::*, window::PrimaryWindow};
 use bevy_egui::{
-    egui, input::WindowToEguiContextMap, EguiContext, EguiContextSettings, EguiContexts,
-    EguiFullOutput, EguiGlobalSettings, EguiInput, EguiPlugin, EguiPostUpdateSet, EguiPreUpdateSet,
-    EguiPrimaryContextPass, PrimaryEguiContext,
+    EguiContext, EguiContextSettings, EguiContexts, EguiFullOutput, EguiGlobalSettings, EguiInput,
+    EguiPlugin, EguiPostUpdateSet, EguiPreUpdateSet, EguiPrimaryContextPass, PrimaryEguiContext,
+    egui, input::WindowToEguiContextMap,
 };
 
 /// Aggregate input claims for Talos3D's manually driven primary egui pass.
@@ -84,22 +85,22 @@ use crate::curation::{NominationQueue, SourceRegistry};
 use crate::plugins::model_api::{ModelApiAuthentication, ModelApiRuntimeInfo};
 #[cfg(feature = "perf-stats")]
 use crate::plugins::perf_stats::{
-    add_layers_draw_time, add_outliner_draw_time, overlay_text as perf_overlay_text, PerfStats,
+    PerfStats, add_layers_draw_time, add_outliner_draw_time, overlay_text as perf_overlay_text,
 };
 use crate::plugins::{
     assistant_chat::{
+        ASSISTANT_PANEL_DEFAULT_WIDTH, AssistantChatState, PendingAssistantJob, RightSidebarState,
         assistant_panel_max_width, clamp_assistant_panel_width, draw_assistant_window,
-        AssistantChatState, PendingAssistantJob, RightSidebarState, ASSISTANT_PANEL_DEFAULT_WIDTH,
     },
     camera::{
-        focal_length_range_mm, CameraControlsState, CameraProjectionMode, CameraViewPreset,
-        CAMERA_TOOLBAR_ID,
+        CAMERA_TOOLBAR_ID, CameraControlsState, CameraProjectionMode, CameraViewPreset,
+        focal_length_range_mm,
     },
     command_registry::{
-        ordered_menu_categories, queue_command_invocation_resource, viewport_context_commands,
         CommandCategory, CommandDescriptor, CommandRegistry, CommandRegistryAppExt,
         CommandToggleStates, IconRegistry, PendingCommandInvocations,
-        ViewportContextCommandRegistry,
+        ViewportContextCommandRegistry, ordered_menu_categories, queue_command_invocation_resource,
+        viewport_context_commands,
     },
     commands::{
         ApplyEntityChangesCommand, BeginCommandGroup, CreateEntityCommand, DeleteEntitiesCommand,
@@ -107,8 +108,8 @@ use crate::plugins::{
     },
     cursor::{CursorWorldPos, ViewportUiInset},
     definition_browser::{
-        draw_definition_lens, draw_definitions_window, sync_definition_selection_context,
-        DefinitionSelectionContext, DefinitionsWindowState,
+        DefinitionSelectionContext, DefinitionsWindowState, draw_definition_lens,
+        draw_definitions_window, sync_definition_selection_context,
     },
     definition_preview_scene::{
         DefinitionPreviewScene, DefinitionPreviewTarget, PendingPreviewClick,
@@ -118,37 +119,35 @@ use crate::plugins::{
     drawing_export::ViewportExportState,
     identity::{ElementId, ElementIdAllocator},
     import::{
-        apply_import_review_to_pending, DocumentImportPlacementState, ImportOriginMode,
-        ImportProgressState, ImportReviewState, ImportedLayerPanelState, PendingImportCommit,
+        DocumentImportPlacementState, ImportOriginMode, ImportProgressState, ImportReviewState,
+        ImportedLayerPanelState, PendingImportCommit, apply_import_review_to_pending,
     },
     lighting::{
-        create_daylight_rig, SceneLightKind, SceneLightNode, SceneLightObjectVisibility,
-        SceneLightSnapshot, SceneLightingSettings,
+        SceneLightKind, SceneLightNode, SceneLightObjectVisibility, SceneLightSnapshot,
+        SceneLightingSettings, create_daylight_rig,
     },
-    material_browser::{draw_materials_window, MaterialsWindowState},
-    materials::{material_assignment_from_value, MaterialAssignment, MaterialRegistry},
+    material_browser::{MaterialsWindowState, draw_materials_window},
+    materials::{MaterialAssignment, MaterialRegistry, material_assignment_from_value},
     menu_bar::MenuBarState,
     modeling::{
-        definition::{DefinitionLibraryRegistry, DefinitionRegistry},
-        group::GroupMembers,
-        occurrence::OccurrenceIdentity,
+        definition::DefinitionLibraryRegistry, group::GroupMembers, occurrence::OccurrenceIdentity,
     },
-    palette::{draw_command_palette, PaletteState},
+    palette::{PaletteState, draw_command_palette},
     persistence::{RecentFiles, RecoveryFiles},
     property_edit::{
-        parse_property_value, property_panel_selection_signature, shared_property_value,
         PropertyEditState, PropertyPanelData, PropertyPanelState, SelectionSemanticKind,
+        parse_property_value, property_panel_selection_signature, shared_property_value,
     },
     render_pipeline::{EdgeDisplayMode, RenderSettings, RenderTonemapping},
     selection::Selected,
     toolbar::{
-        apply_toolbar_float, redock_toolbar, serialize_floating_states, set_toolbar_visibility,
         FloatingToolbarStates, RedockTarget, ToolbarDescriptor, ToolbarDock, ToolbarLayoutState,
-        ToolbarRegistry,
+        ToolbarRegistry, apply_toolbar_float, redock_toolbar, serialize_floating_states,
+        set_toolbar_visibility,
     },
     tools::ActiveTool,
     transform::TransformState,
-    ui::{coordinate_text, hint_text, StatusBarData},
+    ui::{StatusBarData, coordinate_text, hint_text},
     units::DisplayUnit,
 };
 
@@ -1425,8 +1424,8 @@ mod primary_egui_pass_tests {
     };
     use bevy::prelude::*;
     use bevy_egui::{
-        egui, EguiContext, EguiContextSettings, EguiFullOutput, EguiPrimaryContextPass,
-        PrimaryEguiContext,
+        EguiContext, EguiContextSettings, EguiFullOutput, EguiPrimaryContextPass,
+        PrimaryEguiContext, egui,
     };
 
     #[derive(Resource, Default)]
@@ -1589,11 +1588,11 @@ mod primary_egui_pass_tests {
 #[cfg(test)]
 mod chrome_input_capture_tests {
     use super::{
-        build_agent_onboarding_prompt, build_codex_guidance_hooks_config,
-        restrict_egui_context_map_to_primary_window, ChromeInputCapture, ChromeInputFrameClaim,
+        ChromeInputCapture, ChromeInputFrameClaim, build_agent_onboarding_prompt,
+        build_codex_guidance_hooks_config, restrict_egui_context_map_to_primary_window,
     };
     use bevy::{prelude::*, window::PrimaryWindow};
-    use bevy_egui::{input::WindowToEguiContextMap, PrimaryEguiContext};
+    use bevy_egui::{PrimaryEguiContext, input::WindowToEguiContextMap};
 
     #[test]
     fn open_context_menu_claims_pointer_and_keyboard() {
@@ -1724,10 +1723,11 @@ mod chrome_input_capture_tests {
             Some(&primary_window)
         );
         assert_eq!(map.window_to_contexts.len(), 1);
-        assert!(map
-            .window_to_contexts
-            .get(&primary_window)
-            .is_some_and(|contexts| contexts.len() == 1 && contexts.contains(&primary_context)));
+        assert!(
+            map.window_to_contexts
+                .get(&primary_window)
+                .is_some_and(|contexts| contexts.len() == 1 && contexts.contains(&primary_context))
+        );
     }
 }
 
@@ -2414,9 +2414,11 @@ fn draw_category_menu_contents(
     // Fallback only: startup validation reports every command that lands here,
     // so a shipped composition should never show this submenu.
     let leftovers = ungrouped_menu_commands(category, category_commands, menu_groups);
-    debug_assert!(leftovers
-        .iter()
-        .all(|descriptor| !rendered_ids.contains(&descriptor.id)));
+    debug_assert!(
+        leftovers
+            .iter()
+            .all(|descriptor| !rendered_ids.contains(&descriptor.id))
+    );
     if !leftovers.is_empty() {
         menu_submenu(ui, "More", |ui| {
             for descriptor in leftovers {
@@ -2538,7 +2540,7 @@ struct ChromeData<'w, 's> {
     end_command_groups: ResMut<'w, Messages<EndCommandGroup>>,
     asset_server: Res<'w, AssetServer>,
     images: ResMut<'w, Assets<Image>>,
-    definition_registry: Res<'w, DefinitionRegistry>,
+    definition_registry: crate::plugins::modeling::definition_assets::DefinitionRead<'w>,
     definition_library_registry: Res<'w, DefinitionLibraryRegistry>,
     definition_draft_registry:
         ResMut<'w, crate::plugins::definition_authoring::DefinitionDraftRegistry>,
@@ -3919,7 +3921,7 @@ fn draw_property_panel_semantic_header(
     ui: &mut egui::Ui,
     kind: &SelectionSemanticKind,
     pending: &mut PendingCommandInvocations,
-    definition_registry: &DefinitionRegistry,
+    definition_registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     material_registry: &MaterialRegistry,
 ) {
     let label = match kind {
@@ -6786,7 +6788,7 @@ fn apply_chrome_visuals(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MenuSubmenuSpec, CREATE_MENU_GROUPS, VIEW_MENU_GROUPS};
+    use super::{CREATE_MENU_GROUPS, MenuSubmenuSpec, VIEW_MENU_GROUPS};
 
     #[test]
     fn guide_inspector_keeps_direction_unitless_and_lengths_in_document_units() {
@@ -6919,7 +6921,7 @@ mod tests {
 #[cfg(test)]
 mod chrome_exposure_tests {
     use super::*;
-    use crate::plugins::command_registry::{execute_command, CommandRegistryAppExt};
+    use crate::plugins::command_registry::{CommandRegistryAppExt, execute_command};
 
     #[test]
     fn overflowing_band_spills_in_order_without_dropping_items() {

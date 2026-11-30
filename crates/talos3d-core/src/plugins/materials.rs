@@ -3,6 +3,9 @@
 /// Provides a `MaterialRegistry` (project-level resource), a `MaterialAssignment`
 /// ECS component that links any authored entity to a named material, and systems
 /// that keep Bevy's `StandardMaterial` handles in sync with the registry.
+use crate::plugins::modeling::{
+    definition::DefinitionLookup, definition_assets::DefinitionWorldExt,
+};
 use std::collections::BTreeMap;
 
 use base64::prelude::*;
@@ -1432,14 +1435,12 @@ pub(crate) fn set_authored_material_assignment(
     entity: Entity,
     assignment: Option<MaterialAssignment>,
 ) {
-    use crate::plugins::modeling::{
-        definition::DefinitionRegistry, occurrence::OccurrenceIdentity,
-    };
+    use crate::plugins::modeling::occurrence::OccurrenceIdentity;
     let inherited = world
         .get::<OccurrenceIdentity>(entity)
         .and_then(|identity| {
             world
-                .get_resource::<DefinitionRegistry>()
+                .try_definitions()
                 .and_then(|r| r.effective_definition(&identity.definition_id).ok())
                 .and_then(|d| {
                     crate::plugins::modeling::occurrence::resolve_occurrence_material_assignment(
@@ -2368,11 +2369,13 @@ mod tests {
             Some(assignment.clone())
         );
         execute_clear_material_assignment_on_selection(&mut world, &Value::Null).unwrap();
-        assert!(world
-            .get::<OccurrenceIdentity>(entity)
-            .unwrap()
-            .material_override
-            .is_none());
+        assert!(
+            world
+                .get::<OccurrenceIdentity>(entity)
+                .unwrap()
+                .material_override
+                .is_none()
+        );
         execute_apply_material_to_selection(
             &mut world,
             &serde_json::json!({"material_id": "finish"}),

@@ -1,3 +1,6 @@
+use crate::plugins::modeling::{
+    definition::DefinitionLookup, definition_assets::DefinitionWorldExt,
+};
 use bevy::prelude::*;
 
 use crate::{
@@ -7,7 +10,7 @@ use crate::{
         commands::ApplyEntityChangesCommand,
         identity::ElementId,
         modeling::{
-            definition::{DefinitionId, DefinitionRegistry},
+            definition::DefinitionId,
             occurrence::{GeneratedOccurrencePart, OccurrenceIdentity},
             void_declaration::OpeningContext,
         },
@@ -141,9 +144,7 @@ fn sync_property_panel_data(world: &mut World) {
     let revision = world
         .get_resource::<crate::plugins::history::History>()
         .map(|h| h.revision_token());
-    let generation = world
-        .get_resource::<DefinitionRegistry>()
-        .map(DefinitionRegistry::generation);
+    let generation = world.try_definitions().map(|r| r.generation());
     // Legacy metadata writers may change evidence without touching History.
     // Watch selected source component stamps as well as the model revision.
     use crate::plugins::{
@@ -244,7 +245,7 @@ pub(crate) fn property_panel_selection_signature(data: &PropertyPanelData) -> Ve
 ///
 /// Order of detection (first match wins): `OpeningContext` →
 /// `OccurrenceIdentity` → `GeneratedOccurrencePart`. Each branch resolves the
-/// human-readable definition name through `DefinitionRegistry` so the UI
+/// human-readable definition name through `DefinitionSnapshot` so the UI
 /// never has to display raw definition ids (per agreement: "no raw
 /// definition-id strings shown to the user").
 fn compute_selection_semantic_kind(world: &mut World) -> SelectionSemanticKind {
@@ -274,7 +275,7 @@ fn occurrence_semantic_kind(
     world: &mut World,
     definition_id: DefinitionId,
 ) -> SelectionSemanticKind {
-    let registry = world.resource::<DefinitionRegistry>();
+    let registry = world.definitions();
     let definition_display = registry
         .get(&definition_id)
         .map(|definition| definition.name.clone())
@@ -310,7 +311,7 @@ fn generated_part_semantic_kind(
     // class-level overrides — per the agreement's "controlled by
     // definition" routing rule.
     let child_def_id = generated.definition_id.clone();
-    let registry = world.resource::<DefinitionRegistry>();
+    let registry = world.definitions();
     let display = registry
         .get(&child_def_id)
         .map(|d| d.name.clone())
@@ -751,7 +752,7 @@ mod tests {
             .single(&world)
             .unwrap();
         world.entity_mut(old).remove::<Selected>();
-        world.init_resource::<DefinitionRegistry>();
+        world.init_definitions();
         world.spawn((
             Selected,
             GeneratedOccurrencePart {
@@ -811,15 +812,17 @@ mod tests {
             knowledge_revision: None,
         });
         sync_property_panel_data(&mut world);
-        assert!(world
-            .resource::<PropertyPanelData>()
-            .explanation
-            .as_ref()
-            .unwrap()
-            .sections[0]
-            .rows[0]
-            .text
-            .contains("Human decision"));
+        assert!(
+            world
+                .resource::<PropertyPanelData>()
+                .explanation
+                .as_ref()
+                .unwrap()
+                .sections[0]
+                .rows[0]
+                .text
+                .contains("Human decision")
+        );
         world.resource_mut::<TransformState>().mode =
             crate::plugins::transform::TransformMode::Moving;
         sync_property_panel_data(&mut world);

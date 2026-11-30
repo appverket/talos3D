@@ -2,7 +2,7 @@ use super::*;
 use crate::plugins::{
     authored_edit_plan::capture_snapshot,
     history::{
-        apply_pending_history_commands_for_test as drain, PendingCommandQueue, SemanticEnforcement,
+        PendingCommandQueue, SemanticEnforcement, apply_pending_history_commands_for_test as drain,
     },
     identity::ElementIdAllocator,
     modeling::{
@@ -96,10 +96,12 @@ fn release_uses_presented_id_without_reading_new_input_or_rerunning_modifiers() 
         .press(KeyCode::Enter);
     confirm_transform(&mut world);
     assert_eq!(world.resource::<Calls>().0.load(Ordering::Relaxed), 1);
-    assert!(world
-        .resource::<AuthoredEditPlanRegistry>()
-        .get(plan.plan_id())
-        .is_none());
+    assert!(
+        world
+            .resource::<AuthoredEditPlanRegistry>()
+            .get(plan.plan_id())
+            .is_none()
+    );
     drain(&mut world);
     assert_eq!(world.resource::<History>().undo_stack_len(), 1);
     assert_eq!(
@@ -140,18 +142,22 @@ fn next_frame_supersedes_candidate_and_cancel_restores_without_history() {
     assert_eq!(first.interaction_id(), second.interaction_id());
     assert_ne!(first.plan_id(), second.plan_id());
     assert_eq!(first.before_snapshots(), second.before_snapshots());
-    assert!(world
-        .resource::<AuthoredEditPlanRegistry>()
-        .get(first.plan_id())
-        .is_none());
+    assert!(
+        world
+            .resource::<AuthoredEditPlanRegistry>()
+            .get(first.plan_id())
+            .is_none()
+    );
     world
         .resource_mut::<ButtonInput<KeyCode>>()
         .press(KeyCode::Escape);
     cancel_transform(&mut world);
-    assert!(world
-        .resource::<AuthoredEditPlanRegistry>()
-        .get(second.plan_id())
-        .is_none());
+    assert!(
+        world
+            .resource::<AuthoredEditPlanRegistry>()
+            .get(second.plan_id())
+            .is_none()
+    );
     assert_eq!(
         capture_snapshot(&world, ElementId(1)).as_ref(),
         Some(&before)
@@ -201,10 +207,12 @@ fn native_history_action_cancels_presentation_before_the_action_runs() {
     world.resource_mut::<PendingCommandQueue>().queue_undo();
     drain(&mut world);
     assert!(world.resource::<TransformState>().is_idle());
-    assert!(world
-        .resource::<AuthoredEditPlanRegistry>()
-        .get(&id)
-        .is_none());
+    assert!(
+        world
+            .resource::<AuthoredEditPlanRegistry>()
+            .get(&id)
+            .is_none()
+    );
     assert_eq!(
         capture_snapshot(&world, ElementId(1)).as_ref(),
         Some(&before)
@@ -231,8 +239,8 @@ fn measure_bounded_full_candidate_stage(dependency_count: usize) {
         use crate::plugins::{
             authored_edit_plan::dependencies::HarnessPlannerBindings,
             curation::{
-                CurationConnection, CurationReleaseStore, ReleaseArtifact, ReleaseManifest,
-                RELEASE_SCHEMA,
+                CurationConnection, CurationReleaseStore, RELEASE_SCHEMA, ReleaseArtifact,
+                ReleaseManifest,
             },
         };
         let store = CurationReleaseStore::default();
@@ -322,7 +330,9 @@ fn measure_bounded_full_candidate_stage(dependency_count: usize) {
     times.sort_by(f64::total_cmp);
     let p95 = times[94];
     let worst = times[99];
-    eprintln!("candidate CPU stage:256 selected/4096 unrelated/{dependency_count} dependencies/100 samples; p95={p95:.3}ms worst={worst:.3}ms");
+    eprintln!(
+        "candidate CPU stage:256 selected/4096 unrelated/{dependency_count} dependencies/100 samples; p95={p95:.3}ms worst={worst:.3}ms"
+    );
     assert!(p95 <= 20., "fixed CPU stage budget exceeded: {p95}ms");
 }
 
@@ -341,10 +351,12 @@ fn stationary_input_keeps_the_inspectable_candidate_id_stable() {
         observed.active_edit_plan.unwrap().plan_id,
         original.plan_id().0
     );
-    assert!(world
-        .resource::<AuthoredEditPlanRegistry>()
-        .get(original.plan_id())
-        .is_some());
+    assert!(
+        world
+            .resource::<AuthoredEditPlanRegistry>()
+            .get(original.plan_id())
+            .is_some()
+    );
 }
 
 #[test]
@@ -396,7 +408,7 @@ fn push_pull_support_edge_inference_matches_live_preview_commit_and_undo() {
     use crate::plugins::{
         cursor::DrawingPlane,
         modeling::{
-            face_sketch::{shape_profile, FaceSketchShape},
+            face_sketch::{FaceSketchShape, shape_profile},
             profile_feature::{
                 FaceProfileFeature, FaceProfileFeatureFactory, FaceProfileFeatureSnapshot,
             },
@@ -517,9 +529,11 @@ fn push_pull_support_edge_inference_matches_live_preview_commit_and_undo() {
         capture_snapshot(&world, ElementId(2)).as_ref(),
         Some(&presented)
     );
-    assert!(world
-        .get::<BoxPrimitive>(find_entity_by_element_id_readonly(&world, ElementId(1)).unwrap())
-        .is_some());
+    assert!(
+        world
+            .get::<BoxPrimitive>(find_entity_by_element_id_readonly(&world, ElementId(1)).unwrap())
+            .is_some()
+    );
 }
 
 #[test]
@@ -533,7 +547,7 @@ fn boundary_preview_can_collapse_reopen_cancel_commit_and_undo_without_mesh_conv
             boundary_edit::{self, BoundarySession},
             profile::Profile2d,
             profile_feature::{
-                make_face_profile_feature_snapshot, FaceProfileFeature, FaceProfileFeatureFactory,
+                FaceProfileFeature, FaceProfileFeatureFactory, make_face_profile_feature_snapshot,
             },
         },
     };
@@ -673,8 +687,8 @@ fn repeated_copy_inherits_harness_dependency_at_queue_and_execution() {
     use crate::plugins::{
         authored_edit_plan::dependencies::HarnessPlannerBindings,
         curation::{
-            CurationConnection, CurationReleaseStore, ReleaseArtifact, ReleaseManifest,
-            RELEASE_SCHEMA,
+            CurationConnection, CurationReleaseStore, RELEASE_SCHEMA, ReleaseArtifact,
+            ReleaseManifest,
         },
     };
     for withdraw_before_queue in [true, false] {
@@ -778,4 +792,168 @@ fn free_move_places_raised_edge_anchor_at_the_actual_lower_guide_point() {
         capture_snapshot(&world, ElementId(1)).unwrap().center(),
         pose
     );
+}
+
+fn compound_occurrence_fixture() -> (World, Entity) {
+    use crate::plugins::modeling::{
+        definition::Definition,
+        definition_assets::DefinitionWorldExt,
+        mesh_generation::PrimitiveMaterial,
+        occurrence::{
+            OccurrenceFactory, OccurrenceIdentity, OccurrenceSnapshot, RepresentationCache,
+        },
+    };
+    let mut world = fixture();
+    let old = find_entity_by_element_id_readonly(&world, ElementId(1)).unwrap();
+    world.despawn(old);
+    world
+        .resource_mut::<CapabilityRegistry>()
+        .register_factory(OccurrenceFactory);
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<RepresentationCache>();
+    world.insert_resource(PrimitiveMaterial(Handle::default()));
+    let leaf: Definition = serde_json::from_value(serde_json::json!({
+        "id":"fixture.leaf", "name":"Triangle", "definition_kind":"Solid", "definition_version":1,
+        "interface":{"parameters":[]},
+        "body":{"evaluators":[{"FrozenMesh":{"coordinate_unit":"m",
+            "vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[0,1,2]]}}],
+            "representations":[{"kind":"PrimaryGeometry","role":"Body","update_policy":"Frozen"}]},
+        "domain_data":{"opaque_source":{"id":"fixture","revision":7}}
+    }))
+    .unwrap();
+    world.insert_definition(leaf);
+    let slots: Vec<_> = (0..1024).map(|i| serde_json::json!({
+        "slot_id":format!("part_{i}"), "role":"fixture_part", "definition_id":"fixture.leaf",
+        "transform_binding":{"translation":[{"expr_kind":"literal","value":i as f32 * 2.0},
+            {"expr_kind":"literal","value":0},{"expr_kind":"literal","value":0}]}
+    })).collect();
+    let compound: Definition = serde_json::from_value(serde_json::json!({
+        "id":"fixture.compound", "name":"Compound", "definition_kind":"Solid", "definition_version":1,
+        "interface":{"parameters":[]}, "body":{"compound":{"child_slots":slots}}, "domain_data":{}
+    })).unwrap();
+    let identity = OccurrenceIdentity::new(compound.id.clone(), 1);
+    world.insert_definition(compound);
+    crate::plugins::modeling::occurrence::validate_occurrence_geometry(
+        &world.definitions(),
+        &identity,
+    )
+    .expect("valid retained fixture");
+    let occurrence: BoxedEntity =
+        OccurrenceSnapshot::new(ElementId(1), identity, "Compound").into();
+    occurrence.apply_to(&mut world);
+    let entity = find_entity_by_element_id_readonly(&world, ElementId(1)).unwrap();
+    let before = capture_snapshot(&world, ElementId(1)).unwrap();
+    world.resource_mut::<TransformState>().initial_snapshots = vec![(entity, before)];
+    (world, entity)
+}
+
+#[test]
+fn compound_preview_commit_undo_retain_entities_assets_and_authored_placement() {
+    use crate::plugins::modeling::{
+        definition::Definition,
+        definition_assets::OccurrenceDefinition,
+        occurrence::{GeneratedOccurrencePart, OccurrencePlacement},
+    };
+    use bevy::ecs::system::RunSystemOnce;
+    let (mut world, root) = compound_occurrence_fixture();
+    let before = capture_snapshot(&world, ElementId(1)).unwrap();
+    let parts: Vec<_> = world
+        .query::<(Entity, &GeneratedOccurrencePart, &Mesh3d, &Transform)>()
+        .iter(&world)
+        .map(|(e, _, mesh, pose)| (e, mesh.id(), *pose))
+        .collect();
+    assert_eq!(parts.len(), 1024);
+    assert_eq!(world.resource::<Assets<Mesh>>().len(), 1);
+    assert_eq!(world.resource::<Assets<Definition>>().len(), 2);
+    assert!(world.get::<OccurrenceDefinition>(root).is_some());
+    for delta in [2., 3., 4.] {
+        world.resource_mut::<TransformState>().numeric_buffer = Some(delta.to_string());
+        update_transform_preview(&mut world);
+        assert!(
+            world.resource::<ActiveTransformPreview>().plan.is_some(),
+            "preview must stay admissible"
+        );
+        assert_eq!(
+            capture_snapshot(&world, ElementId(1)).unwrap(),
+            before,
+            "preview is not authored state"
+        );
+        assert_eq!(
+            world
+                .get::<OccurrencePlacement>(root)
+                .unwrap()
+                .0
+                .translation,
+            Vec3::ZERO
+        );
+        assert_eq!(
+            world.get::<Transform>(root).unwrap().translation,
+            Vec3::X * delta
+        );
+        world
+            .run_system_once(
+                bevy::transform::systems::propagate_transforms_for::<With<GeneratedOccurrencePart>>,
+            )
+            .unwrap();
+        for (entity, mesh, local) in &parts {
+            assert_eq!(world.get::<ChildOf>(*entity).unwrap().parent(), root);
+            assert_eq!(world.get::<Transform>(*entity).unwrap(), local);
+            assert_eq!(world.get::<Mesh3d>(*entity).unwrap().id(), *mesh);
+            assert!(
+                world
+                    .get::<GlobalTransform>(*entity)
+                    .unwrap()
+                    .translation()
+                    .abs_diff_eq(local.translation + Vec3::X * delta, 1e-5)
+            );
+        }
+        assert_eq!(world.resource::<Assets<Mesh>>().len(), 1);
+    }
+    let presented = world.resource::<ActiveTransformPreview>().snapshots[0].clone();
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Enter);
+    confirm_transform(&mut world);
+    drain(&mut world);
+    assert_eq!(capture_snapshot(&world, ElementId(1)).unwrap(), presented);
+    assert_eq!(world.resource::<History>().undo_stack_len(), 1);
+    world.resource_mut::<PendingCommandQueue>().queue_undo();
+    drain(&mut world);
+    assert_eq!(capture_snapshot(&world, ElementId(1)).unwrap(), before);
+    world.resource_mut::<PendingCommandQueue>().queue_redo();
+    drain(&mut world);
+    assert_eq!(capture_snapshot(&world, ElementId(1)).unwrap(), presented);
+    for (entity, mesh, _) in parts {
+        assert_eq!(
+            world.get::<Mesh3d>(entity).unwrap().id(),
+            mesh,
+            "commit/undo/redo retain generated entities and shared mesh"
+        );
+    }
+}
+
+#[test]
+fn compound_cancel_restores_presentation_without_touching_authored_state() {
+    let (mut world, root) = compound_occurrence_fixture();
+    let before = capture_snapshot(&world, ElementId(1)).unwrap();
+    let children: Vec<_> = world.get::<Children>(root).unwrap().iter().collect();
+    update_transform_preview(&mut world);
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Escape);
+    cancel_transform(&mut world);
+    assert_eq!(capture_snapshot(&world, ElementId(1)).unwrap(), before);
+    assert_eq!(
+        world.get::<Transform>(root).unwrap().translation,
+        Vec3::ZERO
+    );
+    assert_eq!(
+        world
+            .get::<Children>(root)
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        children
+    );
+    assert_eq!(world.resource::<History>().undo_stack_len(), 0);
 }

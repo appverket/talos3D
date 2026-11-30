@@ -4,9 +4,10 @@ use crate::curation::procedural_session::{
     CommitPolicyDe, EvalMode, EvalStep, ProceduralSessionRegistry, SessionError, SessionSpec,
 };
 use crate::curation::{ArgExpr, McpToolId, Postcondition, StepId};
+use crate::plugins::modeling::definition_assets::DefinitionWorldExt;
 use crate::plugins::procedural_session_mcp::{
-    world_commit_with_executor, world_create, world_eval, SessionCommitRequest,
-    SessionCreateRequest, SessionEvalRequest,
+    SessionCommitRequest, SessionCreateRequest, SessionEvalRequest, world_commit_with_executor,
+    world_create, world_eval,
 };
 
 fn append(world: &mut World, request: &SessionCommitRequest, id: &str, tool: &str, args: Value) {
@@ -144,7 +145,7 @@ fn procedural_session_false_postcondition_rolls_back() {
 
 #[test]
 fn procedural_session_definition_import_is_rolled_back_after_late_failure() {
-    use crate::plugins::modeling::definition::{DefinitionLibraryRegistry, DefinitionRegistry};
+    use crate::plugins::modeling::definition::DefinitionLibraryRegistry;
     let (mut world, _) = prepared_world();
     let mut source = init_model_api_test_world();
     let def = handle_create_definition(&mut source, make_rect_extrusion_request()).unwrap();
@@ -177,7 +178,7 @@ fn procedural_session_definition_import_is_rolled_back_after_late_failure() {
     );
     let before = model_summary(&world);
     assert!(execute(&mut world, request).is_err());
-    assert!(world.resource::<DefinitionRegistry>().list().is_empty());
+    assert!(world.definitions().list().is_empty());
     assert_eq!(
         serde_json::to_value(handle_list_definition_libraries(&world)).unwrap(),
         before_library

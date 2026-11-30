@@ -1,9 +1,10 @@
 //! Regression at the public capability/command/project boundary.
 use bevy::prelude::*;
+use talos3d_core::plugins::modeling::definition_assets::DefinitionWorldExt;
 use talos3d_core::{
     capability_registry::CapabilityRegistry,
     plugins::{
-        command_registry::{execute_command, CommandRegistry},
+        command_registry::{CommandRegistry, execute_command},
         document_properties::DocumentProperties,
         document_state::DocumentState,
         history::{History, HistoryPlugin, PendingCommandQueue},
@@ -11,9 +12,9 @@ use talos3d_core::{
         layers::LayerRegistry,
         materials::TextureRegistry,
         materials::{MaterialAssignment, MaterialDef, MaterialPlugin, MaterialRegistry},
-        modeling::definition::{DefinitionLibraryRegistry, DefinitionRegistry},
+        modeling::definition::{DefinitionLibraryRegistry, DefinitionSnapshot},
         named_views::NamedViewRegistry,
-        persistence::{capture_project_file_bytes, open_project_bytes, OpaquePersistedEntities},
+        persistence::{OpaquePersistedEntities, capture_project_file_bytes, open_project_bytes},
         property_edit::PropertyEditState,
         selection::Selected,
         tools::ActiveTool,
@@ -43,7 +44,7 @@ fn app() -> App {
     w.init_resource::<LayerRegistry>();
     w.init_resource::<MaterialRegistry>();
     w.init_resource::<TextureRegistry>();
-    w.init_resource::<DefinitionRegistry>();
+    w.init_definitions();
     w.init_resource::<DefinitionLibraryRegistry>();
     w.init_resource::<NamedViewRegistry>();
     w.init_resource::<ElementIdAllocator>();

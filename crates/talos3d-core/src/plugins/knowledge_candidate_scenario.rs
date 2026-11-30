@@ -5,12 +5,13 @@ use crate::curation::{
     authoring_script::{AuthoringScript, MutationScope, ScriptInstruction},
     replay::{ToolCall, ToolDispatchError, ToolDispatcher},
 };
+use crate::plugins::modeling::definition_assets::DefinitionWorldExt;
 use crate::plugins::{
     history::{History, PendingCommandQueue},
     identity::{ElementId, ElementIdAllocator},
     modeling::{
         assembly::{AssemblyFactory, RelationFactory},
-        definition::{DefinitionLibraryRegistry, DefinitionRegistry},
+        definition::DefinitionLibraryRegistry,
         group::GroupFactory,
         occurrence::{ChangedDefinitions, OccurrenceFactory, RepresentationCache},
         primitives::BoxPrimitive,
@@ -95,7 +96,7 @@ pub(super) fn empty_world(context: Context) -> World {
     w.init_resource::<layers::LayerRegistry>();
     w.init_resource::<materials::MaterialRegistry>();
     w.init_resource::<materials::TextureRegistry>();
-    w.init_resource::<DefinitionRegistry>();
+    w.init_definitions();
     w.init_resource::<DefinitionLibraryRegistry>();
     w.init_resource::<ChangedDefinitions>();
     w.init_resource::<RepresentationCache>();
