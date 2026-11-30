@@ -27,7 +27,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 pub const MAX_ROWS: usize = 24;
 const MAX_TEXT: usize = 512;
@@ -244,7 +244,7 @@ pub fn explain_design(world: &World, element_id: u64) -> Result<DesignExplanatio
             // second obligation graph. This also exposes withdrawn host anchors
             // and legacy role identities after loading a newer concept pack.
             use crate::semantics::{
-                PlanIntent, SemanticPlan, Verdict, WorldSemanticContext, evaluate,
+                evaluate, PlanIntent, SemanticPlan, Verdict, WorldSemanticContext,
             };
             let claim = SemanticPlan::none().with(PlanIntent::AssignConcept {
                 entity: ElementId(element_id),
@@ -750,59 +750,43 @@ mod tests {
         });
         world.spawn((ElementId(6), identity));
         let root = explain_design(&world, 2).unwrap();
-        assert!(
-            root.sections[1]
-                .rows
-                .iter()
-                .any(|r| r.details["authority"] == "semantic_intent" && r.details["value"] == 4)
-        );
-        assert!(
-            root.sections[1]
-                .rows
-                .iter()
-                .any(|r| r.details["authority"] == "setting_out_contract"
-                    && r.details["contract"]["revision"] == 1)
-        );
-        assert!(
-            root.sections[0]
-                .rows
-                .iter()
-                .any(|r| r.details["child_element_id"] == 3)
-        );
+        assert!(root.sections[1]
+            .rows
+            .iter()
+            .any(|r| r.details["authority"] == "semantic_intent" && r.details["value"] == 4));
+        assert!(root.sections[1]
+            .rows
+            .iter()
+            .any(|r| r.details["authority"] == "setting_out_contract"
+                && r.details["contract"]["revision"] == 1));
+        assert!(root.sections[0]
+            .rows
+            .iter()
+            .any(|r| r.details["child_element_id"] == 3));
         let child = explain_design(&world, 3).unwrap();
-        assert!(
-            child.sections[4]
-                .rows
-                .iter()
-                .any(|r| r.details["scope"] == "parent_context_not_local_obligation")
-        );
+        assert!(child.sections[4]
+            .rows
+            .iter()
+            .any(|r| r.details["scope"] == "parent_context_not_local_obligation"));
         let opening = explain_design(&world, 5).unwrap();
-        assert!(
-            opening.sections[2]
-                .rows
-                .iter()
-                .any(|r| r.details["element_id"] == 6 && r.details["role"] == "opening_driver")
-        );
+        assert!(opening.sections[2]
+            .rows
+            .iter()
+            .any(|r| r.details["element_id"] == 6 && r.details["role"] == "opening_driver"));
         let host = explain_design(&world, 1).unwrap();
-        assert!(
-            host.sections[1]
-                .rows
-                .iter()
-                .any(|r| r.details["element_id"] == 2
-                    && r.details["authority"] == "setting_out_contract")
-        );
-        assert!(
-            host.sections[0]
-                .rows
-                .iter()
-                .any(|r| r.details["element_id"] == 3 && r.details["relationship"] == "member_of")
-        );
-        assert!(
-            host.sections[2]
-                .rows
-                .iter()
-                .any(|r| r.details["element_id"] == 5)
-        );
+        assert!(host.sections[1]
+            .rows
+            .iter()
+            .any(|r| r.details["element_id"] == 2
+                && r.details["authority"] == "setting_out_contract"));
+        assert!(host.sections[0]
+            .rows
+            .iter()
+            .any(|r| r.details["element_id"] == 3 && r.details["relationship"] == "member_of"));
+        assert!(host.sections[2]
+            .rows
+            .iter()
+            .any(|r| r.details["element_id"] == 5));
         assert_eq!(
             world.resource::<History>().revision_token(),
             root.model_revision.unwrap()
@@ -831,12 +815,10 @@ mod tests {
         let result = explain_design(&world, 1).unwrap();
         assert_eq!(result.sections[4].rows.len(), MAX_ROWS);
         assert_eq!(result.sections[4].omitted, 6);
-        assert!(
-            result.sections[4]
-                .rows
-                .iter()
-                .all(|r| r.text.chars().count() < 540)
-        );
+        assert!(result.sections[4]
+            .rows
+            .iter()
+            .all(|r| r.text.chars().count() < 540));
         assert_eq!(world.resource::<History>().revision_token(), revision);
         assert_eq!(
             world

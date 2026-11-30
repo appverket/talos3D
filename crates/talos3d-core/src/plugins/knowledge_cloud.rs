@@ -347,9 +347,11 @@ pub async fn retrieve_scoped(
         scope,
     )?;
     let latest = index_scoped(c, store, scope).await?;
-    if !latest.assets.iter().any(|e| {
-        e.asset["id"] == admitted.asset.id && e.content_hash == request.content_hash
-    }) {
+    if !latest
+        .assets
+        .iter()
+        .any(|e| e.asset["id"] == admitted.asset.id && e.content_hash == request.content_hash)
+    {
         return Err("Knowledge changed or was withdrawn during retrieval; rediscover".into());
     }
     Ok(admitted)

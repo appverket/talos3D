@@ -33,13 +33,13 @@ use crate::{
         history::{History, HistorySet, PendingCommandQueue},
         identity::{ElementId, ElementIdAllocator},
         layers::{
-            DEFAULT_LAYER_NAME, DocumentVisibility, LayerAssignment, LayerRegistry,
-            ObjectVisibility,
+            DocumentVisibility, LayerAssignment, LayerRegistry, ObjectVisibility,
+            DEFAULT_LAYER_NAME,
         },
-        lighting::{SceneLightingSettings, ensure_default_lighting_scene},
+        lighting::{ensure_default_lighting_scene, SceneLightingSettings},
         materials::{
-            MaterialRegistry, TextureRegistry, is_builtin_material_id, material_texture_asset_ids,
-            normalize_material_textures, reseed_builtin_materials,
+            is_builtin_material_id, material_texture_asset_ids, normalize_material_textures,
+            reseed_builtin_materials, MaterialRegistry, TextureRegistry,
         },
         modeling::{
             definition::{DefinitionLibraryRegistry, DefinitionSnapshot},
@@ -1603,7 +1603,11 @@ fn build_project_file(world: &mut World) -> Result<ProjectFile, String> {
         .get_resource::<MaterialSpecRegistry>()
         .and_then(|registry| {
             let specs = registry.project_scope_specs();
-            if specs.is_empty() { None } else { Some(specs) }
+            if specs.is_empty() {
+                None
+            } else {
+                Some(specs)
+            }
         });
     let knowledge_recipe_drafts = world.get_resource::<RecipeDraftRegistry>().and_then(|q| {
         let drafts = q.project_assets();
@@ -1625,7 +1629,11 @@ fn build_project_file(world: &mut World) -> Result<ProjectFile, String> {
         });
     let corpus_gaps = world.get_resource::<CorpusGapQueue>().and_then(|q| {
         let gaps = q.snapshot();
-        if gaps.is_empty() { None } else { Some(gaps) }
+        if gaps.is_empty() {
+            None
+        } else {
+            Some(gaps)
+        }
     });
 
     let mut extensions = world
@@ -2555,9 +2563,9 @@ mod tests {
         layers::LayerRegistry,
         lighting::SceneLightingSettings,
         materials::{
-            BUILTIN_MATERIAL_BLUE_TINT_GLAZING_80, MaterialDef, TextureChannelIntent,
-            TextureColorSpace, TextureRef, TextureRegistry, ensure_builtin_materials,
-            normalize_material_textures,
+            ensure_builtin_materials, normalize_material_textures, MaterialDef,
+            TextureChannelIntent, TextureColorSpace, TextureRef, TextureRegistry,
+            BUILTIN_MATERIAL_BLUE_TINT_GLAZING_80,
         },
         modeling::{
             assembly::{AssemblyFactory, SemanticAssembly},
@@ -2695,8 +2703,8 @@ mod tests {
         );
         // Malformed membership is refused before replacing the current document.
         let mut malformed: Value = crate::plugins::project_codec::decode(&edited).unwrap();
-        malformed["core.parametric_instances.v1"]["instances"][instance_id.to_string()]["geometry"] =
-            serde_json::json!([999999]);
+        malformed["core.parametric_instances.v1"]["instances"][instance_id.to_string()]
+            ["geometry"] = serde_json::json!([999999]);
         assert!(open_project_bytes(&mut source, &serde_json::to_vec(&malformed).unwrap()).is_err());
         assert_eq!(
             world_inspect(&mut source, InspectParametricRequest { instance_id })
@@ -2716,13 +2724,11 @@ mod tests {
         );
         let clean = capture_project_bytes(&mut world()).unwrap();
         open_project_bytes(&mut target, &clean).unwrap();
-        assert!(
-            target
-                .resource::<ParametricStore>()
-                .instances()
-                .next()
-                .is_none()
-        );
+        assert!(target
+            .resource::<ParametricStore>()
+            .instances()
+            .next()
+            .is_none());
     }
 
     #[test]
@@ -2748,21 +2754,17 @@ mod tests {
         );
         let clean = capture_project_bytes(&mut shell_world()).unwrap();
         open_project_bytes(&mut target, &clean).unwrap();
-        assert!(
-            target
-                .resource::<AgentSkillRegistry>()
-                .private_skills()
-                .is_empty()
-        );
+        assert!(target
+            .resource::<AgentSkillRegistry>()
+            .private_skills()
+            .is_empty());
         let mut forged: serde_json::Value = crate::plugins::project_codec::decode(&bytes).unwrap();
         forged["core.project_agent_skills.v1"][0]["trust_level"] = serde_json::json!("shipped");
         assert!(open_project_bytes(&mut target, &serde_json::to_vec(&forged).unwrap()).is_err());
-        assert!(
-            target
-                .resource::<AgentSkillRegistry>()
-                .private_skills()
-                .is_empty()
-        );
+        assert!(target
+            .resource::<AgentSkillRegistry>()
+            .private_skills()
+            .is_empty());
     }
 
     #[test]
@@ -2792,20 +2794,16 @@ mod tests {
                 .len(),
             1
         );
-        assert!(
-            target
-                .resource::<CorpusPassageRegistry>()
-                .globally_proactive_passages()
-                .is_empty()
-        );
+        assert!(target
+            .resource::<CorpusPassageRegistry>()
+            .globally_proactive_passages()
+            .is_empty());
         let clean = capture_project_bytes(&mut shell_world()).unwrap();
         open_project_bytes(&mut target, &clean).unwrap();
-        assert!(
-            target
-                .resource::<CorpusPassageRegistry>()
-                .project_passages()
-                .is_empty()
-        );
+        assert!(target
+            .resource::<CorpusPassageRegistry>()
+            .project_passages()
+            .is_empty());
     }
     #[test]
     fn private_library_passages_use_normal_undo_redo_and_cannot_publish() {
@@ -2828,12 +2826,10 @@ mod tests {
         );
         target.resource_mut::<PendingCommandQueue>().queue_undo();
         crate::plugins::history::apply_pending_history_commands(&mut target);
-        assert!(
-            target
-                .resource::<CorpusPassageRegistry>()
-                .project_passages()
-                .is_empty()
-        );
+        assert!(target
+            .resource::<CorpusPassageRegistry>()
+            .project_passages()
+            .is_empty());
         target.resource_mut::<PendingCommandQueue>().queue_redo();
         crate::plugins::history::apply_pending_history_commands(&mut target);
         assert_eq!(
@@ -2914,12 +2910,10 @@ mod tests {
         assert_eq!(world.resource::<History>().undo_stack_len(), 1);
         world.resource_mut::<PendingCommandQueue>().queue_undo();
         crate::plugins::history::apply_pending_history_commands(&mut world);
-        assert!(
-            world
-                .resource::<DefinitionLibraryRegistry>()
-                .list()
-                .is_empty()
-        );
+        assert!(world
+            .resource::<DefinitionLibraryRegistry>()
+            .list()
+            .is_empty());
         assert_eq!(
             world.resource::<ProjectExtensions>().0["bim"]["estimate"],
             1200
@@ -3052,12 +3046,10 @@ mod tests {
 
         clear_scene(&mut world);
 
-        assert!(
-            world
-                .resource::<ParametricStore>()
-                .get(instance_id)
-                .is_none()
-        );
+        assert!(world
+            .resource::<ParametricStore>()
+            .get(instance_id)
+            .is_none());
         let mut refs = world.query::<&crate::plugins::parametric_mcp::ParametricInstanceRef>();
         assert_eq!(refs.iter(&world).count(), 0);
     }
@@ -3103,11 +3095,9 @@ mod tests {
                 .count(),
             1
         );
-        assert!(
-            !recent
-                .paths()
-                .contains(&PathBuf::from("/projects/project-0.talos3d"))
-        );
+        assert!(!recent
+            .paths()
+            .contains(&PathBuf::from("/projects/project-0.talos3d")));
     }
 
     #[test]
@@ -3208,12 +3198,10 @@ mod tests {
 
         recover_project_from_path(&mut world, recovery_path).expect("recovery project should load");
 
-        assert!(
-            world
-                .resource::<ObjectVisibility>()
-                .hidden
-                .contains(&ElementId(42))
-        );
+        assert!(world
+            .resource::<ObjectVisibility>()
+            .hidden
+            .contains(&ElementId(42)));
         let document = world.resource::<DocumentState>();
         assert_eq!(document.current_path, Some(original_path));
         assert!(
@@ -4330,11 +4318,9 @@ mod tests {
 
         let entity = entity_for_element_id(&target, ElementId(77)).unwrap();
         assert_eq!(target.get::<LayerAssignment>(entity), Some(&assignment));
-        assert!(
-            !target
-                .resource::<LayerRegistry>()
-                .is_visible(&assignment.layer)
-        );
+        assert!(!target
+            .resource::<LayerRegistry>()
+            .is_visible(&assignment.layer));
         // An ordinary snapshot property edit and its inverse must keep the
         // restored membership even though neither geometry snapshot owns it.
         let before = target
@@ -4474,7 +4460,7 @@ mod tests {
         decoded.next_element_id = 1;
         let mut target = world();
         load_project(&mut target, decoded).unwrap();
-        assert!(target.resource::<ElementIdAllocator>().next_id().0 > pair.1.0);
+        assert!(target.resource::<ElementIdAllocator>().next_id().0 > pair.1 .0);
         let root = entity_for_element_id(&target, ElementId(1)).unwrap();
         assert_eq!(target.get::<ObligationSet>(root), Some(&obligations));
         assert_eq!(target.get::<ClaimGrounding>(root), Some(&grounding));
@@ -4652,11 +4638,9 @@ mod tests {
         let project = build_project_file(&mut world).expect("project should serialize");
         let materials = project.materials.expect("project material should persist");
         assert_eq!(materials.count(), 1);
-        assert!(
-            materials
-                .get(BUILTIN_MATERIAL_BLUE_TINT_GLAZING_80)
-                .is_none()
-        );
+        assert!(materials
+            .get(BUILTIN_MATERIAL_BLUE_TINT_GLAZING_80)
+            .is_none());
         assert_eq!(
             materials
                 .all()
@@ -4822,11 +4806,11 @@ mod tests {
     #[test]
     fn drawing_metadata_survives_immediate_capture_and_repeated_same_document_open() {
         use crate::plugins::clipping_planes::{ClipPlaneNode, SECTION_VIEW_METADATA_KEY};
-        use crate::plugins::dimension_line::{DIMENSION_ANNOTATIONS_KEY, DimensionLineNode};
+        use crate::plugins::dimension_line::{DimensionLineNode, DIMENSION_ANNOTATIONS_KEY};
         use crate::plugins::drafting::{
-            DRAFT_PRIMITIVES_METADATA_KEY, DRAFTING_ANNOTATIONS_KEY, DRAFTS_METADATA_KEY,
             DimensionAnnotationNode, DimensionKind, DraftLine, DraftNode, DraftPrimitiveGeometry,
-            DraftPrimitiveNode,
+            DraftPrimitiveNode, DRAFTING_ANNOTATIONS_KEY, DRAFTS_METADATA_KEY,
+            DRAFT_PRIMITIVES_METADATA_KEY,
         };
         use crate::plugins::units::DisplayUnit;
 
@@ -4994,16 +4978,12 @@ mod tests {
         load_project(&mut world, project).expect("project should load");
 
         let doc_props = world.resource::<DocumentProperties>();
-        assert!(
-            doc_props
-                .domain_defaults
-                .contains_key(crate::plugins::dimension_line::DIMENSION_ANNOTATIONS_KEY)
-        );
-        assert!(
-            doc_props
-                .domain_defaults
-                .contains_key(crate::plugins::clipping_planes::SECTION_VIEW_METADATA_KEY)
-        );
+        assert!(doc_props
+            .domain_defaults
+            .contains_key(crate::plugins::dimension_line::DIMENSION_ANNOTATIONS_KEY));
+        assert!(doc_props
+            .domain_defaults
+            .contains_key(crate::plugins::clipping_planes::SECTION_VIEW_METADATA_KEY));
     }
 
     /// PP-A2DB-1 slice B3c: a project containing the post-commit
@@ -5034,8 +5014,9 @@ mod tests {
         use crate::plugins::modeling::definition::CompoundDefinition;
         use crate::plugins::promotion::{PromotionOutputShape, SemanticAssemblyPromotionSource};
         use crate::plugins::promotion_world::{
-            AssemblyCommitConfig, AssemblyPromotionMetadata, apply_assembly_migration_diff,
-            commit_assembly_promotion, gather_semantic_assembly_input, spawn_promoted_occurrence,
+            apply_assembly_migration_diff, commit_assembly_promotion,
+            gather_semantic_assembly_input, spawn_promoted_occurrence, AssemblyCommitConfig,
+            AssemblyPromotionMetadata,
         };
 
         // === Build the source world ===========================================
@@ -5303,9 +5284,9 @@ mod tests {
             SemanticAssemblyPromotionSource,
         };
         use crate::plugins::promotion_world::{
-            AssemblyCommitConfig, AssemblyPromotionMetadata, apply_assembly_migration_diff,
-            commit_assembly_promotion, gather_semantic_assembly_input,
-            materialize_relation_templates, spawn_promoted_occurrence,
+            apply_assembly_migration_diff, commit_assembly_promotion,
+            gather_semantic_assembly_input, materialize_relation_templates,
+            spawn_promoted_occurrence, AssemblyCommitConfig, AssemblyPromotionMetadata,
         };
         use std::collections::HashMap;
 

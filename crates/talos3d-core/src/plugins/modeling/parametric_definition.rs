@@ -6,7 +6,7 @@ use super::definition_assets::DefinitionWorldExt;
 
 use super::{
     definition::*,
-    occurrence::{OccurrenceIdentity, validate_occurrence_geometry},
+    occurrence::{validate_occurrence_geometry, OccurrenceIdentity},
 };
 use crate::plugins::modeling::definition::DefinitionLookup;
 use crate::{
@@ -294,11 +294,9 @@ mod tests {
                 1e-6
             ));
             assert!((geometry.height - e.size[1] as f32 * 0.001).abs() < 1e-6);
-            assert!(
-                shape_rotation
-                    .0
-                    .abs_diff_eq(Quat::from_rotation_y(30.0_f32.to_radians()), 1e-6)
-            );
+            assert!(shape_rotation
+                .0
+                .abs_diff_eq(Quat::from_rotation_y(30.0_f32.to_radians()), 1e-6));
             let points = geometry.profile.tessellate(1);
             for p in &e.profile_xz {
                 assert!(points.iter().any(|v| {
@@ -347,17 +345,15 @@ mod tests {
             .collect();
         let mut invalid = identity.clone();
         invalid.overrides.set("width", json!(4000.0));
-        assert!(
-            super::super::occurrence::render_occurrence(
-                &mut world,
-                &registry,
-                ElementId(7),
-                &invalid,
-                Transform::default(),
-                None
-            )
-            .is_err()
-        );
+        assert!(super::super::occurrence::render_occurrence(
+            &mut world,
+            &registry,
+            ElementId(7),
+            &invalid,
+            Transform::default(),
+            None
+        )
+        .is_err());
         let after: Vec<_> = world
             .query::<(Entity, &GeneratedOccurrencePart, &ProfileExtrusion)>()
             .iter(&world)

@@ -33,8 +33,8 @@ use crate::{
         identity::ElementId,
         layers::LayerAssignment,
         materials::{
-            MaterialAssignment, material_assignment_from_value,
-            material_assignment_option_from_value,
+            material_assignment_from_value, material_assignment_option_from_value,
+            MaterialAssignment,
         },
         modeling::{
             definition::{
@@ -2964,7 +2964,7 @@ mod pp_098_occurrence_cache_tests {
         ParameterBinding, ParameterDef, ParameterMetadata, ParameterSchema,
         RectangularExtrusionEvaluator,
     };
-    use crate::plugins::modeling::mesh_generation::{PlaneMaterial, spawn_primitive_meshes};
+    use crate::plugins::modeling::mesh_generation::{spawn_primitive_meshes, PlaneMaterial};
 
     fn numeric_parameter(name: &str, default_value: f64) -> ParameterDef {
         ParameterDef {
@@ -3255,11 +3255,9 @@ mod pp_098_occurrence_cache_tests {
             cached_handle.id()
         );
         assert!(entity_ref.get::<MeshCacheKey>().is_some());
-        assert!(
-            entity_ref
-                .get::<MeshMaterial3d<StandardMaterial>>()
-                .is_some()
-        );
+        assert!(entity_ref
+            .get::<MeshMaterial3d<StandardMaterial>>()
+            .is_some());
         assert!(entity_ref.get::<ProfileExtrusion>().is_none());
         assert!(entity_ref.get::<NeedsMesh>().is_none());
     }
@@ -3389,18 +3387,14 @@ mod pp_098_occurrence_cache_tests {
         }
         // Deletion/undo of one owner must leave the other eleven renderable.
         OccurrenceSnapshot::new(ElementId(100), identity.clone(), "cached").remove_from(&mut world);
-        assert!(
-            world
-                .resource::<Assets<Mesh>>()
-                .contains(cached_handle.id())
-        );
+        assert!(world
+            .resource::<Assets<Mesh>>()
+            .contains(cached_handle.id()));
         world.replace_definitions(registry);
         OccurrenceSnapshot::new(ElementId(100), identity, "cached").apply_to(&mut world);
-        assert!(
-            world
-                .resource::<Assets<Mesh>>()
-                .contains(cached_handle.id())
-        );
+        assert!(world
+            .resource::<Assets<Mesh>>()
+            .contains(cached_handle.id()));
         assert_eq!(world.resource::<RepresentationCache>().len(), 1);
     }
 
@@ -3494,11 +3488,9 @@ mod pp_098_occurrence_cache_tests {
                 .capture_snapshot(&world.entity(entity), world)
                 .unwrap()
         };
-        assert!(
-            capture(&world).to_json()["identity"]
-                .get("material_override")
-                .is_none()
-        );
+        assert!(capture(&world).to_json()["identity"]
+            .get("material_override")
+            .is_none());
         // Compatibility with existing plugin paths that wrote only the live component.
         world.entity_mut(entity).insert(selected.clone());
         let captured = capture(&world);
@@ -3508,11 +3500,9 @@ mod pp_098_occurrence_cache_tests {
         assert_eq!(world.get::<MaterialAssignment>(entity), Some(&selected));
         crate::plugins::materials::set_authored_material_assignment(&mut world, entity, None);
         assert_eq!(world.get::<MaterialAssignment>(entity), Some(&inherited));
-        assert!(
-            capture(&world).to_json()["identity"]
-                .get("material_override")
-                .is_none()
-        );
+        assert!(capture(&world).to_json()["identity"]
+            .get("material_override")
+            .is_none());
         // Old documents without the override remain readable and inherit their family.
         let old = factory
             .from_persisted_json(&capture(&world).to_json())
@@ -4465,7 +4455,7 @@ mod frozen_mesh_occurrence_tests {
     }
     #[test]
     fn rigid_rotation_orbits_the_occurrence_origin_with_an_off_center_body() {
-        use crate::plugins::transform::{TransformMotion, rigid_after};
+        use crate::plugins::transform::{rigid_after, TransformMotion};
         let mut before = OccurrenceSnapshot::new(
             ElementId(1),
             OccurrenceIdentity::new(definition().id, 1),
@@ -4732,17 +4722,15 @@ mod frozen_mesh_occurrence_tests {
         def.interface.parameters.0[0].geometry_affecting = true;
         assert!(def.validate_with(|_| false).is_err());
         registry.insert(def);
-        assert!(
-            render_occurrence(
-                &mut w,
-                &registry,
-                ElementId(1),
-                &identity,
-                Transform::IDENTITY,
-                None
-            )
-            .is_err()
-        );
+        assert!(render_occurrence(
+            &mut w,
+            &registry,
+            ElementId(1),
+            &identity,
+            Transform::IDENTITY,
+            None
+        )
+        .is_err());
         assert_eq!(w.resource::<Assets<Mesh>>().len(), 1);
     }
 }

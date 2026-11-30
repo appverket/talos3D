@@ -2045,8 +2045,8 @@ fn apply_promote_refinement_inner(
     declared_links: Vec<(ObligationId, u64)>,
 ) -> Result<RefinementState, PromoteError> {
     use crate::capability_registry::{
-        ElementClassAssignment, GenerateInput, RecipeFamilyId, effective_obligations,
-        effective_promotion_critical_paths,
+        effective_obligations, effective_promotion_critical_paths, ElementClassAssignment,
+        GenerateInput, RecipeFamilyId,
     };
 
     let eid = ElementId(request.entity_element_id);
@@ -3337,8 +3337,8 @@ fn obligation_schema_version(
     recipe_id: Option<&RecipeId>,
 ) -> String {
     use crate::capability_registry::{
-        ElementClassAssignment, RecipeFamilyId, effective_obligations,
-        effective_promotion_critical_paths,
+        effective_obligations, effective_promotion_critical_paths, ElementClassAssignment,
+        RecipeFamilyId,
     };
 
     let Some(parent) = find_entity_by_element_id_readonly(world, parent_eid) else {
@@ -4649,18 +4649,14 @@ mod tests {
             221.0
         );
         for id in [1, 2, 3, 4] {
-            assert!(
-                baseline
-                    .input_fingerprints
-                    .contains_key(&format!("element:{id}"))
-            );
+            assert!(baseline
+                .input_fingerprints
+                .contains_key(&format!("element:{id}")));
         }
         for id in [6, 99] {
-            assert!(
-                !baseline
-                    .input_fingerprints
-                    .contains_key(&format!("element:{id}"))
-            );
+            assert!(!baseline
+                .input_fingerprints
+                .contains_key(&format!("element:{id}")));
         }
         // A genuinely unchanged parked branch can still reactivate. Hiding the
         // branch and changing its maturity must not invalidate its own inputs.
@@ -4919,12 +4915,10 @@ mod tests {
             panic!("expected structured stale-branch error")
         };
         assert!(!compatibility.can_reactivate_silently);
-        assert!(
-            compatibility
-                .mismatches
-                .iter()
-                .any(|mismatch| mismatch.field == "dependency_revisions")
-        );
+        assert!(compatibility
+            .mismatches
+            .iter()
+            .any(|mismatch| mismatch.field == "dependency_revisions"));
         assert_eq!(
             query_parked_refined_into(&world, ElementId(1)),
             vec![ElementId(2)]

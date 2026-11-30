@@ -3,7 +3,7 @@ use crate::capability_registry::CapabilityRegistry;
 #[cfg(feature = "model-api")]
 use crate::importers::obj::ObjImporter;
 #[cfg(feature = "model-api")]
-use crate::plugins::command_registry::{CommandRegistry, execute_command};
+use crate::plugins::command_registry::{execute_command, CommandRegistry};
 #[cfg(feature = "model-api")]
 use crate::plugins::commands::find_entity_by_element_id_readonly;
 use crate::plugins::modeling::definition_assets::DefinitionWorldExt;
@@ -44,9 +44,9 @@ use crate::plugins::{
     tools::ActiveTool,
     transform::{TransformMode, TransformPreviewModifiers, TransformState},
 };
+use serde_json::json;
 #[cfg(feature = "model-api")]
 use serde_json::Value;
-use serde_json::json;
 #[cfg(feature = "model-api")]
 use std::{
     fs,
@@ -257,42 +257,30 @@ fn capability_snapshot_reports_registry_counts_and_no_curated_paths() {
     assert_eq!(snapshot.summary.recipe_family_count, 0);
     assert_eq!(snapshot.summary.catalog_provider_count, 1);
     assert_eq!(snapshot.summary.no_curated_path_count, 1);
-    assert!(
-        snapshot
-            .computed
-            .element_class_ids
-            .contains(&"wall_assembly".to_string())
-    );
+    assert!(snapshot
+        .computed
+        .element_class_ids
+        .contains(&"wall_assembly".to_string()));
     assert!(snapshot.no_curated_paths.iter().any(|gap| {
         gap.element_class == "wall_assembly"
             && gap.suggested_next_tool == "request_corpus_expansion"
     }));
-    assert!(
-        snapshot
-            .guidance_overrides
-            .iter()
-            .all(|fact| fact.classification == "guidance_override")
-    );
-    assert!(
-        !snapshot
-            .must_read_guidance_card_ids
-            .contains(&"dkg.visual_morphology".to_string())
-    );
-    assert!(
-        !snapshot
-            .must_read_guidance_card_ids
-            .contains(&"dkg.building_skeleton".to_string())
-    );
-    assert!(
-        snapshot
-            .must_read_guidance_card_ids
-            .contains(&"dkg.authoring_run_contract".to_string())
-    );
-    assert!(
-        snapshot
-            .must_read_guidance_card_ids
-            .contains(&"dkg.trajectory_eval".to_string())
-    );
+    assert!(snapshot
+        .guidance_overrides
+        .iter()
+        .all(|fact| fact.classification == "guidance_override"));
+    assert!(!snapshot
+        .must_read_guidance_card_ids
+        .contains(&"dkg.visual_morphology".to_string()));
+    assert!(!snapshot
+        .must_read_guidance_card_ids
+        .contains(&"dkg.building_skeleton".to_string()));
+    assert!(snapshot
+        .must_read_guidance_card_ids
+        .contains(&"dkg.authoring_run_contract".to_string()));
+    assert!(snapshot
+        .must_read_guidance_card_ids
+        .contains(&"dkg.trajectory_eval".to_string()));
     assert!(snapshot.estimated_json_bytes <= snapshot.size_budget_bytes);
 }
 
@@ -436,24 +424,18 @@ fn capability_snapshot_counts_only_geometry_emitting_public_parametrics_as_curat
 
     let snapshot = handle_get_capability_snapshot(&world, false);
     assert_eq!(snapshot.summary.no_curated_path_count, 2);
-    assert!(
-        !snapshot
-            .no_curated_paths
-            .iter()
-            .any(|gap| gap.element_class == "rainwater_system")
-    );
-    assert!(
-        snapshot
-            .no_curated_paths
-            .iter()
-            .any(|gap| gap.element_class == "roof_system")
-    );
-    assert!(
-        snapshot
-            .no_curated_paths
-            .iter()
-            .any(|gap| gap.element_class == "wall_assembly")
-    );
+    assert!(!snapshot
+        .no_curated_paths
+        .iter()
+        .any(|gap| gap.element_class == "rainwater_system"));
+    assert!(snapshot
+        .no_curated_paths
+        .iter()
+        .any(|gap| gap.element_class == "roof_system"));
+    assert!(snapshot
+        .no_curated_paths
+        .iter()
+        .any(|gap| gap.element_class == "wall_assembly"));
 }
 
 /// Session-contract gate: every `must_read_guidance_card_id` the snapshot
@@ -532,7 +514,7 @@ fn capability_snapshot_must_read_card_ids_all_resolve() {
 fn proactive_passage_surfaces_as_must_read_skill_card() {
     use crate::capability_registry::PassageRef;
     use crate::plugins::corpus_gap::{CorpusPassageRegistry, ProactivePassageGuidance};
-    use crate::plugins::knowledge_persistence::{PersistedPassage, build_provenance_for_passage};
+    use crate::plugins::knowledge_persistence::{build_provenance_for_passage, PersistedPassage};
 
     let prov = |passage_ref: &str, jurisdiction: Option<&str>| {
         build_provenance_for_passage(&PersistedPassage {
@@ -626,11 +608,10 @@ fn proactive_passage_surfaces_as_must_read_skill_card() {
     let card = handle_get_guidance_card(&world, "passage:SKILL_SUBSTRATE_CHAIN".into())
         .expect("skill card resolves");
     assert!(card.summary.contains("derived from the frame face"));
-    assert!(
-        card.referenced_tool_ids
-            .iter()
-            .any(|t| t == "lookup_source_passage")
-    );
+    assert!(card
+        .referenced_tool_ids
+        .iter()
+        .any(|t| t == "lookup_source_passage"));
     let region_card = handle_get_guidance_card(&world, "passage:SE_REGION_SPECIFIC_DETAIL".into())
         .expect("region-scoped card remains directly retrievable");
     assert!(region_card.summary.contains("SE"));
@@ -1133,19 +1114,15 @@ fn guide_line_create_round_trip_through_model_api() {
     let details =
         get_entity_details(&world, ElementId(element_id)).expect("guide line details should exist");
     assert_eq!(details.entity_type, "guide_line");
-    assert!(
-        details
-            .properties
-            .iter()
-            .any(|property| property.name == "direction")
-    );
+    assert!(details
+        .properties
+        .iter()
+        .any(|property| property.name == "direction"));
 
     let entities = list_entities(&world);
-    assert!(
-        entities
-            .iter()
-            .any(|entry| entry.element_id == element_id && entry.entity_type == "guide_line")
-    );
+    assert!(entities
+        .iter()
+        .any(|entry| entry.element_id == element_id && entry.entity_type == "guide_line"));
 }
 
 #[cfg(feature = "model-api")]
@@ -1221,25 +1198,19 @@ fn dimension_line_create_round_trip_through_model_api() {
     let details = get_entity_details(&world, ElementId(element_id))
         .expect("dimension line details should exist");
     assert_eq!(details.entity_type, "dimension_line");
-    assert!(
-        details
-            .properties
-            .iter()
-            .any(|property| property.name == "extension")
-    );
-    assert!(
-        details
-            .properties
-            .iter()
-            .any(|property| property.name == "length")
-    );
+    assert!(details
+        .properties
+        .iter()
+        .any(|property| property.name == "extension"));
+    assert!(details
+        .properties
+        .iter()
+        .any(|property| property.name == "length"));
 
     let entities = list_entities(&world);
-    assert!(
-        entities.iter().any(|entry| {
-            entry.element_id == element_id && entry.entity_type == "dimension_line"
-        })
-    );
+    assert!(entities
+        .iter()
+        .any(|entry| { entry.element_id == element_id && entry.entity_type == "dimension_line" }));
 }
 
 #[cfg(feature = "model-api")]
@@ -1329,12 +1300,10 @@ fn agent_workflow_create_box_dimension_camera_and_screenshot_is_supported() {
     let saved_path = handle_take_screenshot(&mut world, screenshot_path.to_str().unwrap(), false)
         .expect("take_screenshot should queue a capture");
     assert_eq!(saved_path, screenshot_path.to_string_lossy().to_string());
-    assert!(
-        world
-            .resource::<crate::plugins::drawing_export::ViewportExportState>()
-            .pending
-            .is_some()
-    );
+    assert!(world
+        .resource::<crate::plugins::drawing_export::ViewportExportState>()
+        .pending
+        .is_some());
 }
 
 #[cfg(feature = "model-api")]
@@ -2886,12 +2855,10 @@ async fn negotiate_agent_session_tool_composes_live_world_state() {
     assert_eq!(welcome.active_profile, "authoring");
     assert!(welcome.profile_change_required);
     assert_eq!(welcome.contract_version, 2);
-    assert!(
-        welcome
-            .bootstrap_steps
-            .iter()
-            .any(|step| step.action == "get_agent_guidance_packet" && step.required)
-    );
+    assert!(welcome
+        .bootstrap_steps
+        .iter()
+        .any(|step| step.action == "get_agent_guidance_packet" && step.required));
     assert_eq!(
         welcome.guidance_state.as_ref().map(|state| state.phase),
         Some(GuidancePhase::Bootstrap)
@@ -3568,18 +3535,14 @@ fn derived_definition_draft_can_be_compiled_and_explained() {
             .unwrap()["default_value"],
         json!(5.0)
     );
-    assert!(
-        explain
-            .local_parameter_names
-            .iter()
-            .any(|name| name == "height")
-    );
-    assert!(
-        explain
-            .inherited_parameter_names
-            .iter()
-            .any(|name| name == "width")
-    );
+    assert!(explain
+        .local_parameter_names
+        .iter()
+        .any(|name| name == "height"));
+    assert!(explain
+        .inherited_parameter_names
+        .iter()
+        .any(|name| name == "width"));
 }
 
 #[cfg(feature = "model-api")]
@@ -3799,9 +3762,7 @@ fn collection_slot_grid_expands_deterministically() {
             .iter()
             .map(|(generated, _)| generated.slot_path.as_str())
             .collect::<Vec<_>>(),
-        vec![
-            "lite[0]", "lite[1]", "lite[2]", "lite[3]", "lite[4]", "lite[5]"
-        ]
+        vec!["lite[0]", "lite[1]", "lite[2]", "lite[3]", "lite[4]", "lite[5]"]
     );
     assert!((generated_parts[0].1.centre.x - -0.25).abs() < 0.0001);
     assert!((generated_parts[0].1.centre.y - -0.2).abs() < 0.0001);
@@ -3896,9 +3857,7 @@ fn collection_slot_by_spacing_and_lite_pattern_expand_deterministically() {
             .iter()
             .map(|(generated, _)| generated.slot_path.as_str())
             .collect::<Vec<_>>(),
-        vec![
-            "pane[0]", "pane[1]", "pane[2]", "pane[3]", "pane[4]", "pane[5]"
-        ]
+        vec!["pane[0]", "pane[1]", "pane[2]", "pane[3]", "pane[4]", "pane[5]"]
     );
     assert_eq!(generated_parts[0].1.centre.x, 0.0);
     assert_eq!(generated_parts[0].1.centre.y, 0.0);
@@ -4258,14 +4217,12 @@ fn occurrence_control_modifiers_are_shared_by_inspector_and_api() {
             .unwrap_err()
             .contains("Dependent edit refused")
     );
-    assert!(
-        requests::preview(
-            &mut world,
-            "core.occurrence_parameters",
-            json!({"element_id":id,"overrides":{"height":4.0}})
-        )
-        .is_err()
-    );
+    assert!(requests::preview(
+        &mut world,
+        "core.occurrence_parameters",
+        json!({"element_id":id,"overrides":{"height":4.0}})
+    )
+    .is_err());
     assert_eq!(world.resource::<History>().revision_token(), revision);
 }
 
@@ -4578,16 +4535,12 @@ fn definition_library_workflow_exports_imports_and_instantiates() {
 
     assert_eq!(instantiated.definition_id, definition.definition_id);
     assert_eq!(instantiated.imported_definition_ids.len(), 2);
-    assert!(
-        instantiated
-            .imported_definition_ids
-            .contains(&definition.definition_id)
-    );
-    assert!(
-        instantiated
-            .imported_definition_ids
-            .contains(&base_definition.definition_id)
-    );
+    assert!(instantiated
+        .imported_definition_ids
+        .contains(&definition.definition_id));
+    assert!(instantiated
+        .imported_definition_ids
+        .contains(&base_definition.definition_id));
 
     let resolved = handle_resolve_occurrence(&target_world, instantiated.element_id)
         .expect("instantiated occurrence should resolve");
@@ -4806,11 +4759,9 @@ fn hosted_definition_instantiation_derives_anchors_and_relation() {
     assert_eq!(explanation.label, "HostedWindow");
     assert_eq!(explanation.hosting["host_element_id"], json!(host_id));
     assert_eq!(explanation.hosting["opening_element_id"], json!(opening_id));
-    assert!(
-        explanation.hosting["anchors"]
-            .as_array()
-            .is_some_and(|anchors| anchors.len() >= 3)
-    );
+    assert!(explanation.hosting["anchors"]
+        .as_array()
+        .is_some_and(|anchors| anchors.len() >= 3));
 
     let relations = handle_query_relations(
         &world,
@@ -5218,12 +5169,10 @@ fn occurrence_validate_host_fit_uses_capability_geometry_policy() {
     .expect("fallback validator should run");
 
     assert_eq!(result.status, HostingValidationStatus::Passed);
-    assert!(
-        result
-            .checks
-            .iter()
-            .any(|check| check.id.0 == "opening.normal_alignment")
-    );
+    assert!(result
+        .checks
+        .iter()
+        .any(|check| check.id.0 == "opening.normal_alignment"));
 }
 
 #[cfg(feature = "model-api")]
@@ -5354,12 +5303,10 @@ fn explicit_reload_replaces_transient_state_even_when_the_document_is_marked_cle
         get_entity_snapshot(&world, ElementId(transient_id)).is_none(),
         "unsaved transient state must not survive an explicit reload"
     );
-    assert!(
-        world
-            .resource::<ParametricStore>()
-            .get(instance_id)
-            .is_none()
-    );
+    assert!(world
+        .resource::<ParametricStore>()
+        .get(instance_id)
+        .is_none());
     assert_ne!(
         world.resource::<History>().revision_token(),
         before_revision
@@ -6089,11 +6036,10 @@ fn instance_info_reports_live_authoring_guidance_version() {
 
     assert_eq!(info.authoring_guidance_id.as_deref(), Some("test.guidance"));
     assert_eq!(info.authoring_guidance_version, Some(7));
-    assert!(
-        info.harness_drift_note
-            .as_deref()
-            .is_some_and(|note| note.contains("rebuild/restart"))
-    );
+    assert!(info
+        .harness_drift_note
+        .as_deref()
+        .is_some_and(|note| note.contains("rebuild/restart")));
 }
 
 #[cfg(feature = "model-api")]
@@ -6146,74 +6092,52 @@ fn no_curated_path_discovery_and_guidance_cards_are_explicit() {
         .expect("missing recipe path should be first-class");
     assert_eq!(gap.suggested_next_tool, "request_corpus_expansion");
     assert!(!gap.gap_record_is_terminal);
-    assert!(
-        gap.required_next_tools
-            .iter()
-            .any(|tool| tool == "get_harness_incident_status")
-    );
-    assert!(
-        gap.completion_criteria
-            .iter()
-            .any(|criterion| criterion.contains("a grounding passage does not close"))
-    );
-    assert!(
-        discovery
-            .guidance_card_ids
-            .contains(&"dkg.no_curated_path".to_string())
-    );
-    assert!(
-        discovery
-            .guidance_card_ids
-            .contains(&"dkg.design_resources".to_string())
-    );
-    assert!(
-        discovery
-            .guidance_card_ids
-            .contains(&"dkg.authoring_run_contract".to_string())
-    );
+    assert!(gap
+        .required_next_tools
+        .iter()
+        .any(|tool| tool == "get_harness_incident_status"));
+    assert!(gap
+        .completion_criteria
+        .iter()
+        .any(|criterion| criterion.contains("a grounding passage does not close")));
+    assert!(discovery
+        .guidance_card_ids
+        .contains(&"dkg.no_curated_path".to_string()));
+    assert!(discovery
+        .guidance_card_ids
+        .contains(&"dkg.design_resources".to_string()));
+    assert!(discovery
+        .guidance_card_ids
+        .contains(&"dkg.authoring_run_contract".to_string()));
     let run_contract_card = handle_get_guidance_card(&world, "dkg.authoring_run_contract".into())
         .expect("authoring run contract card should fetch");
-    assert!(
-        run_contract_card
-            .required_trajectory_tool_ids
-            .contains(&"get_capability_snapshot".to_string())
-    );
-    assert!(
-        run_contract_card
-            .success_criteria
-            .iter()
-            .any(|criterion| criterion.contains("Final response"))
-    );
-    assert!(
-        run_contract_card
-            .success_criteria
-            .iter()
-            .any(|criterion| criterion.contains("actually show the authored target"))
-    );
-    assert!(
-        run_contract_card
-            .success_criteria
-            .iter()
-            .any(|criterion| criterion.contains("exact schema enums/scopes"))
-    );
-    assert!(
-        run_contract_card
-            .stop_conditions
-            .iter()
-            .any(|condition| condition.contains("skipped must-read guidance"))
-    );
-    assert!(
-        run_contract_card
-            .stop_conditions
-            .iter()
-            .any(|condition| condition.contains("requested material/finish cues"))
-    );
-    assert!(
-        run_contract_card
-            .stop_conditions
-            .iter()
-            .any(|condition| condition.contains("blank/all-black/near-uniform"))
-    );
+    assert!(run_contract_card
+        .required_trajectory_tool_ids
+        .contains(&"get_capability_snapshot".to_string()));
+    assert!(run_contract_card
+        .success_criteria
+        .iter()
+        .any(|criterion| criterion.contains("Final response")));
+    assert!(run_contract_card
+        .success_criteria
+        .iter()
+        .any(|criterion| criterion.contains("actually show the authored target")));
+    assert!(run_contract_card
+        .success_criteria
+        .iter()
+        .any(|criterion| criterion.contains("exact schema enums/scopes")));
+    assert!(run_contract_card
+        .stop_conditions
+        .iter()
+        .any(|condition| condition.contains("skipped must-read guidance")));
+    assert!(run_contract_card
+        .stop_conditions
+        .iter()
+        .any(|condition| condition.contains("requested material/finish cues")));
+    assert!(run_contract_card
+        .stop_conditions
+        .iter()
+        .any(|condition| condition.contains("blank/all-black/near-uniform")));
     let run_contract_body = run_contract_card
         .body_markdown
         .as_deref()
@@ -6227,36 +6151,28 @@ fn no_curated_path_discovery_and_guidance_cards_are_explicit() {
     assert_eq!(run_contract_card.phase.as_deref(), Some("review"));
     let trajectory_card = handle_get_guidance_card(&world, "dkg.trajectory_eval".into())
         .expect("trajectory eval card should fetch");
-    assert!(
-        trajectory_card
-            .summary
-            .contains("whether it followed the required MCP trajectory")
-    );
-    assert!(
-        trajectory_card
-            .observability_events
-            .iter()
-            .any(|event| event.contains("target-framed screenshot"))
-    );
+    assert!(trajectory_card
+        .summary
+        .contains("whether it followed the required MCP trajectory"));
+    assert!(trajectory_card
+        .observability_events
+        .iter()
+        .any(|event| event.contains("target-framed screenshot")));
     let trajectory_body = trajectory_card
         .body_markdown
         .as_deref()
         .expect("trajectory eval card should include QA body");
     assert!(trajectory_body.contains("blank/all-black/near-uniform"));
-    assert!(
-        trajectory_card
-            .stop_conditions
-            .iter()
-            .any(|condition| condition.contains("blank/all-black/near-uniform"))
-    );
+    assert!(trajectory_card
+        .stop_conditions
+        .iter()
+        .any(|condition| condition.contains("blank/all-black/near-uniform")));
     let design_card = handle_get_guidance_card(&world, "dkg.design_resources".into())
         .expect("design resources card should fetch");
     assert!(design_card.summary.contains("derive positive invariants"));
-    assert!(
-        design_card
-            .summary
-            .contains("do not brute-force arbitrary primitives")
-    );
+    assert!(design_card
+        .summary
+        .contains("do not brute-force arbitrary primitives"));
     let design_body = design_card
         .body_markdown
         .as_deref()
@@ -6333,26 +6249,21 @@ fn no_curated_path_discovery_and_guidance_cards_are_explicit() {
     }
     let card =
         handle_get_guidance_card(&world, "dkg.close_gap".into()).expect("card should fetch by id");
-    assert!(
-        card.referenced_tool_ids
-            .contains(&"save_recipe_draft".to_string())
-    );
-    assert!(
-        card.referenced_tool_ids
-            .contains(&"catalog_query".to_string())
-    );
-    assert!(
-        card.referenced_tool_ids
-            .contains(&"definition.create".to_string())
-    );
-    assert!(
-        card.referenced_tool_ids
-            .contains(&"discover_curated_paths".to_string())
-    );
-    assert!(
-        card.referenced_tool_ids
-            .contains(&"materialize_learned_asset".to_string())
-    );
+    assert!(card
+        .referenced_tool_ids
+        .contains(&"save_recipe_draft".to_string()));
+    assert!(card
+        .referenced_tool_ids
+        .contains(&"catalog_query".to_string()));
+    assert!(card
+        .referenced_tool_ids
+        .contains(&"definition.create".to_string()));
+    assert!(card
+        .referenced_tool_ids
+        .contains(&"discover_curated_paths".to_string()));
+    assert!(card
+        .referenced_tool_ids
+        .contains(&"materialize_learned_asset".to_string()));
     assert!(
         card.summary.contains("normalize") && card.summary.contains("rediscovery"),
         "close-gap guidance must require vocabulary normalization and rediscovery proof"
@@ -6629,12 +6540,10 @@ fn curated_path_discovery_matches_aliases_and_curated_manifests() {
         },
     )
     .expect("recipe discovery should succeed");
-    assert!(
-        recipe
-            .curated_assets
-            .iter()
-            .any(|asset| asset.asset_id == asset_id.as_str())
-    );
+    assert!(recipe
+        .curated_assets
+        .iter()
+        .any(|asset| asset.asset_id == asset_id.as_str()));
     assert!(recipe.no_curated_path.is_some());
     assert_eq!(recipe.suggested_next_tool, "request_corpus_expansion");
 }
@@ -6708,10 +6617,10 @@ fn consultable_curated_assets_do_not_close_materializable_path_gap() {
 fn curated_asset_target_types_bridge_to_scoped_executable_recipes() {
     use crate::curation::authoring_script::{AuthoringScript, MutationScope};
     use crate::curation::{
-        AssetId, AssetKindId, CuratedManifest, CuratedManifestRegistry, CurationMeta,
-        ManifestKindId, RECIPE_ARTIFACT_KIND, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CuratedManifest, CuratedManifestRegistry, CurationMeta,
+        ManifestKindId, RecipeArtifact, RecipeArtifactRegistry, RecipeBody, RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::refinement::{AgentId, RefinementState};
 
@@ -6790,12 +6699,10 @@ fn curated_asset_target_types_bridge_to_scoped_executable_recipes() {
         },
     )
     .expect("unscoped discovery should succeed");
-    assert!(
-        unscoped
-            .curated_assets
-            .iter()
-            .any(|asset| asset.target_types.contains(&"wall_assembly".to_string()))
-    );
+    assert!(unscoped
+        .curated_assets
+        .iter()
+        .any(|asset| asset.target_types.contains(&"wall_assembly".to_string())));
     assert!(
         unscoped
             .recipe_rankings
@@ -6825,32 +6732,26 @@ fn curated_asset_target_types_bridge_to_scoped_executable_recipes() {
         ranking.execution_path.as_deref(),
         Some("instantiate_recipe")
     );
-    assert!(
-        ranking
-            .how_to_instantiate
-            .contains("Discovered through a curated asset")
-    );
-    assert!(
-        scoped
-            .recipe_rankings
-            .iter()
-            .all(|ranking| ranking.target_class == "wall_assembly")
-    );
-    assert!(
-        scoped
-            .recipe_rankings
-            .iter()
-            .all(|ranking| ranking.id != "window_unit" && ranking.id != "door_unit")
-    );
+    assert!(ranking
+        .how_to_instantiate
+        .contains("Discovered through a curated asset"));
+    assert!(scoped
+        .recipe_rankings
+        .iter()
+        .all(|ranking| ranking.target_class == "wall_assembly"));
+    assert!(scoped
+        .recipe_rankings
+        .iter()
+        .all(|ranking| ranking.id != "window_unit" && ranking.id != "door_unit"));
     assert!(scoped.no_curated_path.is_none());
     assert_eq!(scoped.suggested_next_tool, "instantiate_recipe");
 
     use std::collections::BTreeMap;
 
     use crate::relational::{
-        ComponentParams,
         registry::{ParametricRegistry, ParametricTypeDef},
         transform::TransformBindings,
+        ComponentParams,
     };
 
     let mut parametrics = ParametricRegistry::default();
@@ -6944,19 +6845,15 @@ fn agent_skill_handlers_list_get_and_save_drafts() {
     );
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].id, "architecture.skill.window_authoring");
-    assert!(
-        found[0]
-            .success_criteria
-            .contains(&"Hosted opening validates and renders.".to_string())
-    );
+    assert!(found[0]
+        .success_criteria
+        .contains(&"Hosted opening validates and renders.".to_string()));
 
     let skill = handle_get_agent_skill(&world, "architecture.skill.window_authoring".into())
         .expect("skill should fetch by id");
-    assert!(
-        skill
-            .referenced_tool_ids
-            .contains(&"definition.instantiate_hosted".to_string())
-    );
+    assert!(skill
+        .referenced_tool_ids
+        .contains(&"definition.instantiate_hosted".to_string()));
 
     let forged: AgentSkillDraftRequest =
         serde_json::from_value(serde_json::to_value(&skill).unwrap()).unwrap();
@@ -7095,11 +6992,9 @@ fn executable_learned_asset_materializes_through_parametric_path() {
         ranking[0].execution_path.as_deref(),
         Some("materialize_learned_asset")
     );
-    assert!(
-        ranking[0]
-            .how_to_instantiate
-            .contains("materialize_learned_asset")
-    );
+    assert!(ranking[0]
+        .how_to_instantiate
+        .contains("materialize_learned_asset"));
 
     let result = handle_materialize_learned_asset(
         &mut world,
@@ -7113,11 +7008,9 @@ fn executable_learned_asset_materializes_through_parametric_path() {
 
     assert_eq!(result.execution_path, "parametric.create");
     assert_eq!(result.element_ids.len(), 1);
-    assert!(
-        result
-            .evidence_backed_claim_ids
-            .contains(&"geometry_emission".to_string())
-    );
+    assert!(result
+        .evidence_backed_claim_ids
+        .contains(&"geometry_emission".to_string()));
 }
 
 #[cfg(feature = "model-api")]
@@ -7248,11 +7141,9 @@ fn installed_recipe_drafts_are_consultable_from_recipe_discovery() {
     assert!(ranking[0].is_session_draft);
     assert!(!ranking[0].executable);
     assert!(ranking[0].execution_path.is_none());
-    assert!(
-        ranking[0]
-            .how_to_instantiate
-            .contains("not executable until")
-    );
+    assert!(ranking[0]
+        .how_to_instantiate
+        .contains("not executable until"));
 }
 
 #[cfg(feature = "model-api")]
@@ -7360,10 +7251,10 @@ fn promote_refinement_rejects_session_recipe_draft_ids() {
 fn promote_refinement_rejects_recipe_beyond_supported_states() {
     use crate::curation::authoring_script::{AuthoringScript, MutationScope};
     use crate::curation::{
-        AssetId, AssetKindId, CurationMeta, RECIPE_ARTIFACT_KIND, RecipeArtifact,
-        RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CurationMeta, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
+        RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::refinement::{AgentId, RefinementState};
 
@@ -7505,12 +7396,10 @@ fn preview_promotion_returns_read_only_refinement_plan() {
     assert!(result.plan.affected_scope.editable);
     assert!(!result.plan.affected_scope.project_wide);
     assert_eq!(result.plan.default_commit_policy, "require_clean");
-    assert!(
-        result
-            .plan
-            .supported_commit_policies
-            .contains(&"accept_with_waivers".to_string())
-    );
+    assert!(result
+        .plan
+        .supported_commit_policies
+        .contains(&"accept_with_waivers".to_string()));
     assert_eq!(result.plan.changed_entities.len(), 1);
     assert_eq!(result.plan.changed_entities[0].element_id, Some(100));
     assert_eq!(result.obligation_set.len(), 1);
@@ -7519,20 +7408,16 @@ fn preview_promotion_returns_read_only_refinement_plan() {
     assert!(!result.plan.can_commit);
     assert!(!result.plan.resolution_predicate_available);
     assert!(!result.plan.executable_path_available);
-    assert!(
-        result
-            .plan
-            .missing_inputs
-            .iter()
-            .any(|input| input.contains("no enforceable"))
-    );
-    assert!(
-        result
-            .plan
-            .missing_inputs
-            .iter()
-            .any(|input| input.contains("no executable curated path"))
-    );
+    assert!(result
+        .plan
+        .missing_inputs
+        .iter()
+        .any(|input| input.contains("no enforceable")));
+    assert!(result
+        .plan
+        .missing_inputs
+        .iter()
+        .any(|input| input.contains("no executable curated path")));
 }
 
 #[cfg(feature = "model-api")]
@@ -7858,18 +7743,14 @@ fn wall_setting_out_preserves_envelope_and_requires_explicit_dimension_impact_ch
     let contract = world.get::<SettingOutContract>(entity).unwrap();
     assert_eq!(contract.datum, SettingOutDatum::ExteriorFace);
     assert_eq!(contract.reserved_thickness_mm(), 400.0);
-    assert!(
-        contract
-            .locked_dimensions
-            .contains(&SettingOutLockedDimension::ExteriorEnvelope)
-    );
+    assert!(contract
+        .locked_dimensions
+        .contains(&SettingOutLockedDimension::ExteriorEnvelope));
 
     let drift = handle_run_validation(&world, 700).expect("validation");
-    assert!(
-        drift
-            .iter()
-            .any(|finding| finding.validator == "SettingOutContractDrift")
-    );
+    assert!(drift
+        .iter()
+        .any(|finding| finding.validator == "SettingOutContractDrift"));
 }
 
 #[cfg(feature = "model-api")]
@@ -8503,7 +8384,7 @@ fn create_assembly_creates_selected_physical_group_for_members() {
 fn nested_assemblies_build_one_physical_tree_and_outliner_shows_every_child() {
     use crate::plugins::{
         modeling::group::GroupMembers,
-        outliner::{OutlinerKind, collect_outline_forest},
+        outliner::{collect_outline_forest, OutlinerKind},
     };
 
     let mut world = init_model_api_test_world();
@@ -9346,13 +9227,11 @@ fn subobject_edge_move_reports_structured_unsupported_plan() {
 
     assert!(!result.applied);
     assert_eq!(result.edit_plan_kind, "edge_edit_plan_missing");
-    assert!(
-        result
-            .unsupported_reason
-            .as_deref()
-            .unwrap_or_default()
-            .contains("representation-specific generated-edge edit plan")
-    );
+    assert!(result
+        .unsupported_reason
+        .as_deref()
+        .unwrap_or_default()
+        .contains("representation-specific generated-edge edit plan"));
 }
 
 /// A bare house (no resolved sub-structure) cannot be previewed as a clean
@@ -9383,13 +9262,11 @@ fn preview_promotion_blocks_bare_assembly_skipping_to_detailed() {
         3,
         "all three member obligations are in force at Detailed"
     );
-    assert!(
-        result
-            .plan
-            .missing_inputs
-            .iter()
-            .any(|m| m.contains("house_has_foundation"))
-    );
+    assert!(result
+        .plan
+        .missing_inputs
+        .iter()
+        .any(|m| m.contains("house_has_foundation")));
     // Constructible+ obligations escalate to error severity.
     assert!(result.findings.iter().any(|f| f.severity == "error"));
 }
@@ -9935,13 +9812,11 @@ fn texture_mapping_reports_unsupported_projection_and_uv_diagnostics() {
     )
     .expect("unsupported projection should still be authored");
     assert!(!updated.renderer_supported);
-    assert!(
-        updated
-            .renderer_note
-            .as_deref()
-            .unwrap_or_default()
-            .contains("not yet rendered")
-    );
+    assert!(updated
+        .renderer_note
+        .as_deref()
+        .unwrap_or_default()
+        .contains("not yet rendered"));
 
     let entity_mapping = handle_get_texture_mapping(
         &world,
@@ -9957,12 +9832,10 @@ fn texture_mapping_reports_unsupported_projection_and_uv_diagnostics() {
         .expect("entity target should include uv diagnostics");
     assert!(diagnostics.has_uv0);
     assert!(diagnostics.degenerate);
-    assert!(
-        diagnostics
-            .messages
-            .iter()
-            .any(|message| message.contains("identical"))
-    );
+    assert!(diagnostics
+        .messages
+        .iter()
+        .any(|message| message.contains("identical")));
 }
 
 #[cfg(feature = "model-api")]
@@ -10478,11 +10351,9 @@ fn deleting_material_keeps_spec_binding_when_assignment_has_fallback() {
             }
         ))
     );
-    assert!(
-        !world
-            .resource::<crate::plugins::materials::MaterialRegistry>()
-            .contains("paint_white")
-    );
+    assert!(!world
+        .resource::<crate::plugins::materials::MaterialRegistry>()
+        .contains("paint_white"));
 }
 
 #[cfg(feature = "model-api")]
@@ -10541,12 +10412,10 @@ fn bim_property_set_set_writes_validated_value_and_returns_null_prior() {
     let mut registry = PropertySetSchemaRegistry::default();
     registry.register(
         DefinitionId("wall.lf_v1".into()),
-        vec![
-            PropertySetSchema::new("Pset_WallCommon").with_property(
-                PropertyDef::new("FireRating", PropertyValueType::Text)
-                    .required_for(ExportProfile::new("IFC4")),
-            ),
-        ],
+        vec![PropertySetSchema::new("Pset_WallCommon").with_property(
+            PropertyDef::new("FireRating", PropertyValueType::Text)
+                .required_for(ExportProfile::new("IFC4")),
+        )],
     );
     world.insert_resource(registry);
     world.insert_resource(bevy::ecs::message::Messages::<
@@ -10601,10 +10470,8 @@ fn bim_property_set_set_rejects_type_mismatch_and_does_not_mutate() {
     let mut registry = PropertySetSchemaRegistry::default();
     registry.register(
         DefinitionId("wall.lf_v1".into()),
-        vec![
-            PropertySetSchema::new("Pset_WallCommon")
-                .with_property(PropertyDef::new("FireRating", PropertyValueType::Text)),
-        ],
+        vec![PropertySetSchema::new("Pset_WallCommon")
+            .with_property(PropertyDef::new("FireRating", PropertyValueType::Text))],
     );
     world.insert_resource(registry);
     world.insert_resource(bevy::ecs::message::Messages::<
@@ -10737,11 +10604,9 @@ fn bim_exchange_identity_get_returns_null_for_missing_map_or_system() {
 #[test]
 fn bim_exchange_identity_errors_for_missing_element_or_blank_inputs() {
     let mut world = init_model_api_test_world();
-    assert!(
-        handle_bim_exchange_identity_get(&mut world, 999, "ifc")
-            .unwrap_err()
-            .contains("not found")
-    );
+    assert!(handle_bim_exchange_identity_get(&mut world, 999, "ifc")
+        .unwrap_err()
+        .contains("not found"));
     assert!(
         handle_bim_exchange_identity_assign(&mut world, 999, "", "x")
             .unwrap_err()
@@ -10791,10 +10656,8 @@ fn bim_property_set_set_emits_property_set_changed_message() {
     let mut registry = PropertySetSchemaRegistry::default();
     registry.register(
         DefinitionId("wall.lf_v1".into()),
-        vec![
-            PropertySetSchema::new("Pset_WallCommon")
-                .with_property(PropertyDef::new("LoadBearing", PropertyValueType::Boolean)),
-        ],
+        vec![PropertySetSchema::new("Pset_WallCommon")
+            .with_property(PropertyDef::new("LoadBearing", PropertyValueType::Boolean))],
     );
     world.insert_resource(registry);
     world.insert_resource(bevy::ecs::message::Messages::<PropertySetChanged>::default());
@@ -11209,10 +11072,10 @@ fn register_hosted_opening_patterns(world: &mut World) {
 fn install_native_window_recipe_bridge_trap(world: &mut World) {
     use crate::curation::authoring_script::{AuthoringScript, MutationScope};
     use crate::curation::{
-        AssetId, AssetKindId, CuratedManifest, CuratedManifestRegistry, CurationMeta,
-        ManifestKindId, RECIPE_ARTIFACT_KIND, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CuratedManifest, CuratedManifestRegistry, CurationMeta,
+        ManifestKindId, RecipeArtifact, RecipeArtifactRegistry, RecipeBody, RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::refinement::{AgentId, RefinementState};
 
@@ -11416,10 +11279,10 @@ fn select_recipe_surfaces_installed_recipe_artifact() {
     // the target class.
     use crate::curation::authoring_script::AuthoringScript;
     use crate::curation::{
-        AssetId, AssetKindId, CurationMeta, RECIPE_ARTIFACT_KIND, RecipeArtifact,
-        RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CurationMeta, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
+        RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::refinement::AgentId;
 
@@ -11501,10 +11364,10 @@ fn select_recipe_applies_recipe_priors_to_installed_recipe_artifacts() {
     };
     use crate::curation::authoring_script::AuthoringScript;
     use crate::curation::{
-        AssetId, AssetKindId, CurationMeta, RECIPE_ARTIFACT_KIND, RecipeArtifact,
-        RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CurationMeta, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
+        RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::refinement::{AgentId, RefinementState};
 
@@ -11585,10 +11448,10 @@ fn select_recipe_applies_recipe_priors_to_installed_recipe_artifacts() {
 fn list_recipe_families_surfaces_unscoped_artifact_recipes_only() {
     use crate::curation::authoring_script::AuthoringScript;
     use crate::curation::{
-        AssetId, AssetKindId, CurationMeta, RECIPE_ARTIFACT_KIND, RecipeArtifact,
-        RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CurationMeta, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
+        RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::refinement::{AgentId, RefinementState};
 
@@ -11656,10 +11519,10 @@ fn discover_curated_paths_ranks_query_specific_installed_recipe_first() {
     };
     use crate::curation::authoring_script::{AuthoringScript, MutationScope};
     use crate::curation::{
-        AssetId, AssetKindId, CurationMeta, RECIPE_ARTIFACT_KIND, RecipeArtifact,
-        RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CurationMeta, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
+        RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::model_api::server::CuratedPathDiscoveryRequest;
     use crate::plugins::refinement::{AgentId, RefinementState};
@@ -11740,10 +11603,10 @@ fn discover_curated_paths_ranks_query_specific_installed_recipe_first() {
 fn discover_curated_paths_filters_installed_recipes_by_jurisdiction() {
     use crate::curation::authoring_script::{AuthoringScript, MutationScope};
     use crate::curation::{
-        AssetId, AssetKindId, CurationMeta, RECIPE_ARTIFACT_KIND, RecipeArtifact,
-        RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CurationMeta, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
+        RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::model_api::server::CuratedPathDiscoveryRequest;
     use crate::plugins::refinement::{AgentId, RefinementState};
@@ -11897,10 +11760,10 @@ fn select_recipe_surfaces_installed_recipe_parameters_and_defaults() {
     // so a code-blind agent can discover them without trial-and-error.
     use crate::curation::authoring_script::{AuthoringScript, MutationScope};
     use crate::curation::{
-        AssetId, AssetKindId, CurationMeta, RECIPE_ARTIFACT_KIND, RecipeArtifact,
-        RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CurationMeta, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
+        RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::refinement::{AgentId, RefinementState};
 
@@ -11990,10 +11853,10 @@ fn select_recipe_surfaces_installed_recipe_parameters_and_defaults() {
 fn select_recipe_hint_names_supported_target_state_for_capped_recipe() {
     use crate::curation::authoring_script::{AuthoringScript, MutationScope};
     use crate::curation::{
-        AssetId, AssetKindId, CurationMeta, RECIPE_ARTIFACT_KIND, RecipeArtifact,
-        RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CurationMeta, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
+        RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::refinement::{AgentId, RefinementState};
 
@@ -12048,10 +11911,10 @@ fn select_recipe_hint_names_supported_target_state_for_capped_recipe() {
 fn discover_curated_paths_surfaces_lower_state_recipe_instead_of_false_gap() {
     use crate::curation::authoring_script::{AuthoringScript, MutationScope};
     use crate::curation::{
-        AssetId, AssetKindId, CurationMeta, RECIPE_ARTIFACT_KIND, RecipeArtifact,
-        RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CurationMeta, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
+        RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::model_api::server::CuratedPathDiscoveryRequest;
     use crate::plugins::refinement::{AgentId, RefinementState};
@@ -12127,10 +11990,10 @@ fn discover_curated_paths_resolves_element_class_alias_recipes() {
     use crate::capability_registry::{ElementClassDescriptor, ElementClassId};
     use crate::curation::authoring_script::{AuthoringScript, MutationScope};
     use crate::curation::{
-        AssetId, AssetKindId, CurationMeta, RECIPE_ARTIFACT_KIND, RecipeArtifact,
-        RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CurationMeta, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
+        RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::model_api::server::CuratedPathDiscoveryRequest;
     use crate::plugins::refinement::{AgentId, RefinementState};
@@ -12591,10 +12454,10 @@ fn install_two_box_recipe_with_states(
     supported_refinement_states: Vec<crate::plugins::refinement::RefinementState>,
 ) {
     use crate::curation::{
-        AssetId, AssetKindId, CurationMeta, RECIPE_ARTIFACT_KIND, RecipeArtifact,
-        RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CurationMeta, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
+        RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::refinement::AgentId;
 
@@ -12641,10 +12504,10 @@ fn install_definition_occurrence_recipe(
     script: crate::curation::authoring_script::AuthoringScript,
 ) {
     use crate::curation::{
-        AssetId, AssetKindId, CurationMeta, RECIPE_ARTIFACT_KIND, RecipeArtifact,
-        RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CurationMeta, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
+        RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::refinement::{AgentId, RefinementState};
 
@@ -14132,11 +13995,9 @@ fn governed_recipe_postconditions_satisfy_obligations_on_instantiate_and_promote
         })
         .collect();
     assert_eq!(satisfiers.len(), 2);
-    assert!(
-        satisfiers
-            .iter()
-            .all(|id| result.created_element_ids.contains(id))
-    );
+    assert!(satisfiers
+        .iter()
+        .all(|id| result.created_element_ids.contains(id)));
     assert_ne!(
         satisfiers[0], satisfiers[1],
         "each obligation names its own step"
@@ -14218,10 +14079,10 @@ fn promote_refinement_gate_block_without_side_effects_stays_error() {
 fn instantiate_recipe_with_unresolvable_native_fn_returns_structured_error() {
     use crate::capability_registry::RecipeFamilyId;
     use crate::curation::{
-        AssetId, AssetKindId, CurationMeta, RECIPE_ARTIFACT_KIND, RecipeArtifact,
-        RecipeArtifactRegistry, RecipeBody,
         provenance::{Confidence, Lineage, Provenance},
         scope_trust::{Scope, Trust},
+        AssetId, AssetKindId, CurationMeta, RecipeArtifact, RecipeArtifactRegistry, RecipeBody,
+        RECIPE_ARTIFACT_KIND,
     };
     use crate::plugins::refinement::{AgentId, RefinementState};
 
@@ -14747,7 +14608,7 @@ fn with_isolated_knowledge_dir<F: FnOnce(&str)>(f: F) {
 #[test]
 #[cfg(feature = "model-api")]
 fn session_recipe_draft_write_through_and_reload() {
-    use crate::plugins::knowledge_assets::{KnowledgeResidency, default_recipe_draft_meta};
+    use crate::plugins::knowledge_assets::{default_recipe_draft_meta, KnowledgeResidency};
     use crate::plugins::knowledge_persistence::{
         load_session_recipe_drafts, persist_session_recipe_draft,
     };
@@ -14839,7 +14700,7 @@ fn session_assembly_pattern_draft_write_through_and_reload() {
         AssemblyPatternDraftArtifact, AssemblyPatternDraftRegistry, AssemblyPatternDraftStatus,
     };
     use crate::plugins::knowledge_assets::{
-        KnowledgeResidency, default_assembly_pattern_draft_meta,
+        default_assembly_pattern_draft_meta, KnowledgeResidency,
     };
     use crate::plugins::knowledge_persistence::{
         load_session_assembly_pattern_drafts, persist_session_assembly_pattern_draft,
@@ -14967,13 +14828,13 @@ fn run_validation_v2_computes_current_findings_when_cache_is_empty() {
 #[cfg(feature = "model-api")]
 mod capability_profiles {
     use super::super::profiles::{
-        SessionProfileState, TOOL_CATEGORIES, ToolCategory, profile_allows, profiles_containing,
-        tool_category,
+        profile_allows, profiles_containing, tool_category, SessionProfileState, ToolCategory,
+        TOOL_CATEGORIES,
     };
     use super::super::{
+        assemble_agent_welcome, capability_snapshot_next_tools, profile_tool_catalog,
         AgentClientCapabilities, AgentHello, CapabilityProfile, CapabilitySnapshotInfo,
-        InstanceInfo, ModelApiTransportSecurity, assemble_agent_welcome,
-        capability_snapshot_next_tools, profile_tool_catalog,
+        InstanceInfo, ModelApiTransportSecurity,
     };
     use crate::plugins::agent_skills::AgentSkillSummary;
     use std::collections::BTreeSet;
@@ -15301,32 +15162,24 @@ mod capability_profiles {
         );
         assert!(!welcome.security.delegated_identity);
         assert_eq!(welcome.recommended_agent_skills.len(), 2);
-        assert!(
-            welcome
-                .recommended_agent_skills
-                .iter()
-                .all(|skill| skill.id != "terrain-conforming-foundation")
-        );
+        assert!(welcome
+            .recommended_agent_skills
+            .iter()
+            .all(|skill| skill.id != "terrain-conforming-foundation"));
         assert_eq!(welcome.refresh.knowledge_epoch, None);
         assert!(!welcome.refresh.notifications_available);
-        assert!(
-            welcome
-                .refresh
-                .revision_anchor
-                .contains("component-structure@7")
-        );
-        assert!(
-            welcome
-                .bootstrap_steps
-                .iter()
-                .any(|step| step.action == "set_session_profile" && !step.required)
-        );
-        assert!(
-            welcome
-                .bootstrap_steps
-                .iter()
-                .any(|step| step.action == "get_agent_guidance_packet" && step.required)
-        );
+        assert!(welcome
+            .refresh
+            .revision_anchor
+            .contains("component-structure@7"));
+        assert!(welcome
+            .bootstrap_steps
+            .iter()
+            .any(|step| step.action == "set_session_profile" && !step.required));
+        assert!(welcome
+            .bootstrap_steps
+            .iter()
+            .any(|step| step.action == "get_agent_guidance_packet" && step.required));
         assert_eq!(
             welcome
                 .bootstrap_steps
@@ -15335,13 +15188,11 @@ mod capability_profiles {
                 .count(),
             4
         );
-        assert!(
-            welcome
-                .capability_snapshot
-                .next_tools
-                .iter()
-                .all(|tool| profile_allows(CapabilityProfile::Inspection, tool))
-        );
+        assert!(welcome
+            .capability_snapshot
+            .next_tools
+            .iter()
+            .all(|tool| profile_allows(CapabilityProfile::Inspection, tool)));
 
         let fallback = assemble_agent_welcome(
             AgentHello::default(),
@@ -15352,18 +15203,14 @@ mod capability_profiles {
             ModelApiTransportSecurity::InstanceBearerHttp.session_info(true),
         );
         assert!(fallback.recommended_agent_skills.is_empty());
-        assert!(
-            fallback
-                .bootstrap_steps
-                .iter()
-                .any(|step| step.action == "get_agent_guidance_packet" && step.required)
-        );
-        assert!(
-            !fallback
-                .bootstrap_steps
-                .iter()
-                .any(|step| step.action == "get_agent_skill" && step.required)
-        );
+        assert!(fallback
+            .bootstrap_steps
+            .iter()
+            .any(|step| step.action == "get_agent_guidance_packet" && step.required));
+        assert!(!fallback
+            .bootstrap_steps
+            .iter()
+            .any(|step| step.action == "get_agent_skill" && step.required));
     }
 
     #[test]
@@ -15768,32 +15615,24 @@ fn discover_curated_paths_definition_routes_use_registered_tools_and_profiles() 
             );
         }
         assert_eq!(result.suggested_next_tool, expected);
-        assert!(
-            result
-                .definition_assets
-                .iter()
-                .any(|asset| asset.instantiate_tool.as_deref() == Some(expected))
-        );
+        assert!(result
+            .definition_assets
+            .iter()
+            .any(|asset| asset.instantiate_tool.as_deref() == Some(expected)));
         assert!(profile_tool_catalog().router.has_route(expected));
-        assert!(
-            result.definition_assets[0]
-                .how_to_instantiate
-                .contains(&library.library_id)
-        );
-        assert!(
-            !result.definition_assets[0]
-                .how_to_instantiate
-                .contains("occurrence.create")
-        );
+        assert!(result.definition_assets[0]
+            .how_to_instantiate
+            .contains(&library.library_id));
+        assert!(!result.definition_assets[0]
+            .how_to_instantiate
+            .contains("occurrence.create"));
         for profile in CapabilityProfile::ALL {
             let mut projected = result.clone();
             projected.for_profile(profile);
-            assert!(
-                profile_tool_catalog()
-                    .tools_for(profile)
-                    .iter()
-                    .any(|tool| tool.name == projected.suggested_next_tool)
-            );
+            assert!(profile_tool_catalog()
+                .tools_for(profile)
+                .iter()
+                .any(|tool| tool.name == projected.suggested_next_tool));
             if profile == CapabilityProfile::Inspection {
                 assert_eq!(projected.suggested_next_tool, "set_session_profile");
                 assert_eq!(projected.required_profile.as_deref(), Some("authoring"));
@@ -15801,11 +15640,9 @@ fn discover_curated_paths_definition_routes_use_registered_tools_and_profiles() 
                     projected.definition_assets[0].required_profile.as_deref(),
                     Some("authoring")
                 );
-                assert!(
-                    projected.definition_assets[0]
-                        .how_to_instantiate
-                        .starts_with("First call set_session_profile")
-                );
+                assert!(projected.definition_assets[0]
+                    .how_to_instantiate
+                    .starts_with("First call set_session_profile"));
             }
         }
     }
@@ -15976,16 +15813,14 @@ fn inspector_control_actions_use_captured_occurrence_plan_and_refuse_stale_input
         handle_resolve_occurrence(&world, id).unwrap()["width"]["value"],
         json!(4.0)
     );
-    assert!(
-        world
-            .resource::<PropertyPanelData>()
-            .control_editor
-            .session
-            .as_ref()
-            .unwrap()
-            .plan
-            .is_some()
-    );
+    assert!(world
+        .resource::<PropertyPanelData>()
+        .control_editor
+        .session
+        .as_ref()
+        .unwrap()
+        .plan
+        .is_some());
     world
         .resource_mut::<PropertyPanelData>()
         .control_editor
@@ -16015,14 +15850,12 @@ fn inspector_control_actions_use_captured_occurrence_plan_and_refuse_stale_input
     occurrence_controls::process(&mut world, Some(id));
     let editor = &world.resource::<PropertyPanelData>().control_editor;
     assert!(editor.session.as_ref().unwrap().plan.is_none());
-    assert!(
-        editor
-            .session
-            .as_ref()
-            .unwrap()
-            .feedback
-            .contains("design changed")
-    );
+    assert!(editor
+        .session
+        .as_ref()
+        .unwrap()
+        .feedback
+        .contains("design changed"));
     assert_eq!(
         handle_resolve_occurrence(&world, id).unwrap()["width"]["value"],
         json!(5.0)
@@ -16161,27 +15994,23 @@ fn definition_create_and_update_preserve_explicit_material_defaults() {
         Some(MaterialAssignment::new("test.finish"))
     );
     let revision = world.resource::<History>().revision_token();
-    assert!(
-        handle_update_definition(
-            &mut world,
-            json!({"definition_id":def.definition_id,"material_assignment":"missing"})
-        )
-        .is_err()
-    );
+    assert!(handle_update_definition(
+        &mut world,
+        json!({"definition_id":def.definition_id,"material_assignment":"missing"})
+    )
+    .is_err());
     assert_eq!(revision, world.resource::<History>().revision_token());
     handle_update_definition(
         &mut world,
         json!({"definition_id":def.definition_id,"material_assignment":null}),
     )
     .unwrap();
-    assert!(
-        world
-            .definitions()
-            .get(&id)
-            .unwrap()
-            .material_assignment
-            .is_none()
-    );
+    assert!(world
+        .definitions()
+        .get(&id)
+        .unwrap()
+        .material_assignment
+        .is_none());
 }
 
 #[cfg(feature = "model-api")]
@@ -16249,16 +16078,14 @@ fn named_view_updates_preserve_saved_camera_for_omitted_and_partial_fields() {
             "name":"North", "new_name":target, "radius":99.0, "description":"must not apply"
         }))
         .unwrap();
-        assert!(
-            handle_view_update(
-                &mut world,
-                request.name,
-                request.new_name,
-                request.description,
-                request.camera
-            )
-            .is_err()
-        );
+        assert!(handle_view_update(
+            &mut world,
+            request.name,
+            request.new_name,
+            request.description,
+            request.camera
+        )
+        .is_err());
         assert_eq!(
             serde_json::to_value(world.resource::<NamedViewRegistry>().get("North").unwrap())
                 .unwrap(),
@@ -16269,16 +16096,14 @@ fn named_view_updates_preserve_saved_camera_for_omitted_and_partial_fields() {
         "name":"North", "description":"must not apply", "projection":"invalid"
     }))
     .unwrap();
-    assert!(
-        handle_view_update(
-            &mut world,
-            request.name,
-            request.new_name,
-            request.description,
-            request.camera
-        )
-        .is_err()
-    );
+    assert!(handle_view_update(
+        &mut world,
+        request.name,
+        request.new_name,
+        request.description,
+        request.camera
+    )
+    .is_err());
     assert_eq!(
         serde_json::to_value(world.resource::<NamedViewRegistry>().get("North").unwrap()).unwrap(),
         before
@@ -16356,16 +16181,14 @@ fn mcp_material_batch_is_atomic_and_undoable() {
         });
     world.resource_mut::<History>().mark_save_point();
     for ids in [vec![42, 999], vec![42, 43], vec![42, 42]] {
-        assert!(
-            handle_apply_material(
-                &mut world,
-                ApplyMaterialRequest {
-                    element_ids: ids,
-                    material_id: "ground".into()
-                }
-            )
-            .is_err()
-        );
+        assert!(handle_apply_material(
+            &mut world,
+            ApplyMaterialRequest {
+                element_ids: ids,
+                material_id: "ground".into()
+            }
+        )
+        .is_err());
         assert!(world.get::<MaterialAssignment>(entity).is_none());
         assert_eq!(world.resource::<History>().undo_stack_len(), 0);
         assert!(!world.resource::<DocumentState>().dirty);
@@ -16445,12 +16268,10 @@ async fn guidance_pages_keep_mutations_blocked_until_complete_and_fence_renegoti
         .unwrap()
         .to_string();
     // Mutation stays blocked while the packet is unfinished.
-    assert!(
-        server
-            .guidance_state
-            .router_preflight("create_box")
-            .is_some()
-    );
+    assert!(server
+        .guidance_state
+        .router_preflight("create_box")
+        .is_some());
     let (pages, resources) = drain_guidance_packet(&server).await;
     let document = serde_json::to_string(&pages).unwrap();
     assert!(!document.contains("ON_DEMAND_ONLY"));
@@ -16494,12 +16315,10 @@ async fn guidance_pages_keep_mutations_blocked_until_complete_and_fence_renegoti
             .as_str()
             .map(str::to_owned),
     };
-    assert!(
-        server
-            .get_guidance_card_tool(Parameters(wrong))
-            .await
-            .is_err()
-    );
+    assert!(server
+        .get_guidance_card_tool(Parameters(wrong))
+        .await
+        .is_err());
     loop {
         assert!(serde_json::to_string(&card_page).unwrap().len() <= 12_000);
         card_pages.push(card_page.clone());
@@ -16538,23 +16357,19 @@ async fn guidance_pages_keep_mutations_blocked_until_complete_and_fence_renegoti
     server
         .guidance_state
         .start("new".into(), None, vec![], vec![], vec![]);
-    assert!(
-        server
-            .get_guidance_card_tool(Parameters(GetGuidanceCardRequest {
-                card_id: "test.optional.chapter".into(),
-                cursor: Some(card_cursor),
-            }))
-            .await
-            .is_err()
-    );
-    assert!(
-        server
-            .get_agent_guidance_packet_tool(Parameters(GuidanceDeliveryRequest {
-                cursor: Some(old_cursor)
-            }))
-            .await
-            .is_err()
-    );
+    assert!(server
+        .get_guidance_card_tool(Parameters(GetGuidanceCardRequest {
+            card_id: "test.optional.chapter".into(),
+            cursor: Some(card_cursor),
+        }))
+        .await
+        .is_err());
+    assert!(server
+        .get_agent_guidance_packet_tool(Parameters(GuidanceDeliveryRequest {
+            cursor: Some(old_cursor)
+        }))
+        .await
+        .is_err());
     assert_eq!(
         server.guidance_state.snapshot().unwrap().phase,
         GuidancePhase::Bootstrap
@@ -16612,18 +16427,14 @@ async fn knowledge_scope_packets_are_bounded_and_cannot_unlock_authoring() {
             .into_typed()
             .unwrap();
         assert!(welcome.required_guidance_card_ids.is_empty());
-        assert!(
-            welcome
-                .capability_snapshot
-                .must_read_agent_skill_ids
-                .is_empty()
-        );
-        assert!(
-            !welcome
-                .bootstrap_steps
-                .iter()
-                .any(|s| s.action == "discover_curated_paths")
-        );
+        assert!(welcome
+            .capability_snapshot
+            .must_read_agent_skill_ids
+            .is_empty());
+        assert!(!welcome
+            .bootstrap_steps
+            .iter()
+            .any(|s| s.action == "discover_curated_paths"));
         let (pages, _) = drain_guidance_packet(&server).await;
         assert_eq!(pages.len(), 1);
         let content = serde_json::to_string(&pages).unwrap();
@@ -16636,12 +16447,10 @@ async fn knowledge_scope_packets_are_bounded_and_cannot_unlock_authoring() {
         }));
         let state = server.guidance_state.snapshot().unwrap();
         assert_eq!(state.phase, GuidancePhase::Complete);
-        assert!(
-            server
-                .guidance_state
-                .router_preflight("list_vocabulary")
-                .is_none()
-        );
+        assert!(server
+            .guidance_state
+            .router_preflight("list_vocabulary")
+            .is_none());
         let vocabulary: VocabularyInfo = server
             .list_vocabulary_tool()
             .await
@@ -16673,12 +16482,10 @@ async fn knowledge_scope_packets_are_bounded_and_cannot_unlock_authoring() {
             server.guidance_state.snapshot().unwrap().scope,
             GuidanceScope::Authoring
         );
-        assert!(
-            server
-                .guidance_state
-                .router_preflight("create_box")
-                .is_some()
-        );
+        assert!(server
+            .guidance_state
+            .router_preflight("create_box")
+            .is_some());
         let vocabulary: VocabularyInfo = server
             .list_vocabulary_tool()
             .await
@@ -16765,7 +16572,7 @@ fn ordinary_passage_lookup_preserves_legacy_identity_without_approval() {
 #[cfg(feature = "model-api")]
 #[tokio::test]
 async fn compact_bootstrap_has_one_canonical_read_state() {
-    use super::guidance_delivery::{PAGE_BYTES, resource_digest};
+    use super::guidance_delivery::{resource_digest, PAGE_BYTES};
     use super::guidance_session::GuidancePhase;
     use crate::plugins::agent_skills::{
         AgentSkill, AgentSkillId, AgentSkillRegistry, AgentSkillTrustLevel,
@@ -16867,12 +16674,10 @@ async fn compact_bootstrap_has_one_canonical_read_state() {
             "{pointer} must not be a read obligation"
         );
     }
-    assert!(
-        welcome
-            .required_guidance_card_ids
-            .iter()
-            .any(|id| id == "test.large.required")
-    );
+    assert!(welcome
+        .required_guidance_card_ids
+        .iter()
+        .any(|id| id == "test.large.required"));
 
     let (pages, resources) = drain_guidance_packet(&server).await;
     let first = serde_json::to_vec(&pages[0]).unwrap().len();
@@ -17000,12 +16805,10 @@ async fn missing_required_card_is_an_explicit_blocking_gap() {
         .find(|o| o.id == "read-guidance-card:missing.card")
         .unwrap();
     assert!(obligation.reason.contains("report_harness_incident"));
-    assert!(
-        server
-            .guidance_state
-            .router_preflight("create_box")
-            .is_some()
-    );
+    assert!(server
+        .guidance_state
+        .router_preflight("create_box")
+        .is_some());
     drop(server);
     worker.await.unwrap();
 }
@@ -17147,7 +16950,7 @@ fn repeated_long_strings(
 #[cfg(feature = "model-api")]
 #[tokio::test]
 async fn capability_snapshot_does_not_readvertise_resources_already_read() {
-    use super::guidance_session::{GuidancePhase, card_key};
+    use super::guidance_session::{card_key, GuidancePhase};
     let (sender, receiver) = mpsc::channel();
     let worker = tokio::task::spawn_blocking(move || {
         let mut world = onboarding_cost_world();
@@ -17314,24 +17117,18 @@ async fn negotiation_hello_states_shared_metadata_once() {
     assert_eq!(route.applies_to, "no_curated_paths");
     assert_eq!(route.suggested_next_tool, "request_corpus_expansion");
     assert!(!route.gap_record_is_terminal);
-    assert!(
-        route
-            .required_next_tools
-            .iter()
-            .any(|tool| tool == "get_harness_incident_status")
-    );
-    assert!(
-        route
-            .completion_criteria
-            .iter()
-            .any(|criterion| criterion.contains("a grounding passage does not close"))
-    );
-    assert!(
-        route
-            .guidance_card_id_fields
-            .iter()
-            .any(|field| field == "must_read_guidance_card_ids")
-    );
+    assert!(route
+        .required_next_tools
+        .iter()
+        .any(|tool| tool == "get_harness_incident_status"));
+    assert!(route
+        .completion_criteria
+        .iter()
+        .any(|criterion| criterion.contains("a grounding passage does not close")));
+    assert!(route
+        .guidance_card_id_fields
+        .iter()
+        .any(|field| field == "must_read_guidance_card_ids"));
     for gap in &snapshot.no_curated_paths {
         assert!(!gap.element_class.is_empty());
         assert_eq!(gap.suggested_next_tool, route.suggested_next_tool);
@@ -17358,22 +17155,18 @@ async fn negotiation_hello_states_shared_metadata_once() {
     assert_eq!(gap.completion_criteria, route.completion_criteria);
 
     // The invariants are stated once; the embedded live state omits them.
-    assert!(
-        !response["required_invariants"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(!response["required_invariants"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert!(response["guidance_state"]["required_invariants"].is_null());
     let typed: AgentWelcome = serde_json::from_value(response.clone()).unwrap();
-    assert!(
-        typed
-            .guidance_state
-            .as_ref()
-            .unwrap()
-            .required_invariants
-            .is_empty()
-    );
+    assert!(typed
+        .guidance_state
+        .as_ref()
+        .unwrap()
+        .required_invariants
+        .is_empty());
     // `get_agent_guidance_state` remains self-contained for rehydration.
     let live: serde_json::Value = server
         .get_agent_guidance_state_tool(Parameters(GuidanceStateRequest::default()))
@@ -17468,18 +17261,14 @@ async fn mutation_prerequisites_are_ledger_owned_and_gate_only_mutation() {
     assert_eq!(entry("card:test.chapter.missing")["available"], false);
     let state = server.guidance_state.snapshot().unwrap();
     assert_eq!(state.phase, GuidancePhase::Prepare);
-    assert!(
-        server
-            .guidance_state
-            .router_preflight("create_box")
-            .is_some()
-    );
-    assert!(
-        server
-            .guidance_state
-            .router_preflight("discover_curated_paths")
-            .is_none()
-    );
+    assert!(server
+        .guidance_state
+        .router_preflight("create_box")
+        .is_some());
+    assert!(server
+        .guidance_state
+        .router_preflight("discover_curated_paths")
+        .is_none());
     let missing = state
         .blocking_obligations
         .iter()
@@ -17505,20 +17294,16 @@ async fn mutation_prerequisites_are_ledger_owned_and_gate_only_mutation() {
         request = serde_json::from_value(page["next_arguments"].clone()).unwrap();
     }
     let state = server.guidance_state.snapshot().unwrap();
-    assert!(
-        state
-            .satisfied_obligations
-            .iter()
-            .any(|o| o == "before-mutation-card:test.chapter.start")
-    );
+    assert!(state
+        .satisfied_obligations
+        .iter()
+        .any(|o| o == "before-mutation-card:test.chapter.start"));
     // The unservable declaration still blocks mutation explicitly.
     assert_eq!(state.phase, GuidancePhase::Prepare);
-    assert!(
-        server
-            .guidance_state
-            .router_preflight("create_box")
-            .is_some()
-    );
+    assert!(server
+        .guidance_state
+        .router_preflight("create_box")
+        .is_some());
     drop(server);
     worker.await.unwrap();
 }
@@ -17730,11 +17515,9 @@ fn discovery_bounds_recipe_parameter_detail_with_exact_routes() {
                 omitted.retrieve.arguments,
                 json!({ "family_id": ranking.id })
             );
-            assert!(
-                ranking
-                    .how_to_instantiate
-                    .contains("omitted_detail.retrieve")
-            );
+            assert!(ranking
+                .how_to_instantiate
+                .contains("omitted_detail.retrieve"));
             assert!(!ranking.how_to_instantiate.contains("driver_00_mm"));
             // The route, as the list_recipe_families tool filters it, returns
             // exactly one family with the omitted parameters.
@@ -17744,11 +17527,9 @@ fn discovery_bounds_recipe_parameter_detail_with_exact_routes() {
                 .collect();
             assert_eq!(routed.len(), 1);
             assert_eq!(routed[0].parameters.len(), omitted.parameter_count);
-            assert!(
-                routed[0]
-                    .label
-                    .starts_with(ranking.label.trim_end_matches('…'))
-            );
+            assert!(routed[0]
+                .label
+                .starts_with(ranking.label.trim_end_matches('…')));
             full.parameters = routed[0].parameters.clone();
             full.label = routed[0].label.clone();
             full.omitted_detail = None;
@@ -17908,12 +17689,10 @@ fn discovery_repeats_shared_sections_compactly_with_owner_routes() {
     // Owners serve full entries and no section reference for themselves.
     assert!(section(&recipe, "curated_assets").is_none());
     assert_eq!(recipe.curated_assets.len(), 2);
-    assert!(
-        recipe
-            .curated_assets
-            .iter()
-            .all(|asset| !asset.how_to_use.is_empty() && !asset.target_types.is_empty())
-    );
+    assert!(recipe
+        .curated_assets
+        .iter()
+        .all(|asset| !asset.how_to_use.is_empty() && !asset.target_types.is_empty()));
     assert!(section(&parametric, "parametric_types").is_none());
     let full_type = &parametric.parametric_types[0];
     assert!(full_type.placement_contract.is_some());
@@ -17943,12 +17722,10 @@ fn discovery_repeats_shared_sections_compactly_with_owner_routes() {
     // The parametric kind keeps its own stricter applicability filter, so its
     // compact entries are a subset of the owner's; with none left there is no
     // section to reference.
-    assert!(
-        discover("parametric")
-            .curated_assets
-            .iter()
-            .all(|asset| owner_ids.contains(&&asset.asset_id))
-    );
+    assert!(discover("parametric")
+        .curated_assets
+        .iter()
+        .all(|asset| owner_ids.contains(&&asset.asset_id)));
     for kind in ["definition", "prior"] {
         let info = discover(kind);
         let assets_ref = section(&info, "curated_assets").expect("explicit compact section");
@@ -18020,12 +17797,10 @@ fn native_factory_creation_schemas_are_discoverable_and_match_profile_parsers() 
         let schema = &reply["payload_schema"];
         assert_eq!(schema["properties"]["type"]["const"], name);
         for required in ["type", "centre", "profile"] {
-            assert!(
-                schema["required"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(required))
-            );
+            assert!(schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(required)));
         }
         check_refs(schema, schema);
         let mut request = json!({"type":name,"centre":[0.,0.,0.],"profile":profile});
@@ -18055,11 +17830,9 @@ fn native_factory_creation_schemas_are_discoverable_and_match_profile_parsers() 
         );
     }
     assert!(handle_entity_creation_schema(&world, "unknown".into()).is_err());
-    assert!(
-        handle_entity_creation_schema(&world, "box".into())
-            .unwrap_err()
-            .contains("CreationSchemaUnavailable")
-    );
+    assert!(handle_entity_creation_schema(&world, "box".into())
+        .unwrap_err()
+        .contains("CreationSchemaUnavailable"));
 }
 
 #[cfg(feature = "model-api")]
@@ -18103,27 +17876,21 @@ fn definition_mcp_schema_exposes_canonical_nested_values() {
     let properties = schema["properties"].as_object().unwrap();
     assert!(properties.contains_key("body"));
     assert!(properties["parameters"].to_string().contains("array"));
-    assert!(
-        schema["$defs"]
-            .as_object()
-            .unwrap()
-            .contains_key("DefinitionBody")
-    );
-    assert!(
-        schema["$defs"]
-            .as_object()
-            .unwrap()
-            .contains_key("ParameterDef")
-    );
+    assert!(schema["$defs"]
+        .as_object()
+        .unwrap()
+        .contains_key("DefinitionBody"));
+    assert!(schema["$defs"]
+        .as_object()
+        .unwrap()
+        .contains_key("ParameterDef"));
     let place = &tools
         .iter()
         .find(|t| t.name == "occurrence.place")
         .unwrap()
         .input_schema;
-    assert!(
-        place["properties"]["overrides"]
-            .to_string()
-            .contains("object")
-    );
+    assert!(place["properties"]["overrides"]
+        .to_string()
+        .contains("object"));
     assert!(place["properties"]["offset"].to_string().contains("array"));
 }

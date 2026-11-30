@@ -532,7 +532,7 @@ impl ModelApiServer {
     ) -> Result<CallToolResult, McpError> {
         self.tool_call_allowed(name)?;
         self.guidance_call_allowed(name)?;
-        use super::profiles::{ToolCategory, tool_category};
+        use super::profiles::{tool_category, ToolCategory};
         let read = matches!(
             tool_category(name),
             ToolCategory::SessionContract | ToolCategory::Inspection | ToolCategory::Validation
@@ -3198,7 +3198,7 @@ fn guidance_observation(
 
 #[cfg(feature = "model-api")]
 fn tool_requires_authored_base(name: &str) -> bool {
-    use super::profiles::{ToolCategory, tool_category};
+    use super::profiles::{tool_category, ToolCategory};
     // Guard in the app world, in the same dispatch as the request. A
     // separate precheck RPC could race a new native gesture.
     let guarded = !matches!(
@@ -10682,13 +10682,11 @@ reports the active frame. Returns the updated editing context. Call exit_group w
                 value["corpus_revision"] = json!(entry.content_hash);
                 value["corpus_epoch"] = json!(index.epoch);
                 value["served_from_local_cache"] = json!(from_cache);
-                value["resources"] = json!(
-                    bundle
-                        .resources
-                        .iter()
-                        .map(|(path, r)| json!({"path":path,"media_type":r.media_type}))
-                        .collect::<Vec<_>>()
-                );
+                value["resources"] = json!(bundle
+                    .resources
+                    .iter()
+                    .map(|(path, r)| json!({"path":path,"media_type":r.media_type}))
+                    .collect::<Vec<_>>());
                 let catalog = profile_tool_catalog();
                 let available = catalog
                     .tools_for(CapabilityProfile::Full)
@@ -12258,11 +12256,9 @@ mod managed_save_schema_tests {
             "Screenshot defaults must not guess host /tmp paths"
         );
         let schema = serde_json::to_value(schemars::schema_for!(SaveProjectRequest)).unwrap();
-        assert!(
-            !schema["required"]
-                .as_array()
-                .is_some_and(|fields| fields.iter().any(|f| f == "path"))
-        );
+        assert!(!schema["required"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|f| f == "path")));
         let explicit: SaveProjectRequest =
             serde_json::from_value(serde_json::json!({"path":"/chosen/project.talos3d"})).unwrap();
         assert_eq!(explicit.path, "/chosen/project.talos3d");

@@ -1303,13 +1303,11 @@ mod tests {
         // The source assembly (`elem(1)`) must not appear in the
         // external memberships list — adapter handles self-retarget on
         // its own through the replace-source policy.
-        assert!(
-            input
-                .external_graph
-                .memberships
-                .iter()
-                .all(|m| m.assembly_id != elem(1))
-        );
+        assert!(input
+            .external_graph
+            .memberships
+            .iter()
+            .all(|m| m.assembly_id != elem(1)));
     }
 
     #[test]
@@ -1410,12 +1408,11 @@ mod tests {
         // 2 members -> 2 child slots.
         assert_eq!(out.plan.declared_slot_ids().len(), 2);
         // Replace-source self-retarget is recorded.
-        assert!(
-            out.migration_diff
-                .retargeted_assemblies
-                .iter()
-                .any(|r| r.assembly_id == elem(1))
-        );
+        assert!(out
+            .migration_diff
+            .retargeted_assemblies
+            .iter()
+            .any(|r| r.assembly_id == elem(1)));
         // Capability projection is missing descriptor metadata, so a
         // warning is recorded — gather does NOT fill descriptor info.
         assert!(out.migration_diff.warnings.iter().any(|w| matches!(
@@ -2116,13 +2113,11 @@ mod tests {
         // The boundary-spanning relation is *also* in
         // `external_graph.relations` so the migration diff's
         // `retargeted_relations` rule still fires for it.
-        assert!(
-            input
-                .external_graph
-                .relations
-                .iter()
-                .any(|r| r.relation_id == elem(32))
-        );
+        assert!(input
+            .external_graph
+            .relations
+            .iter()
+            .any(|r| r.relation_id == elem(32)));
 
         // The relation parameters should be preserved verbatim on the
         // internal snapshot.
@@ -2415,12 +2410,10 @@ mod tests {
                 .get("needs_room"),
             Some(&ExternalRelationClassification::RequiredContext),
         );
-        assert!(
-            !input
-                .relation_classification
-                .by_descriptor
-                .contains_key("ad_hoc")
-        );
+        assert!(!input
+            .relation_classification
+            .by_descriptor
+            .contains_key("ad_hoc"));
         // `default_unknown` stays None — unknown descriptors must
         // surface as warnings, not silently classify.
         assert!(input.relation_classification.default_unknown.is_none());

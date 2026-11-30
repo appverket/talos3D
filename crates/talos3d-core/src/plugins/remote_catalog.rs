@@ -84,9 +84,9 @@
 // own `#[cfg(not(target_arch = "wasm32"))]` inside this module. PP-WCT-1 Stage B
 // adds the wasm browser-fetch transport.
 mod inner {
-    use crate::plugins::modeling::definition_assets::DefinitionWorldExt;
     #[cfg(test)]
     use crate::plugins::modeling::definition_assets::DefinitionAppExt;
+    use crate::plugins::modeling::definition_assets::DefinitionWorldExt;
     use std::{
         collections::{HashMap, HashSet},
         sync::{Arc, Mutex},
@@ -107,8 +107,8 @@ mod inner {
         Definition, DefinitionId, DefinitionLibraryRegistry,
     };
     use crate::storage::wire::{
-        ChangeEvent, PublishArtifactRequest, PublishError, PublishScope,
-        definition_publish_request, material_def_publish_request,
+        definition_publish_request, material_def_publish_request, ChangeEvent,
+        PublishArtifactRequest, PublishError, PublishScope,
     };
     // ChangesResponse is only decoded on wasm (the native path uses the store's
     // own async subscription loop which returns ChangeEvents directly).

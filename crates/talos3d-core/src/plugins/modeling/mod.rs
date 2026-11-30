@@ -52,15 +52,15 @@ use crate::{
     plugins::{
         clipping_planes::ClipPlaneFactory,
         command_registry::{
-            CommandCategory, CommandDescriptor, CommandRegistryAppExt, CommandResult,
-            activate_tool_command,
+            activate_tool_command, CommandCategory, CommandDescriptor, CommandRegistryAppExt,
+            CommandResult,
         },
         definition_browser::{
-            DefinitionSelectionContext, DefinitionsWindowState, execute_create_definition_draft,
-            execute_derive_definition_draft, execute_instantiate_definition,
-            execute_open_definition_draft, execute_open_selected_occurrence_definition,
-            execute_patch_definition_draft, execute_promote_parameter_to_definition_default,
-            execute_publish_definition_draft, execute_toggle_definitions_browser,
+            execute_create_definition_draft, execute_derive_definition_draft,
+            execute_instantiate_definition, execute_open_definition_draft,
+            execute_open_selected_occurrence_definition, execute_patch_definition_draft,
+            execute_promote_parameter_to_definition_default, execute_publish_definition_draft,
+            execute_toggle_definitions_browser, DefinitionSelectionContext, DefinitionsWindowState,
         },
         handles::arm_move_handles,
         identity::ElementId,
@@ -75,8 +75,8 @@ use crate::{
             generic_factory::PrimitiveFactory,
             group::{GroupEditContext, GroupFactory},
             occurrence::{
-                ChangedDefinitions, OccurrenceFactory, RepresentationCache, evaluate_occurrences,
-                propagate_definition_changes_with_commands,
+                evaluate_occurrences, propagate_definition_changes_with_commands,
+                ChangedDefinitions, OccurrenceFactory, RepresentationCache,
             },
             primitives::{BoxPrimitive, CylinderPrimitive, PlanePrimitive, SpherePrimitive},
             profile::{ProfileExtrusion, ProfileRevolve, ProfileSweep},
@@ -85,7 +85,7 @@ use crate::{
         },
         toolbar::{ToolbarDescriptor, ToolbarDock, ToolbarRegistryAppExt, ToolbarSection},
         tools::ActiveTool,
-        transform::{TransformMode, TransformState, start_transform_mode},
+        transform::{start_transform_mode, TransformMode, TransformState},
     },
 };
 use bevy::{ecs::world::EntityRef, prelude::*};

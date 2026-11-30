@@ -12,7 +12,7 @@ use std::{
 };
 
 use bevy::prelude::*;
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::{de, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use super::void_declaration::VoidDeclaration;
@@ -3402,11 +3402,9 @@ mod canonical_definition_body_tests {
         let mut value = legacy_definition_with_expr(ExprNode::Literal { value: json!(1.0) });
         value["body"] = json!({"schema_version": 1});
         let error = serde_json::from_value::<Definition>(value).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("both canonical 'body' and legacy")
-        );
+        assert!(error
+            .to_string()
+            .contains("both canonical 'body' and legacy"));
     }
 
     #[test]
@@ -3417,11 +3415,9 @@ mod canonical_definition_body_tests {
         value.as_object_mut().unwrap().remove("compound");
         value["body"] = json!({"schema_version": 99});
         let error = serde_json::from_value::<Definition>(value).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("unsupported Definition body schema version 99")
-        );
+        assert!(error
+            .to_string()
+            .contains("unsupported Definition body schema version 99"));
     }
 
     #[test]
@@ -3652,11 +3648,9 @@ mod pp_dhost_param_type_tests {
         parameter_ref
             .validate_value(&json!("wall_thickness"), "parameter reference")
             .unwrap();
-        assert!(
-            parameter_ref
-                .validate_value(&json!(false), "parameter reference")
-                .is_err()
-        );
+        assert!(parameter_ref
+            .validate_value(&json!(false), "parameter reference")
+            .is_err());
     }
 
     #[test]
@@ -3785,11 +3779,9 @@ mod pp_dhost_param_type_tests {
                 ..
             })
         ));
-        assert!(
-            parameter
-                .validate_value(&json!(1.0), "catalog_value")
-                .is_ok()
-        );
+        assert!(parameter
+            .validate_value(&json!(1.0), "catalog_value")
+            .is_ok());
 
         parameter.metadata.unit = Some(ParameterUnit::typed(Unit::Count));
         assert_eq!(
@@ -4134,7 +4126,7 @@ mod pp_097_slot_multiplicity_tests {
 #[cfg(test)]
 mod pp_098_geometry_param_hash_tests {
     use super::*;
-    use serde_json::{Map, json};
+    use serde_json::{json, Map};
     use std::collections::HashMap;
 
     fn parameter(name: &str, default_value: Value, geometry_affecting: bool) -> ParameterDef {
@@ -4634,13 +4626,11 @@ mod pp_099_material_assignment_relocation_tests {
             .as_ref()
             .and_then(|a| a.render_material_id(None));
         assert_eq!(render.as_deref(), Some("foo.material"));
-        assert!(
-            library
-                .get(&DefinitionId("baz.clean".into()))
-                .unwrap()
-                .material_assignment
-                .is_none()
-        );
+        assert!(library
+            .get(&DefinitionId("baz.clean".into()))
+            .unwrap()
+            .material_assignment
+            .is_none());
     }
 
     #[test]

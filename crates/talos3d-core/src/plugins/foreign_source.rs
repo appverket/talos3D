@@ -5,21 +5,21 @@ use crate::plugins::modeling::{
 };
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    authored_edit_plan::{PlanContext, capture_snapshot, modifiers::EditPlanDraft},
+    authored_edit_plan::{capture_snapshot, modifiers::EditPlanDraft, PlanContext},
     identity::{ElementId, ElementIdAllocator},
     modeling::{
         definition::DefinitionId,
         dependency_graph::EntityDependencies,
         group::GroupMembers,
-        occurrence::{OccurrenceIdentity, OccurrenceSnapshot, occurrence_geometry_part_count},
+        occurrence::{occurrence_geometry_part_count, OccurrenceIdentity, OccurrenceSnapshot},
         primitives::TriangleMesh,
         snapshots::TriangleMeshSnapshot,
     },
-    semantic_shadow::{SemanticShadow, semantic_shadow_for_import_request},
+    semantic_shadow::{semantic_shadow_for_import_request, SemanticShadow},
 };
 
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;

@@ -2,7 +2,7 @@ use super::*;
 use crate::plugins::{
     authored_edit_plan::capture_snapshot,
     history::{
-        PendingCommandQueue, SemanticEnforcement, apply_pending_history_commands_for_test as drain,
+        apply_pending_history_commands_for_test as drain, PendingCommandQueue, SemanticEnforcement,
     },
     identity::ElementIdAllocator,
     modeling::{
@@ -96,12 +96,10 @@ fn release_uses_presented_id_without_reading_new_input_or_rerunning_modifiers() 
         .press(KeyCode::Enter);
     confirm_transform(&mut world);
     assert_eq!(world.resource::<Calls>().0.load(Ordering::Relaxed), 1);
-    assert!(
-        world
-            .resource::<AuthoredEditPlanRegistry>()
-            .get(plan.plan_id())
-            .is_none()
-    );
+    assert!(world
+        .resource::<AuthoredEditPlanRegistry>()
+        .get(plan.plan_id())
+        .is_none());
     drain(&mut world);
     assert_eq!(world.resource::<History>().undo_stack_len(), 1);
     assert_eq!(
@@ -142,22 +140,18 @@ fn next_frame_supersedes_candidate_and_cancel_restores_without_history() {
     assert_eq!(first.interaction_id(), second.interaction_id());
     assert_ne!(first.plan_id(), second.plan_id());
     assert_eq!(first.before_snapshots(), second.before_snapshots());
-    assert!(
-        world
-            .resource::<AuthoredEditPlanRegistry>()
-            .get(first.plan_id())
-            .is_none()
-    );
+    assert!(world
+        .resource::<AuthoredEditPlanRegistry>()
+        .get(first.plan_id())
+        .is_none());
     world
         .resource_mut::<ButtonInput<KeyCode>>()
         .press(KeyCode::Escape);
     cancel_transform(&mut world);
-    assert!(
-        world
-            .resource::<AuthoredEditPlanRegistry>()
-            .get(second.plan_id())
-            .is_none()
-    );
+    assert!(world
+        .resource::<AuthoredEditPlanRegistry>()
+        .get(second.plan_id())
+        .is_none());
     assert_eq!(
         capture_snapshot(&world, ElementId(1)).as_ref(),
         Some(&before)
@@ -207,12 +201,10 @@ fn native_history_action_cancels_presentation_before_the_action_runs() {
     world.resource_mut::<PendingCommandQueue>().queue_undo();
     drain(&mut world);
     assert!(world.resource::<TransformState>().is_idle());
-    assert!(
-        world
-            .resource::<AuthoredEditPlanRegistry>()
-            .get(&id)
-            .is_none()
-    );
+    assert!(world
+        .resource::<AuthoredEditPlanRegistry>()
+        .get(&id)
+        .is_none());
     assert_eq!(
         capture_snapshot(&world, ElementId(1)).as_ref(),
         Some(&before)
@@ -239,8 +231,8 @@ fn measure_bounded_full_candidate_stage(dependency_count: usize) {
         use crate::plugins::{
             authored_edit_plan::dependencies::HarnessPlannerBindings,
             curation::{
-                CurationConnection, CurationReleaseStore, RELEASE_SCHEMA, ReleaseArtifact,
-                ReleaseManifest,
+                CurationConnection, CurationReleaseStore, ReleaseArtifact, ReleaseManifest,
+                RELEASE_SCHEMA,
             },
         };
         let store = CurationReleaseStore::default();
@@ -351,12 +343,10 @@ fn stationary_input_keeps_the_inspectable_candidate_id_stable() {
         observed.active_edit_plan.unwrap().plan_id,
         original.plan_id().0
     );
-    assert!(
-        world
-            .resource::<AuthoredEditPlanRegistry>()
-            .get(original.plan_id())
-            .is_some()
-    );
+    assert!(world
+        .resource::<AuthoredEditPlanRegistry>()
+        .get(original.plan_id())
+        .is_some());
 }
 
 #[test]
@@ -408,7 +398,7 @@ fn push_pull_support_edge_inference_matches_live_preview_commit_and_undo() {
     use crate::plugins::{
         cursor::DrawingPlane,
         modeling::{
-            face_sketch::{FaceSketchShape, shape_profile},
+            face_sketch::{shape_profile, FaceSketchShape},
             profile_feature::{
                 FaceProfileFeature, FaceProfileFeatureFactory, FaceProfileFeatureSnapshot,
             },
@@ -529,11 +519,9 @@ fn push_pull_support_edge_inference_matches_live_preview_commit_and_undo() {
         capture_snapshot(&world, ElementId(2)).as_ref(),
         Some(&presented)
     );
-    assert!(
-        world
-            .get::<BoxPrimitive>(find_entity_by_element_id_readonly(&world, ElementId(1)).unwrap())
-            .is_some()
-    );
+    assert!(world
+        .get::<BoxPrimitive>(find_entity_by_element_id_readonly(&world, ElementId(1)).unwrap())
+        .is_some());
 }
 
 #[test]
@@ -547,7 +535,7 @@ fn boundary_preview_can_collapse_reopen_cancel_commit_and_undo_without_mesh_conv
             boundary_edit::{self, BoundarySession},
             profile::Profile2d,
             profile_feature::{
-                FaceProfileFeature, FaceProfileFeatureFactory, make_face_profile_feature_snapshot,
+                make_face_profile_feature_snapshot, FaceProfileFeature, FaceProfileFeatureFactory,
             },
         },
     };
@@ -687,8 +675,8 @@ fn repeated_copy_inherits_harness_dependency_at_queue_and_execution() {
     use crate::plugins::{
         authored_edit_plan::dependencies::HarnessPlannerBindings,
         curation::{
-            CurationConnection, CurationReleaseStore, RELEASE_SCHEMA, ReleaseArtifact,
-            ReleaseManifest,
+            CurationConnection, CurationReleaseStore, ReleaseArtifact, ReleaseManifest,
+            RELEASE_SCHEMA,
         },
     };
     for withdraw_before_queue in [true, false] {
@@ -903,13 +891,11 @@ fn compound_preview_commit_undo_retain_entities_assets_and_authored_placement() 
             );
             assert_eq!(world.get::<Transform>(*entity).unwrap(), local);
             assert_eq!(world.get::<Mesh3d>(*entity).unwrap().id(), *mesh);
-            assert!(
-                world
-                    .get::<GlobalTransform>(*entity)
-                    .unwrap()
-                    .translation()
-                    .abs_diff_eq(local.translation + Vec3::X * delta, 1e-5)
-            );
+            assert!(world
+                .get::<GlobalTransform>(*entity)
+                .unwrap()
+                .translation()
+                .abs_diff_eq(local.translation + Vec3::X * delta, 1e-5));
         }
         assert_eq!(world.resource::<Assets<Mesh>>().len(), 1);
     }

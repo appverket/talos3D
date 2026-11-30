@@ -31,15 +31,15 @@ use crate::capability_registry::CapabilityRegistry;
 use crate::plugins::perf_stats::add_outliner_build_time;
 use crate::plugins::{
     command_registry::{
-        CommandCategory, CommandDescriptor, CommandRegistry, CommandRegistryAppExt, CommandResult,
-        PendingCommandInvocations, queue_command_invocation_resource,
+        queue_command_invocation_resource, CommandCategory, CommandDescriptor, CommandRegistry,
+        CommandRegistryAppExt, CommandResult, PendingCommandInvocations,
     },
     egui_chrome::EguiChromeSystems,
     identity::ElementId,
     layers::entity_on_locked_layer,
     modeling::{
         assembly::SemanticRelation,
-        group::{GroupEditContext, GroupMembers, semantic_assembly_physical_group_links},
+        group::{semantic_assembly_physical_group_links, GroupEditContext, GroupMembers},
         occurrence::{GeneratedOccurrencePart, OccurrenceIdentity},
     },
     selection::{OccurrenceEditContext, Selected},
@@ -1349,12 +1349,10 @@ mod tests {
             .insert(1);
         request_selection_reveal(&mut world);
         build_outliner_tree(&mut world);
-        assert!(
-            !world
-                .resource::<OutlinerWindowState>()
-                .collapsed
-                .contains(&1)
-        );
+        assert!(!world
+            .resource::<OutlinerWindowState>()
+            .collapsed
+            .contains(&1));
         world
             .resource_mut::<OutlinerWindowState>()
             .collapsed
@@ -1363,12 +1361,10 @@ mod tests {
         build_outliner_tree(&mut world);
         world.resource_mut::<OutlinerWindowState>().visible = true;
         build_outliner_tree(&mut world);
-        assert!(
-            !world
-                .resource::<OutlinerWindowState>()
-                .collapsed
-                .contains(&1)
-        );
+        assert!(!world
+            .resource::<OutlinerWindowState>()
+            .collapsed
+            .contains(&1));
         assert_eq!(
             world.resource::<OutlinerWindowState>().pending_reveal,
             Some(2)
@@ -1566,12 +1562,10 @@ mod tests {
         context.enter(ElementId(2));
         world.insert_resource(context);
         build_outliner_tree(&mut world);
-        assert!(
-            !world
-                .resource::<OutlinerWindowState>()
-                .collapsed
-                .contains(&1)
-        );
+        assert!(!world
+            .resource::<OutlinerWindowState>()
+            .collapsed
+            .contains(&1));
         assert_eq!(
             world.resource::<OutlinerWindowState>().pending_reveal,
             Some(2)

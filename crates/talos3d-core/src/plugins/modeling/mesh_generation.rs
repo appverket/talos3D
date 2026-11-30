@@ -21,7 +21,7 @@ use crate::plugins::modeling::{
     profile_feature::EvaluatedFeature,
 };
 #[cfg(feature = "perf-stats")]
-use crate::plugins::perf_stats::{PerfStats, add_gizmo_line_count, add_mesh_regen_count};
+use crate::plugins::perf_stats::{add_gizmo_line_count, add_mesh_regen_count, PerfStats};
 
 const PRIMITIVE_COLOR: Color = Color::srgb(0.78, 0.82, 0.88);
 const PLANE_COLOR: Color = Color::srgba(0.72, 0.8, 0.92, 0.75);

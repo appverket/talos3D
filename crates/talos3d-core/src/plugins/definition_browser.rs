@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::{ecs::world::EntityRef, prelude::*};
-use bevy_egui::{EguiContexts, egui};
-use serde_json::{Value, json};
+use bevy_egui::{egui, EguiContexts};
+use serde_json::{json, Value};
 
 use crate::{
     authored_entity::BoxedEntity,
@@ -17,22 +17,22 @@ use crate::{
     plugins::{
         asset_browser::{self, AssetBrowserWindow, AssetListView, BrowsableAsset},
         command_registry::{
-            CommandResult, PendingCommandInvocations, queue_command_invocation_resource,
+            queue_command_invocation_resource, CommandResult, PendingCommandInvocations,
         },
         commands::{enqueue_create_boxed_entity, enqueue_create_definition},
         cursor::CursorWorldPos,
         definition_authoring::{
-            DefinitionDraft, DefinitionDraftId, DefinitionDraftRegistry, DefinitionPatch,
             apply_patch_to_draft, blank_definition, preview_registry_for_draft, validate_draft,
+            DefinitionDraft, DefinitionDraftId, DefinitionDraftRegistry, DefinitionPatch,
         },
         definition_preview_scene::{
-            DefinitionPreviewScene, DefinitionPreviewTarget, PendingPreviewClick,
-            draw_definition_3d_preview,
+            draw_definition_3d_preview, DefinitionPreviewScene, DefinitionPreviewTarget,
+            PendingPreviewClick,
         },
         egui_chrome::{remaining_available_rect, show_top_level_panel},
-        history::{EditorCommand, PendingCommandQueue, apply_pending_history_commands},
+        history::{apply_pending_history_commands, EditorCommand, PendingCommandQueue},
         identity::{ElementId, ElementIdAllocator},
-        materials::{MaterialRegistry, material_assignment_from_value},
+        materials::{material_assignment_from_value, MaterialRegistry},
         modeling::{
             assembly::{RelationSnapshot, SemanticRelation},
             definition::{
@@ -41,9 +41,9 @@ use crate::{
                 ResolvedParam, SlotMultiplicity, ValueProvenance,
             },
             occurrence::{
-                HostedOccurrenceContext, OccurrenceIdentity, OccurrenceSnapshot,
                 resolve_compound_slot_occurrence_context,
                 resolve_compound_slot_occurrence_context_with_root_overrides,
+                HostedOccurrenceContext, OccurrenceIdentity, OccurrenceSnapshot,
             },
         },
         registry_generation::RegistryGeneration,
@@ -5758,11 +5758,9 @@ mod tests {
             .unwrap();
 
         let mut cache = DefinitionListCache::default();
-        assert!(
-            cache
-                .entries(&registry, &libraries, None, false, "")
-                .is_empty()
-        );
+        assert!(cache
+            .entries(&registry, &libraries, None, false, "")
+            .is_empty());
 
         let from_library = cache.entries(
             &registry,

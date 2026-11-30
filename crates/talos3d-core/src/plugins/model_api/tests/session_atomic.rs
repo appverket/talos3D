@@ -6,8 +6,8 @@ use crate::curation::procedural_session::{
 use crate::curation::{ArgExpr, McpToolId, Postcondition, StepId};
 use crate::plugins::modeling::definition_assets::DefinitionWorldExt;
 use crate::plugins::procedural_session_mcp::{
-    SessionCommitRequest, SessionCreateRequest, SessionEvalRequest, world_commit_with_executor,
-    world_create, world_eval,
+    world_commit_with_executor, world_create, world_eval, SessionCommitRequest,
+    SessionCreateRequest, SessionEvalRequest,
 };
 
 fn append(world: &mut World, request: &SessionCommitRequest, id: &str, tool: &str, args: Value) {

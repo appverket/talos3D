@@ -28,8 +28,8 @@ use crate::plugins::drafting::authoring::{
     active_draft_membership_target, active_drafting_frame, draft_membership_add_snapshots,
 };
 use crate::plugins::modeling::group::{
-    GroupEditContext, GroupFrame, GroupMembers, GroupSnapshot, compose_snapshot_into_frame,
-    group_membership_add_snapshots,
+    compose_snapshot_into_frame, group_membership_add_snapshots, GroupEditContext, GroupFrame,
+    GroupMembers, GroupSnapshot,
 };
 #[cfg(feature = "model-api")]
 use crate::plugins::modeling::void_declaration::{OpeningContext, VoidLink, VoidPlacementOutcome};
@@ -832,8 +832,8 @@ pub fn prepare_entity_changes(
     command: ApplyEntityChangesCommand,
 ) -> Result<crate::plugins::authored_edit_plan::modifiers::EditPlanDraft, String> {
     use crate::plugins::authored_edit_plan::{
+        modifiers::{apply_edit_modifiers, EditModifierRequest, EditPlanDraft},
         PlanContext,
-        modifiers::{EditModifierRequest, EditPlanDraft, apply_edit_modifiers},
     };
     let mut draft = EditPlanDraft {
         source_artifacts: Vec::new(),
@@ -1125,7 +1125,7 @@ mod tests {
     use crate::{
         capability_registry::CapabilityRegistry,
         plugins::{
-            history::{History, apply_pending_history_commands},
+            history::{apply_pending_history_commands, History},
             modeling::{
                 assembly::{RelationFactory, SemanticRelation},
                 group::{

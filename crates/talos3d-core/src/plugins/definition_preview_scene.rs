@@ -38,14 +38,14 @@
 //! carries `ElementId`.
 
 use bevy::{
-    camera::{RenderTarget, visibility::RenderLayers},
+    camera::{visibility::RenderLayers, RenderTarget},
     gizmos::config::{GizmoConfigGroup, GizmoConfigStore},
     prelude::*,
     render::render_resource::{
         Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
     },
 };
-use bevy_egui::{EguiContexts, EguiTextureHandle, egui};
+use bevy_egui::{egui, EguiContexts, EguiTextureHandle};
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -58,7 +58,7 @@ use crate::plugins::{
     modeling::{
         definition::{DefinitionId, DefinitionSnapshot, OverrideMap},
         mesh_generation::EvaluationSet,
-        occurrence::{GeneratedOccurrencePart, OccurrenceIdentity, render_occurrence},
+        occurrence::{render_occurrence, GeneratedOccurrencePart, OccurrenceIdentity},
         primitive_trait::Primitive as _,
         primitives::ShapeRotation,
         profile::ProfileExtrusion,
@@ -1037,7 +1037,7 @@ mod tests {
         use crate::plugins::modeling::{
             definition::Definition,
             mesh_generation::PrimitiveMaterial,
-            occurrence::{RepresentationCache, occurrence_generated_bounds},
+            occurrence::{occurrence_generated_bounds, RepresentationCache},
         };
         let def:Definition=serde_json::from_value(serde_json::json!({
             "id":"test.field","name":"Dimensional field","definition_kind":"Solid","definition_version":1,

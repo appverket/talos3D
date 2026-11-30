@@ -4,7 +4,7 @@ use talos3d_core::plugins::modeling::definition_assets::DefinitionWorldExt;
 use talos3d_core::{
     capability_registry::CapabilityRegistry,
     plugins::{
-        command_registry::{CommandRegistry, execute_command},
+        command_registry::{execute_command, CommandRegistry},
         document_properties::DocumentProperties,
         document_state::DocumentState,
         history::{History, HistoryPlugin, PendingCommandQueue},
@@ -14,7 +14,7 @@ use talos3d_core::{
         materials::{MaterialAssignment, MaterialDef, MaterialPlugin, MaterialRegistry},
         modeling::definition::{DefinitionLibraryRegistry, DefinitionSnapshot},
         named_views::NamedViewRegistry,
-        persistence::{OpaquePersistedEntities, capture_project_file_bytes, open_project_bytes},
+        persistence::{capture_project_file_bytes, open_project_bytes, OpaquePersistedEntities},
         property_edit::PropertyEditState,
         selection::Selected,
         tools::ActiveTool,

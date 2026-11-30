@@ -3,9 +3,9 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::{ecs::system::SystemParam, prelude::*, window::PrimaryWindow};
 use bevy_egui::{
-    EguiContext, EguiContextSettings, EguiContexts, EguiFullOutput, EguiGlobalSettings, EguiInput,
-    EguiPlugin, EguiPostUpdateSet, EguiPreUpdateSet, EguiPrimaryContextPass, PrimaryEguiContext,
-    egui, input::WindowToEguiContextMap,
+    egui, input::WindowToEguiContextMap, EguiContext, EguiContextSettings, EguiContexts,
+    EguiFullOutput, EguiGlobalSettings, EguiInput, EguiPlugin, EguiPostUpdateSet, EguiPreUpdateSet,
+    EguiPrimaryContextPass, PrimaryEguiContext,
 };
 
 /// Aggregate input claims for Talos3D's manually driven primary egui pass.
@@ -85,22 +85,22 @@ use crate::curation::{NominationQueue, SourceRegistry};
 use crate::plugins::model_api::{ModelApiAuthentication, ModelApiRuntimeInfo};
 #[cfg(feature = "perf-stats")]
 use crate::plugins::perf_stats::{
-    PerfStats, add_layers_draw_time, add_outliner_draw_time, overlay_text as perf_overlay_text,
+    add_layers_draw_time, add_outliner_draw_time, overlay_text as perf_overlay_text, PerfStats,
 };
 use crate::plugins::{
     assistant_chat::{
-        ASSISTANT_PANEL_DEFAULT_WIDTH, AssistantChatState, PendingAssistantJob, RightSidebarState,
         assistant_panel_max_width, clamp_assistant_panel_width, draw_assistant_window,
+        AssistantChatState, PendingAssistantJob, RightSidebarState, ASSISTANT_PANEL_DEFAULT_WIDTH,
     },
     camera::{
-        CAMERA_TOOLBAR_ID, CameraControlsState, CameraProjectionMode, CameraViewPreset,
-        focal_length_range_mm,
+        focal_length_range_mm, CameraControlsState, CameraProjectionMode, CameraViewPreset,
+        CAMERA_TOOLBAR_ID,
     },
     command_registry::{
+        ordered_menu_categories, queue_command_invocation_resource, viewport_context_commands,
         CommandCategory, CommandDescriptor, CommandRegistry, CommandRegistryAppExt,
         CommandToggleStates, IconRegistry, PendingCommandInvocations,
-        ViewportContextCommandRegistry, ordered_menu_categories, queue_command_invocation_resource,
-        viewport_context_commands,
+        ViewportContextCommandRegistry,
     },
     commands::{
         ApplyEntityChangesCommand, BeginCommandGroup, CreateEntityCommand, DeleteEntitiesCommand,
@@ -108,8 +108,8 @@ use crate::plugins::{
     },
     cursor::{CursorWorldPos, ViewportUiInset},
     definition_browser::{
-        DefinitionSelectionContext, DefinitionsWindowState, draw_definition_lens,
-        draw_definitions_window, sync_definition_selection_context,
+        draw_definition_lens, draw_definitions_window, sync_definition_selection_context,
+        DefinitionSelectionContext, DefinitionsWindowState,
     },
     definition_preview_scene::{
         DefinitionPreviewScene, DefinitionPreviewTarget, PendingPreviewClick,
@@ -119,35 +119,35 @@ use crate::plugins::{
     drawing_export::ViewportExportState,
     identity::{ElementId, ElementIdAllocator},
     import::{
-        DocumentImportPlacementState, ImportOriginMode, ImportProgressState, ImportReviewState,
-        ImportedLayerPanelState, PendingImportCommit, apply_import_review_to_pending,
+        apply_import_review_to_pending, DocumentImportPlacementState, ImportOriginMode,
+        ImportProgressState, ImportReviewState, ImportedLayerPanelState, PendingImportCommit,
     },
     lighting::{
-        SceneLightKind, SceneLightNode, SceneLightObjectVisibility, SceneLightSnapshot,
-        SceneLightingSettings, create_daylight_rig,
+        create_daylight_rig, SceneLightKind, SceneLightNode, SceneLightObjectVisibility,
+        SceneLightSnapshot, SceneLightingSettings,
     },
-    material_browser::{MaterialsWindowState, draw_materials_window},
-    materials::{MaterialAssignment, MaterialRegistry, material_assignment_from_value},
+    material_browser::{draw_materials_window, MaterialsWindowState},
+    materials::{material_assignment_from_value, MaterialAssignment, MaterialRegistry},
     menu_bar::MenuBarState,
     modeling::{
         definition::DefinitionLibraryRegistry, group::GroupMembers, occurrence::OccurrenceIdentity,
     },
-    palette::{PaletteState, draw_command_palette},
+    palette::{draw_command_palette, PaletteState},
     persistence::{RecentFiles, RecoveryFiles},
     property_edit::{
-        PropertyEditState, PropertyPanelData, PropertyPanelState, SelectionSemanticKind,
         parse_property_value, property_panel_selection_signature, shared_property_value,
+        PropertyEditState, PropertyPanelData, PropertyPanelState, SelectionSemanticKind,
     },
     render_pipeline::{EdgeDisplayMode, RenderSettings, RenderTonemapping},
     selection::Selected,
     toolbar::{
+        apply_toolbar_float, redock_toolbar, serialize_floating_states, set_toolbar_visibility,
         FloatingToolbarStates, RedockTarget, ToolbarDescriptor, ToolbarDock, ToolbarLayoutState,
-        ToolbarRegistry, apply_toolbar_float, redock_toolbar, serialize_floating_states,
-        set_toolbar_visibility,
+        ToolbarRegistry,
     },
     tools::ActiveTool,
     transform::TransformState,
-    ui::{StatusBarData, coordinate_text, hint_text},
+    ui::{coordinate_text, hint_text, StatusBarData},
     units::DisplayUnit,
 };
 
@@ -1424,8 +1424,8 @@ mod primary_egui_pass_tests {
     };
     use bevy::prelude::*;
     use bevy_egui::{
-        EguiContext, EguiContextSettings, EguiFullOutput, EguiPrimaryContextPass,
-        PrimaryEguiContext, egui,
+        egui, EguiContext, EguiContextSettings, EguiFullOutput, EguiPrimaryContextPass,
+        PrimaryEguiContext,
     };
 
     #[derive(Resource, Default)]
@@ -1588,11 +1588,11 @@ mod primary_egui_pass_tests {
 #[cfg(test)]
 mod chrome_input_capture_tests {
     use super::{
-        ChromeInputCapture, ChromeInputFrameClaim, build_agent_onboarding_prompt,
-        build_codex_guidance_hooks_config, restrict_egui_context_map_to_primary_window,
+        build_agent_onboarding_prompt, build_codex_guidance_hooks_config,
+        restrict_egui_context_map_to_primary_window, ChromeInputCapture, ChromeInputFrameClaim,
     };
     use bevy::{prelude::*, window::PrimaryWindow};
-    use bevy_egui::{PrimaryEguiContext, input::WindowToEguiContextMap};
+    use bevy_egui::{input::WindowToEguiContextMap, PrimaryEguiContext};
 
     #[test]
     fn open_context_menu_claims_pointer_and_keyboard() {
@@ -1723,11 +1723,10 @@ mod chrome_input_capture_tests {
             Some(&primary_window)
         );
         assert_eq!(map.window_to_contexts.len(), 1);
-        assert!(
-            map.window_to_contexts
-                .get(&primary_window)
-                .is_some_and(|contexts| contexts.len() == 1 && contexts.contains(&primary_context))
-        );
+        assert!(map
+            .window_to_contexts
+            .get(&primary_window)
+            .is_some_and(|contexts| contexts.len() == 1 && contexts.contains(&primary_context)));
     }
 }
 
@@ -2414,11 +2413,9 @@ fn draw_category_menu_contents(
     // Fallback only: startup validation reports every command that lands here,
     // so a shipped composition should never show this submenu.
     let leftovers = ungrouped_menu_commands(category, category_commands, menu_groups);
-    debug_assert!(
-        leftovers
-            .iter()
-            .all(|descriptor| !rendered_ids.contains(&descriptor.id))
-    );
+    debug_assert!(leftovers
+        .iter()
+        .all(|descriptor| !rendered_ids.contains(&descriptor.id)));
     if !leftovers.is_empty() {
         menu_submenu(ui, "More", |ui| {
             for descriptor in leftovers {
@@ -6788,7 +6785,7 @@ fn apply_chrome_visuals(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::{CREATE_MENU_GROUPS, MenuSubmenuSpec, VIEW_MENU_GROUPS};
+    use super::{MenuSubmenuSpec, CREATE_MENU_GROUPS, VIEW_MENU_GROUPS};
 
     #[test]
     fn guide_inspector_keeps_direction_unitless_and_lengths_in_document_units() {
@@ -6921,7 +6918,7 @@ mod tests {
 #[cfg(test)]
 mod chrome_exposure_tests {
     use super::*;
-    use crate::plugins::command_registry::{CommandRegistryAppExt, execute_command};
+    use crate::plugins::command_registry::{execute_command, CommandRegistryAppExt};
 
     #[test]
     fn overflowing_band_spills_in_order_without_dropping_items() {

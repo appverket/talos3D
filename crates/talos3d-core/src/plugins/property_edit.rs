@@ -812,17 +812,15 @@ mod tests {
             knowledge_revision: None,
         });
         sync_property_panel_data(&mut world);
-        assert!(
-            world
-                .resource::<PropertyPanelData>()
-                .explanation
-                .as_ref()
-                .unwrap()
-                .sections[0]
-                .rows[0]
-                .text
-                .contains("Human decision")
-        );
+        assert!(world
+            .resource::<PropertyPanelData>()
+            .explanation
+            .as_ref()
+            .unwrap()
+            .sections[0]
+            .rows[0]
+            .text
+            .contains("Human decision"));
         world.resource_mut::<TransformState>().mode =
             crate::plugins::transform::TransformMode::Moving;
         sync_property_panel_data(&mut world);

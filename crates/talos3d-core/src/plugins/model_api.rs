@@ -24,9 +24,9 @@ use bevy::window::PrimaryWindow;
 use bevy::winit::{EventLoopProxy, EventLoopProxyWrapper, WinitSettings, WinitUserEvent};
 use bevy::{ecs::world::EntityRef, prelude::*};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 #[cfg(feature = "model-api")]
 use serde_json::json;
+use serde_json::Value;
 
 #[cfg(feature = "model-api")]
 use crate::authored_entity::AuthoredEntity;
@@ -37,9 +37,9 @@ use crate::capability_registry::{
     FaceId, GeneratedEdgeRef, GeneratedFaceRef, SelectableSubobjectInfo, SubobjectDisplayOverrides,
     SubobjectSelection,
 };
-use crate::curation::MaterialSpecBody;
 #[cfg(feature = "model-api")]
 use crate::curation::api::{DraftMaterialSpecRequest, ListMaterialSpecsFilter, MaterialSpecInfo};
+use crate::curation::MaterialSpecBody;
 #[cfg(feature = "model-api")]
 use crate::plugins::agent_skills::{
     AgentSkill, AgentSkillDraftRequest, AgentSkillId, AgentSkillRegistry, AgentSkillSearch,
@@ -63,15 +63,15 @@ use crate::plugins::identity::ElementId;
 #[cfg(feature = "model-api")]
 use crate::plugins::identity::ElementIdAllocator;
 use crate::plugins::materials::MaterialAssignment;
-use crate::plugins::modeling::group::{GroupEditContext, GroupMembers};
 #[cfg(feature = "model-api")]
 use crate::plugins::modeling::group::{
-    GroupFrame, GroupSnapshot, collect_group_members_recursive, compute_group_bounds_from_world,
-    group_frame, group_frame_change_snapshots, is_group,
+    collect_group_members_recursive, compute_group_bounds_from_world, group_frame,
+    group_frame_change_snapshots, is_group, GroupFrame, GroupSnapshot,
 };
+use crate::plugins::modeling::group::{GroupEditContext, GroupMembers};
 #[cfg(feature = "model-api")]
 use crate::plugins::modeling::occurrence::HostedAnchor;
-use crate::plugins::modeling::semantics::{GeometrySemantics, geometry_semantics_for_snapshot};
+use crate::plugins::modeling::semantics::{geometry_semantics_for_snapshot, GeometrySemantics};
 #[cfg(feature = "model-api")]
 use crate::plugins::modeling::subobject_topology::{
     canonical_edge_indices, canonical_half_edge_index, evaluated_subobject_mesh,
@@ -81,35 +81,35 @@ use crate::plugins::modeling::subobject_topology::{
 #[cfg(feature = "model-api")]
 use crate::plugins::render_pipeline::{EdgeDisplayMode, RenderSettings, RenderTonemapping};
 #[cfg(feature = "model-api")]
-use crate::plugins::transform::{TransformMode, TransformState, prepare_transform_edit};
+use crate::plugins::transform::{prepare_transform_edit, TransformMode, TransformState};
 #[cfg(feature = "model-api")]
 use crate::plugins::{
     camera::{
-        CameraProjectionMode, OrbitCamera, focus_orbit_camera_on_bounds,
-        perspective_distance_to_orthographic_scale, restore_live_camera,
+        focus_orbit_camera_on_bounds, perspective_distance_to_orthographic_scale,
+        restore_live_camera, CameraProjectionMode, OrbitCamera,
     },
     commands::{
-        ApplyEntityChangesCommand, BeginCommandGroup, CreateEntityCommand, DeleteEntitiesCommand,
-        EndCommandGroup, ResolvedDeleteEntitiesCommand, find_entity_by_element_id,
+        find_entity_by_element_id, ApplyEntityChangesCommand, BeginCommandGroup,
+        CreateEntityCommand, DeleteEntitiesCommand, EndCommandGroup, ResolvedDeleteEntitiesCommand,
     },
     dimension_line::constrained_box_edge_dimension_line_point,
     document_properties::DocumentProperties,
     document_state::DocumentState,
     history::History,
-    import::{ImportRegistry, ImporterDescriptor, import_file_now},
+    import::{import_file_now, ImportRegistry, ImporterDescriptor},
     layers::{LayerAssignment, LayerRegistry, LayerState},
     lighting::{
-        SceneLightNode, SceneLightingSettings, create_daylight_rig, scene_light_object_exposed,
+        create_daylight_rig, scene_light_object_exposed, SceneLightNode, SceneLightingSettings,
     },
     materials::{
-        MaterialDef, MaterialRegistry, TextureRef, TextureRegistry, normalize_material_textures,
+        normalize_material_textures, MaterialDef, MaterialRegistry, TextureRef, TextureRegistry,
     },
     named_views::NamedViewRegistry,
     persistence::{load_project_from_path, save_project_to_path},
-    selection::{Selected, retain_selected_entity},
+    selection::{retain_selected_entity, Selected},
     toolbar::{
-        ToolbarDock, ToolbarLayoutState, ToolbarRegistry, ToolbarSection,
-        update_toolbar_layout_entry,
+        update_toolbar_layout_entry, ToolbarDock, ToolbarLayoutState, ToolbarRegistry,
+        ToolbarSection,
     },
 };
 
@@ -118,13 +118,12 @@ use std::{
     env, fs,
     net::TcpListener as StdTcpListener,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{mpsc, Arc, Mutex},
     thread,
 };
 
 #[cfg(feature = "model-api")]
 use rmcp::{
-    ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, tool::ToolCallContext, wrapper::Parameters},
     model::{
         CallToolRequestParams, CallToolResult, Content, ListToolsResult, PaginatedRequestParams,
@@ -132,18 +131,18 @@ use rmcp::{
     },
     schemars::JsonSchema,
     service::RequestContext,
-    tool, tool_router, transport,
+    tool, tool_router, transport, ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
 };
 
 #[cfg(all(feature = "model-api", not(target_arch = "wasm32")))]
 use rmcp::transport::streamable_http_server::{
-    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
 };
 
 #[cfg(feature = "model-api")]
 use tokio::sync::oneshot;
 #[cfg(feature = "model-api")]
-use tokio::time::{Duration, sleep};
+use tokio::time::{sleep, Duration};
 
 #[cfg(feature = "model-api")]
 pub struct ModelApiPlugin;
@@ -828,8 +827,8 @@ mod request;
 use request::handle_model_api_request;
 #[cfg(feature = "model-api")]
 use request::{
-    ApiResult, ModelApiReceiver, ModelApiRequest, ObligationResolution, ResolveObligationRequest,
-    ResolveObligationResult, poll_model_api_requests,
+    poll_model_api_requests, ApiResult, ModelApiReceiver, ModelApiRequest, ObligationResolution,
+    ResolveObligationRequest, ResolveObligationResult,
 };
 
 #[cfg(all(feature = "model-api", not(target_arch = "wasm32")))]
@@ -837,8 +836,8 @@ use request::{
 mod runtime_transport;
 #[cfg(all(feature = "model-api", not(target_arch = "wasm32")))]
 use runtime_transport::{
-    ModelApiDiscoveryCleanup, annotate_window_title_with_model_api_instance,
-    resolve_model_api_runtime, spawn_model_api_server,
+    annotate_window_title_with_model_api_instance, resolve_model_api_runtime,
+    spawn_model_api_server, ModelApiDiscoveryCleanup,
 };
 
 #[cfg(feature = "model-api")]
@@ -847,7 +846,7 @@ mod profiles;
 pub use profiles::CapabilityProfile;
 #[cfg(feature = "model-api")]
 use profiles::{
-    SessionProfileState, default_profile_from_env, profile_allows, profiles_containing,
+    default_profile_from_env, profile_allows, profiles_containing, SessionProfileState,
 };
 
 #[cfg(feature = "model-api")]
@@ -858,20 +857,20 @@ mod guidance_relevance;
 mod guidance_session;
 #[cfg(feature = "model-api")]
 use guidance_delivery::{
-    DeliveredGuidance, GuidanceDeliveryKind, GuidanceDeliveryRequest, GuidanceDeliveryStore,
-    GuidanceResource, resource_digest,
+    resource_digest, DeliveredGuidance, GuidanceDeliveryKind, GuidanceDeliveryRequest,
+    GuidanceDeliveryStore, GuidanceResource,
 };
 #[cfg(feature = "model-api")]
 pub use guidance_relevance::{GuidanceTaskContext, OptionalReason};
 #[cfg(feature = "model-api")]
+use guidance_session::{
+    card_key, hook_tool_name, skill_key, GuidanceCompletionRequest, GuidancePreflightRequest,
+    GuidanceSessionStore, GuidanceStateRequest, GUIDANCE_KEY,
+};
+#[cfg(feature = "model-api")]
 pub use guidance_session::{
     AgentGuidanceState, GuidanceNextAction, GuidanceObligation, GuidancePhase, LifecycleHookEvent,
     LifecycleHookProjection,
-};
-#[cfg(feature = "model-api")]
-use guidance_session::{
-    GUIDANCE_KEY, GuidanceCompletionRequest, GuidancePreflightRequest, GuidanceSessionStore,
-    GuidanceStateRequest, card_key, hook_tool_name, skill_key,
 };
 
 #[cfg(feature = "model-api")]
@@ -2333,7 +2332,7 @@ pub fn handle_bim_material_get_effective(
     request: BimMaterialGetEffectiveRequest,
 ) -> Result<Value, String> {
     use crate::plugins::modeling::bim_material_assignment::{
-        BimMaterialAssignmentOverride, BimMaterialAssignmentRegistry, effective_assignment,
+        effective_assignment, BimMaterialAssignmentOverride, BimMaterialAssignmentRegistry,
     };
 
     ensure_bim_material_registry(world);
@@ -4641,7 +4640,7 @@ fn handle_get_elevation_profile(
     resolution: Option<usize>,
 ) -> Result<serde_json::Value, String> {
     use crate::plugins::elevation_profile::{
-        DEFAULT_RESOLUTION, ElevationDirection, compute_elevation_profile,
+        compute_elevation_profile, ElevationDirection, DEFAULT_RESOLUTION,
     };
     let direction = ElevationDirection::parse(direction).ok_or_else(|| {
         format!("unknown elevation direction '{direction}'; use north, south, east or west")
@@ -4798,8 +4797,8 @@ fn handle_place_sheet_dimension(
     request: PlaceSheetDimensionRequest,
 ) -> Result<u64, String> {
     use crate::plugins::drafting_sheet::{
-        DEFAULT_MARGIN_MM, DEFAULT_SCALE_DENOMINATOR, sheet_paper_to_world,
-        sheet_view_from_active_camera,
+        sheet_paper_to_world, sheet_view_from_active_camera, DEFAULT_MARGIN_MM,
+        DEFAULT_SCALE_DENOMINATOR,
     };
     let scale = request
         .scale_denominator
@@ -5030,7 +5029,7 @@ fn handle_invoke_command(
     command_id: &str,
     parameters: Value,
 ) -> Result<Value, String> {
-    use crate::plugins::command_registry::{CommandResult, execute_command};
+    use crate::plugins::command_registry::{execute_command, CommandResult};
 
     // Route through the same canonical executor the UI uses, so an MCP
     // `invoke_command` is equivalent to triggering the command from a menu,
@@ -8063,7 +8062,7 @@ fn upsert_workspace_definition_draft(
     tool_name: &str,
 ) -> ApiResult<DefinitionLibraryEntry> {
     use crate::plugins::{
-        definition_authoring::{DefinitionDraftId, validate_draft},
+        definition_authoring::{validate_draft, DefinitionDraftId},
         modeling::definition::DefinitionLibraryId,
     };
 
@@ -8843,8 +8842,8 @@ fn validate_relation_endpoints(
     source: ElementId,
     target: ElementId,
 ) -> ApiResult<()> {
+    use crate::semantics::{evaluate, PlanIntent, SemanticGraph, SemanticPlan, Verdict};
     use crate::semantics::{BindTarget, PredicateId, WorldSemanticContext};
-    use crate::semantics::{PlanIntent, SemanticGraph, SemanticPlan, Verdict, evaluate};
 
     // Coarse descriptor check first: cheap, and it still catches type-level
     // mistakes on unclassified geometry.
@@ -9466,8 +9465,8 @@ pub fn prepare_occurrence_override_request(
     overrides: Value,
 ) -> Result<crate::plugins::authored_edit_plan::modifiers::EditPlanDraft, String> {
     use crate::plugins::{
-        authored_edit_plan::{PlanContext, modifiers::EditPlanDraft},
-        modeling::occurrence::{OccurrenceSnapshot, validate_occurrence_geometry},
+        authored_edit_plan::{modifiers::EditPlanDraft, PlanContext},
+        modeling::occurrence::{validate_occurrence_geometry, OccurrenceSnapshot},
     };
     let eid = ElementId(element_id);
     ensure_user_editable_entity(world, eid, "edited")?;
@@ -10595,8 +10594,8 @@ impl crate::plugins::procedural_session_mcp::SessionStepExecutor for ModelApiSte
 pub fn register_model_api_session_tools(
     registry: &mut crate::curation::procedural_session::SessionToolRegistry,
 ) {
-    use crate::curation::McpToolId;
     use crate::curation::procedural_session::SessionToolDescriptor;
+    use crate::curation::McpToolId;
     registry.register(SessionToolDescriptor {
         tool: McpToolId::new("create_box"),
         mutates: true,
@@ -11571,8 +11570,8 @@ pub fn handle_bim_property_set_set(
 ) -> Result<Value, String> {
     use crate::plugins::modeling::definition::DefinitionId;
     use crate::plugins::modeling::property_sets::{
-        PropertySetChangeKind, PropertySetChanged, PropertySetMap, PropertySetSchemaRegistry,
-        PropertyValue, set_property_validated,
+        set_property_validated, PropertySetChangeKind, PropertySetChanged, PropertySetMap,
+        PropertySetSchemaRegistry, PropertyValue,
     };
     use bevy::ecs::message::Messages;
 
@@ -11822,8 +11821,8 @@ pub fn handle_bim_spatial_assign(
     container_kind: &str,
 ) -> Result<Value, String> {
     use crate::plugins::modeling::spatial_container::{
-        SpatialContainerKind, SpatialContainerKindRegistry, SpatialContainmentGraph,
-        SpatialMembership, validate_assignment,
+        validate_assignment, SpatialContainerKind, SpatialContainerKindRegistry,
+        SpatialContainmentGraph, SpatialMembership,
     };
 
     let child = ElementId(child_element_id);
@@ -12252,7 +12251,7 @@ fn transform_group_as_unit(
     let mut pivoted = request.clone();
     pivoted.pivot = Some([pivot.x as f64, pivot.y as f64, pivot.z as f64]);
     let leaf_snaps = capture_snapshots_by_ids(world, &leaf_ids)?;
-    use crate::plugins::transform::{TransformMotion, rigid_after};
+    use crate::plugins::transform::{rigid_after, TransformMotion};
     let motion = match normalized_transform_operation(&request.operation).as_str() {
         "move" => Some(TransformMotion::Move(transform_move_delta(
             request, authoring,
@@ -12718,7 +12717,7 @@ pub fn handle_get_claim_grounding(
     element_id: u64,
     path_filter: Option<String>,
 ) -> ApiResult<Vec<ClaimGroundingEntry>> {
-    use crate::capability_registry::{ElementClassAssignment, effective_promotion_critical_paths};
+    use crate::capability_registry::{effective_promotion_critical_paths, ElementClassAssignment};
     use crate::plugins::refinement::{ClaimGrounding, RefinementStateComponent};
 
     let eid = ElementId(element_id);
@@ -12856,8 +12855,8 @@ fn promote_refinement_in_transaction(
     overrides: serde_json::Value,
 ) -> Result<PromoteRefinementResult, crate::plugins::refinement::PromoteError> {
     use crate::plugins::refinement::{
-        ClaimPath, PromoteError, PromoteRefinementRequest, RecipeId, RefinementState,
-        RefinementStateComponent, apply_promote_refinement_with_links,
+        apply_promote_refinement_with_links, ClaimPath, PromoteError, PromoteRefinementRequest,
+        RecipeId, RefinementState, RefinementStateComponent,
     };
 
     let transaction_history_depth = world
@@ -13531,7 +13530,7 @@ fn handle_demote_refinement(
     request: DemoteRefinementRequest,
 ) -> ApiResult<DemoteRefinementResult> {
     use crate::plugins::refinement::{
-        RefinementState, RefinementStateComponent, apply_refinement_demotion_plan,
+        apply_refinement_demotion_plan, RefinementState, RefinementStateComponent,
     };
 
     let target_state = RefinementState::from_str(&request.target_state)
@@ -13689,7 +13688,7 @@ pub fn handle_run_validation(
     element_id: u64,
 ) -> ApiResult<Vec<ValidationFindingInfo>> {
     use crate::plugins::refinement::{
-        ObligationSet, RefinementStateComponent, validate_declared_state_obligations,
+        validate_declared_state_obligations, ObligationSet, RefinementStateComponent,
     };
 
     let eid = ElementId(element_id);
@@ -17212,7 +17211,7 @@ fn governing_physical_thickness_mm(world: &World, root: ElementId) -> Result<Opt
     use crate::plugins::{
         modeling::assembly::SemanticAssembly,
         refinement::{
-            ObligationSet, ObligationStatus, is_parked_refinement_entity, query_refined_into,
+            is_parked_refinement_entity, query_refined_into, ObligationSet, ObligationStatus,
         },
     };
     fn in_active_scope(world: &World, root: ElementId, target: ElementId) -> bool {
@@ -17625,11 +17624,11 @@ fn build_refinement_promotion_plan(
     overrides: serde_json::Value,
 ) -> ApiResult<RefinementPromotionPlanInfo> {
     use crate::capability_registry::{
-        CapabilityRegistry, ElementClassAssignment, effective_obligations,
+        effective_obligations, CapabilityRegistry, ElementClassAssignment,
     };
     use crate::plugins::refinement::{
-        Obligation, ObligationSet, ObligationStatus, RefinementState, RefinementStateComponent,
-        resolve_refinement_subtree, validate_declared_state_obligations,
+        resolve_refinement_subtree, validate_declared_state_obligations, Obligation, ObligationSet,
+        ObligationStatus, RefinementState, RefinementStateComponent,
     };
 
     let target_state = RefinementState::from_str(&target_state_str)
@@ -18040,8 +18039,8 @@ fn context_inference(
     crate::plugins::refinement::RefinementInferenceEvidence,
 )> {
     use crate::plugins::refinement::{
-        RefinementInferenceEvidence, RefinementState, RefinementStateComponent, SemanticIntent,
-        list_refinement_branches,
+        list_refinement_branches, RefinementInferenceEvidence, RefinementState,
+        RefinementStateComponent, SemanticIntent,
     };
     let mut target = RefinementState::Conceptual;
     let mut details = Vec::new();
@@ -18307,8 +18306,8 @@ pub(crate) fn handle_create_refinement_goal(
     request: CreateRefinementGoalRequest,
 ) -> ApiResult<RefinementGoalInfo> {
     use crate::plugins::refinement::{
-        ClaimPath, RecipeId, RefinementGoal, RefinementGoalRegistry, RefinementGoalScopeKind,
-        RefinementGoalStatus, RefinementGoalTarget, RefinementState, resolve_refinement_subtree,
+        resolve_refinement_subtree, ClaimPath, RecipeId, RefinementGoal, RefinementGoalRegistry,
+        RefinementGoalScopeKind, RefinementGoalStatus, RefinementGoalTarget, RefinementState,
     };
 
     if request.requested_outcomes.is_empty() {
@@ -18423,7 +18422,7 @@ fn refinement_goal_info(
     goal: &crate::plugins::refinement::RefinementGoal,
     captured_plans: Option<Vec<RefinementPromotionPlanInfo>>,
 ) -> RefinementGoalInfo {
-    use crate::plugins::refinement::{RefinementStateComponent, refinement_goal_coverage};
+    use crate::plugins::refinement::{refinement_goal_coverage, RefinementStateComponent};
 
     let target_plans = captured_plans.unwrap_or_else(|| {
         goal.proposed_targets
@@ -18565,8 +18564,8 @@ pub(crate) fn handle_apply_refinement_goal(
     goal_id: &str,
 ) -> ApiResult<ApplyRefinementGoalResult> {
     use crate::plugins::refinement::{
-        RefinementGoalRegistry, RefinementGoalStatus, RefinementStateComponent,
-        refinement_goal_coverage,
+        refinement_goal_coverage, RefinementGoalRegistry, RefinementGoalStatus,
+        RefinementStateComponent,
     };
 
     let goal = world
@@ -19149,8 +19148,8 @@ pub fn handle_save_recipe_draft(
     use crate::plugins::corpus_gap::{CorpusGapQueue, CorpusPassageRegistry};
     use crate::plugins::knowledge_assets::KnowledgeResidency;
     use crate::plugins::recipe_drafts::{
-        RecipeDraftArtifact, RecipeDraftParameter, RecipeDraftRegistry, RecipeDraftStatus,
-        recipe_draft_meta_for,
+        recipe_draft_meta_for, RecipeDraftArtifact, RecipeDraftParameter, RecipeDraftRegistry,
+        RecipeDraftStatus,
     };
 
     if let Some(ref gap_id) = request.gap_id {
@@ -19319,8 +19318,8 @@ pub fn handle_save_assembly_pattern_draft(
 ) -> ApiResult<AssemblyPatternDraftInfo> {
     use crate::capability_registry::{AssemblyPatternLayerDescriptor, AssemblyPatternRelationRule};
     use crate::plugins::assembly_pattern_drafts::{
-        AssemblyPatternDraftArtifact, AssemblyPatternDraftRegistry, AssemblyPatternDraftStatus,
-        assembly_pattern_draft_meta_for,
+        assembly_pattern_draft_meta_for, AssemblyPatternDraftArtifact,
+        AssemblyPatternDraftRegistry, AssemblyPatternDraftStatus,
     };
     use crate::plugins::corpus_gap::{CorpusGapQueue, CorpusPassageRegistry};
     use crate::plugins::knowledge_assets::KnowledgeResidency;
@@ -20374,12 +20373,10 @@ mod setting_out_physical_binding_tests {
                 .abs()
                 < 1e-3
         );
-        assert!(
-            !handle_run_validation(&world, 1)
-                .unwrap()
-                .iter()
-                .any(|f| f.validator.starts_with("SettingOut"))
-        );
+        assert!(!handle_run_validation(&world, 1)
+            .unwrap()
+            .iter()
+            .any(|f| f.validator.starts_with("SettingOut")));
         // Exercise the exact final instantiate_recipe metadata grouping stage,
         // not only the preceding promotion. The locator contract survives it.
         use crate::capability_registry::{ElementClassAssignment, ElementClassId};
@@ -20429,11 +20426,9 @@ mod setting_out_physical_binding_tests {
         );
         world.get_mut::<ObligationSet>(group).unwrap().entries[0] =
             obligation("setting_out_reservation", 999);
-        assert!(
-            governing_physical_thickness_mm(&world, ElementId(1))
-                .unwrap_err()
-                .contains("Ambiguous")
-        );
+        assert!(governing_physical_thickness_mm(&world, ElementId(1))
+            .unwrap_err()
+            .contains("Ambiguous"));
         world.entity_mut(group).insert(retained.clone());
         let duplicate = world
             .spawn((
@@ -20442,11 +20437,9 @@ mod setting_out_physical_binding_tests {
                 world.get::<ElementClassAssignment>(group).unwrap().clone(),
             ))
             .id();
-        assert!(
-            governing_physical_thickness_mm(&world, ElementId(1))
-                .unwrap_err()
-                .contains("Ambiguous semantic owners")
-        );
+        assert!(governing_physical_thickness_mm(&world, ElementId(1))
+            .unwrap_err()
+            .contains("Ambiguous semantic owners"));
         world.despawn(duplicate);
         world.entity_mut(root).insert(retained);
         world.despawn(group);
@@ -20455,33 +20448,25 @@ mod setting_out_physical_binding_tests {
             .unwrap()
             .half_extents
             .z = 0.15;
-        assert!(
-            handle_run_validation(&world, 1)
-                .unwrap()
-                .iter()
-                .any(|f| f.validator == "SettingOutContractDrift")
-        );
+        assert!(handle_run_validation(&world, 1)
+            .unwrap()
+            .iter()
+            .any(|f| f.validator == "SettingOutContractDrift"));
         world
             .get_mut::<BoxPrimitive>(physical)
             .unwrap()
             .half_extents
             .z = 0.1391;
         world.get_mut::<ObligationSet>(root).unwrap().entries[1] = obligation("coarse_envelope", 3);
-        assert!(
-            governing_physical_thickness_mm(&world, ElementId(1))
-                .unwrap_err()
-                .contains("Ambiguous")
-        );
+        assert!(governing_physical_thickness_mm(&world, ElementId(1))
+            .unwrap_err()
+            .contains("Ambiguous"));
         world.get_mut::<ObligationSet>(root).unwrap().entries =
             vec![obligation("setting_out_reservation", 999)];
-        assert!(
-            handle_run_validation(&world, 1)
-                .unwrap()
-                .iter()
-                .any(
-                    |f| f.validator == "SettingOutPhysicalBinding" && f.message.contains("missing")
-                )
-        );
+        assert!(handle_run_validation(&world, 1)
+            .unwrap()
+            .iter()
+            .any(|f| f.validator == "SettingOutPhysicalBinding" && f.message.contains("missing")));
         world.get_mut::<ObligationSet>(root).unwrap().entries =
             vec![obligation("setting_out_reservation", 2)];
         world
@@ -20489,11 +20474,9 @@ mod setting_out_physical_binding_tests {
             .unwrap()
             .members
             .clear();
-        assert!(
-            governing_physical_thickness_mm(&world, ElementId(1))
-                .unwrap_err()
-                .contains("not an active member")
-        );
+        assert!(governing_physical_thickness_mm(&world, ElementId(1))
+            .unwrap_err()
+            .contains("not an active member"));
         world
             .get_mut::<SemanticAssembly>(assembly)
             .unwrap()
@@ -20517,11 +20500,9 @@ mod setting_out_physical_binding_tests {
                 metadata: json!({}),
             },
         ));
-        assert!(
-            governing_physical_thickness_mm(&world, ElementId(1))
-                .unwrap_err()
-                .contains("Cyclic")
-        );
+        assert!(governing_physical_thickness_mm(&world, ElementId(1))
+            .unwrap_err()
+            .contains("Cyclic"));
         world
             .entity_mut(physical)
             .remove::<(ObligationSet, SemanticAssembly)>();
@@ -20536,26 +20517,20 @@ mod setting_out_physical_binding_tests {
                 status: crate::plugins::refinement::RefinementBranchStatus::Parked,
                 basis: Default::default(),
             });
-        assert!(
-            governing_physical_thickness_mm(&world, ElementId(1))
-                .unwrap_err()
-                .contains("not an active member")
-        );
+        assert!(governing_physical_thickness_mm(&world, ElementId(1))
+            .unwrap_err()
+            .contains("not an active member"));
         world
             .entity_mut(branch)
             .remove::<crate::plugins::refinement::RefinementBranch>();
         world.entity_mut(physical).remove::<BoxPrimitive>();
-        assert!(
-            governing_physical_thickness_mm(&world, ElementId(1))
-                .unwrap_err()
-                .contains("no measurable authored thickness")
-        );
+        assert!(governing_physical_thickness_mm(&world, ElementId(1))
+            .unwrap_err()
+            .contains("no measurable authored thickness"));
         world.despawn(branch);
-        assert!(
-            governing_physical_thickness_mm(&world, ElementId(1))
-                .unwrap_err()
-                .contains("not an active member")
-        );
+        assert!(governing_physical_thickness_mm(&world, ElementId(1))
+            .unwrap_err()
+            .contains("not an active member"));
         world.entity_mut(root).remove::<ObligationSet>();
         assert!(
             (governing_physical_thickness_mm(&world, ElementId(1))
@@ -20567,11 +20542,9 @@ mod setting_out_physical_binding_tests {
             "an undelegated physical body must still be measured directly"
         );
         world.entity_mut(root).remove::<BoxPrimitive>();
-        assert!(
-            handle_run_validation(&world, 1)
-                .unwrap()
-                .iter()
-                .any(|f| f.validator == "SettingOutPhysicalBinding")
-        );
+        assert!(handle_run_validation(&world, 1)
+            .unwrap()
+            .iter()
+            .any(|f| f.validator == "SettingOutPhysicalBinding"));
     }
 }

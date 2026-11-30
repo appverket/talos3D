@@ -9,7 +9,7 @@ use std::{
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::plugins::{
     commands::{enqueue_create_definition, enqueue_update_definition},
@@ -1479,14 +1479,12 @@ mod tests {
         )
         .expect("patch should succeed");
 
-        assert!(
-            drafts
-                .get(&draft_id)
-                .expect("draft still exists")
-                .working_copy
-                .material_assignment
-                .is_none()
-        );
+        assert!(drafts
+            .get(&draft_id)
+            .expect("draft still exists")
+            .working_copy
+            .material_assignment
+            .is_none());
     }
 
     #[test]

@@ -2369,13 +2369,11 @@ mod tests {
             Some(assignment.clone())
         );
         execute_clear_material_assignment_on_selection(&mut world, &Value::Null).unwrap();
-        assert!(
-            world
-                .get::<OccurrenceIdentity>(entity)
-                .unwrap()
-                .material_override
-                .is_none()
-        );
+        assert!(world
+            .get::<OccurrenceIdentity>(entity)
+            .unwrap()
+            .material_override
+            .is_none());
         execute_apply_material_to_selection(
             &mut world,
             &serde_json::json!({"material_id": "finish"}),

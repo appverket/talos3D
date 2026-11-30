@@ -12,13 +12,13 @@ use crate::{
     plugins::{
         identity::ElementId,
         layers::LayerAssignment,
-        materials::{MaterialAssignment, material_assignment_from_value},
+        materials::{material_assignment_from_value, MaterialAssignment},
         modeling::{primitives::ShapeRotation, void_declaration::OpeningContext},
     },
 };
 
 use super::{
-    generic_snapshot::{PrimitiveSnapshot, draw_primitive_wireframe_with_overrides},
+    generic_snapshot::{draw_primitive_wireframe_with_overrides, PrimitiveSnapshot},
     primitive_trait::Primitive,
     snapshots::ray_triangle_intersection,
 };
