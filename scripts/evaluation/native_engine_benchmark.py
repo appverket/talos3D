@@ -133,8 +133,8 @@ def main():
             raise RuntimeError("Active p95 exceeds the acceptance budget")
         if args.baseline:
             baseline = json.loads(args.baseline.read_text())
-            for field in ("fixture_sha256", "camera", "window", "yaw_drag"):
-                if baseline.get(field) != report[field]:
+            for field in ("fixture_sha256", "camera", "window", "yaw_drag", "grip"):
+                if baseline.get(field, "center" if field == "grip" else None) != report[field]:
                     raise RuntimeError(f"Baseline {field} differs")
             for metric in ("active_p95_ms", "activation_ms", "release_ms", "active_worst_ms"):
                 old = max(r[metric] for r in baseline["runs"])

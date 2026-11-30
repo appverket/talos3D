@@ -2001,3 +2001,51 @@ mod material_inventory_tests {
         );
     }
 }
+
+// Advertised schemas use the canonical semantic types. Handlers retain the
+// existing JSON parser so migration fields and explicit null updates survive.
+#[cfg(feature = "model-api")]
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub(super) struct DefinitionInputFields {
+    pub void_declaration: Option<crate::plugins::modeling::void_declaration::VoidDeclaration>,
+    pub body: Option<crate::plugins::modeling::definition::DefinitionBody>,
+    pub definition_kind: Option<crate::plugins::modeling::definition::DefinitionKind>,
+    pub base_definition_id: Option<String>,
+    pub parameters: Option<Vec<crate::plugins::modeling::definition::ParameterDef>>,
+    pub domain_data: Option<serde_json::Map<String, Value>>,
+    pub material_assignment: Option<crate::plugins::materials::MaterialAssignment>,
+}
+
+#[cfg(feature = "model-api")]
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub(super) struct DefinitionCreateInput {
+    pub name: String,
+    #[serde(flatten)]
+    pub fields: DefinitionInputFields,
+}
+
+#[cfg(feature = "model-api")]
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub(super) struct DefinitionUpdateInput {
+    pub definition_id: String,
+    pub name: Option<String>,
+    #[serde(flatten)]
+    pub fields: DefinitionInputFields,
+}
+
+#[cfg(feature = "model-api")]
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub(super) struct OccurrencePlaceInput {
+    pub definition_id: String,
+    pub library_id: Option<String>,
+    pub overrides: Option<serde_json::Map<String, Value>>,
+    pub offset: Option<[f32; 3]>,
+    pub rotation: Option<[f32; 4]>,
+    pub label: Option<String>,
+    pub domain_data: Option<serde_json::Map<String, Value>>,
+    pub hosting: Option<serde_json::Map<String, Value>>,
+}

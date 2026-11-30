@@ -4976,7 +4976,9 @@ fn authored_model_bounds(world: &World) -> Option<crate::authored_entity::Entity
     let mut aggregate = None;
 
     for entity_ref in query.iter(world) {
-        if !scene_light_object_exposed(&entity_ref, world) {
+        if entity_ref.contains::<crate::plugins::definition_preview_scene::PreviewOnly>()
+            || !scene_light_object_exposed(&entity_ref, world)
+        {
             continue;
         }
         let Some(snapshot) = registry.capture_snapshot(&entity_ref, world) else {

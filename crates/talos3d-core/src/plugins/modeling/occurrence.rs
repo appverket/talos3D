@@ -920,6 +920,32 @@ impl AuthoredEntityFactory for OccurrenceFactory {
         )
     }
 
+    fn contribute_model_summary(
+        &self,
+        world: &World,
+        summary: &mut crate::capability_registry::ModelSummaryAccumulator,
+    ) {
+        let bounds = all_occurrence_generated_bounds(world);
+        let Some(mut query) = world.try_query::<(Entity, &ElementId, &OccurrenceIdentity)>() else {
+            return;
+        };
+        for (entity, id, _) in query.iter(world) {
+            if world
+                .get::<crate::plugins::definition_preview_scene::PreviewOnly>(entity)
+                .is_some()
+            {
+                continue;
+            }
+            *summary
+                .entity_counts
+                .entry("occurrence".into())
+                .or_default() += 1;
+            if let Some(bounds) = bounds.get(id) {
+                summary.bounding_points.extend([bounds.min, bounds.max]);
+            }
+        }
+    }
+
     fn from_persisted_json(&self, data: &Value) -> Result<BoxedEntity, String> {
         let element_id_val = data
             .get("element_id")
@@ -1582,7 +1608,10 @@ pub(crate) fn render_occurrence(
             &part.cache_key,
         );
         let mut entity = world.entity_mut(entity_id);
-        entity.insert(GlobalTransform::from(transform).mul_transform(part.transform));
+        entity.insert((
+            GlobalTransform::from(transform).mul_transform(part.transform),
+            Visibility::Inherited,
+        ));
         apply_spawned_material_assignment(&mut entity, &part.definition);
         if selected {
             entity.insert(crate::plugins::selection::Selected);

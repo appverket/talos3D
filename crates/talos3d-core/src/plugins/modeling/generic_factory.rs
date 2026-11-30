@@ -12,13 +12,13 @@ use crate::{
     plugins::{
         identity::ElementId,
         layers::LayerAssignment,
-        materials::{material_assignment_from_value, MaterialAssignment},
+        materials::{MaterialAssignment, material_assignment_from_value},
         modeling::{primitives::ShapeRotation, void_declaration::OpeningContext},
     },
 };
 
 use super::{
-    generic_snapshot::{draw_primitive_wireframe_with_overrides, PrimitiveSnapshot},
+    generic_snapshot::{PrimitiveSnapshot, draw_primitive_wireframe_with_overrides},
     primitive_trait::Primitive,
     snapshots::ray_triangle_intersection,
 };
@@ -256,7 +256,11 @@ impl<P: Primitive + PartialEq> AuthoredEntityFactory for PrimitiveFactory<P> {
     fn contribute_model_summary(&self, world: &World, summary: &mut ModelSummaryAccumulator) {
         let mut query = world.try_query::<EntityRef>().unwrap();
         for entity_ref in query.iter(world) {
-            if entity_ref.contains::<OpeningContext>() {
+            if entity_ref.contains::<OpeningContext>()
+                || entity_ref.contains::<super::occurrence::GeneratedOccurrencePart>()
+                || entity_ref.contains::<super::occurrence::OccurrenceIdentity>()
+                || entity_ref.contains::<crate::plugins::definition_preview_scene::PreviewOnly>()
+            {
                 continue;
             }
             let Some(primitive) = entity_ref.get::<P>() else {

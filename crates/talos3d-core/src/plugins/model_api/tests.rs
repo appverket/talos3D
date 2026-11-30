@@ -18061,3 +18061,69 @@ fn native_factory_creation_schemas_are_discoverable_and_match_profile_parsers() 
             .contains("CreationSchemaUnavailable")
     );
 }
+
+#[cfg(feature = "model-api")]
+#[test]
+fn occurrence_summary_and_framing_exclude_definition_preview() {
+    use crate::plugins::definition_preview_scene::PreviewOnly;
+    let mut world = init_model_api_test_world();
+    let definition = handle_create_definition(&mut world, make_rect_extrusion_request()).unwrap();
+    let id = handle_place_occurrence(
+        &mut world,
+        json!({"definition_id":definition.definition_id,"offset":[10.0,5.0,3.0]}),
+    )
+    .unwrap();
+    let preview = handle_place_occurrence(
+        &mut world,
+        json!({"definition_id":definition.definition_id,"offset":[0.0,-100.0,0.0]}),
+    )
+    .unwrap();
+    let preview_entity = find_entity_by_element_id_readonly(&world, ElementId(preview)).unwrap();
+    world.entity_mut(preview_entity).insert(PreviewOnly);
+    let bounds =
+        crate::plugins::modeling::occurrence::occurrence_generated_bounds(&world, ElementId(id))
+            .unwrap();
+    let summary = model_summary(&world);
+    assert_eq!(summary.entity_counts.get("occurrence"), Some(&1));
+    let reported = summary.bounding_box.unwrap();
+    assert_eq!(reported.min, bounds.min.to_array());
+    assert_eq!(reported.max, bounds.max.to_array());
+    assert_eq!(authored_model_bounds(&world), Some(bounds));
+}
+
+#[cfg(feature = "model-api")]
+#[test]
+fn definition_mcp_schema_exposes_canonical_nested_values() {
+    let tools = super::server::profile_tool_catalog().router.list_all();
+    let schema = &tools
+        .iter()
+        .find(|t| t.name == "definition.create")
+        .unwrap()
+        .input_schema;
+    let properties = schema["properties"].as_object().unwrap();
+    assert!(properties.contains_key("body"));
+    assert!(properties["parameters"].to_string().contains("array"));
+    assert!(
+        schema["$defs"]
+            .as_object()
+            .unwrap()
+            .contains_key("DefinitionBody")
+    );
+    assert!(
+        schema["$defs"]
+            .as_object()
+            .unwrap()
+            .contains_key("ParameterDef")
+    );
+    let place = &tools
+        .iter()
+        .find(|t| t.name == "occurrence.place")
+        .unwrap()
+        .input_schema;
+    assert!(
+        place["properties"]["overrides"]
+            .to_string()
+            .contains("object")
+    );
+    assert!(place["properties"]["offset"].to_string().contains("array"));
+}

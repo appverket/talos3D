@@ -897,6 +897,10 @@ fn compound_preview_commit_undo_retain_entities_assets_and_authored_placement() 
             .unwrap();
         for (entity, mesh, local) in &parts {
             assert_eq!(world.get::<ChildOf>(*entity).unwrap().parent(), root);
+            assert_eq!(
+                world.get::<Visibility>(*entity),
+                Some(&Visibility::Inherited)
+            );
             assert_eq!(world.get::<Transform>(*entity).unwrap(), local);
             assert_eq!(world.get::<Mesh3d>(*entity).unwrap().id(), *mesh);
             assert!(

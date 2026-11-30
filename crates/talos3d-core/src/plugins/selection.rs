@@ -1,18 +1,18 @@
 use crate::plugins::commands::find_entity_by_element_id_readonly;
 use bevy::{
     ecs::{system::SystemParam, world::EntityRef},
-    input::{mouse::MouseButtonInput, ButtonState},
+    input::{ButtonState, mouse::MouseButtonInput},
     picking::prelude::*,
     prelude::*,
     window::{PrimaryWindow, WindowEvent},
 };
-use bevy_egui::{egui, EguiContexts};
+use bevy_egui::{EguiContexts, egui};
 
 use crate::{
     authored_entity::{EntityBounds, EntityScope},
     capability_registry::{CapabilityRegistry, HitCandidate, SubobjectSelection},
     plugins::{
-        camera::{orbit_modifier_pressed, pan_modifier_pressed, OrbitCamera},
+        camera::{OrbitCamera, orbit_modifier_pressed, pan_modifier_pressed},
         command_registry::{
             CommandCategory, CommandDescriptor, CommandRegistryAppExt, CommandResult,
         },
@@ -23,17 +23,16 @@ use crate::{
         handles::HandleInteractionState,
         identity::ElementId,
         input_ownership::{InputOwnership, InputPhase},
-        layers::{entity_on_visible_layer, LayerAssignment, LayerRegistry, DEFAULT_LAYER_NAME},
+        layers::{DEFAULT_LAYER_NAME, LayerAssignment, LayerRegistry, entity_on_visible_layer},
         lighting::{SceneLightNode, SceneLightObjectVisibility},
         modeling::{
             group::{
-                collect_group_members_recursive, find_group_for_member, GroupEditContext,
-                GroupEditMuted, GroupMembers,
+                GroupEditContext, GroupEditMuted, GroupMembers, collect_group_members_recursive,
+                find_group_for_member,
             },
             occurrence::{GeneratedOccurrencePart, OccurrenceIdentity},
-            primitive_trait::{ray_aabb_intersection, Primitive},
+            primitive_trait::{Primitive, ray_aabb_intersection},
             primitives::ShapeRotation,
-            profile::ProfileExtrusion,
             profile_feature::{FaceProfileFeature, FeatureOperand},
             void_declaration::OpeningContext,
         },
@@ -1698,30 +1697,7 @@ fn occurrence_generated_part_bounds(
 ) -> Option<EntityBounds> {
     entity_ref.get::<OccurrenceIdentity>()?;
     let owner = entity_ref.get::<ElementId>().copied()?;
-    let mut query = world.try_query::<(
-        &GeneratedOccurrencePart,
-        &ProfileExtrusion,
-        Option<&ShapeRotation>,
-    )>()?;
-    let mut min = Vec3::splat(f32::MAX);
-    let mut max = Vec3::splat(f32::MIN);
-    let mut any = false;
-
-    for (part, extrusion, rotation) in query.iter(world) {
-        if part.owner != owner {
-            continue;
-        }
-        let rotation = rotation
-            .map(|rotation| rotation.0)
-            .unwrap_or(Quat::IDENTITY);
-        if let Some(bounds) = extrusion.bounds(rotation) {
-            min = min.min(bounds.min);
-            max = max.max(bounds.max);
-            any = true;
-        }
-    }
-
-    any.then_some(EntityBounds { min, max })
+    crate::plugins::modeling::occurrence::occurrence_generated_bounds(world, owner)
 }
 
 fn draw_bounds_wireframe(gizmos: &mut Gizmos, bounds: &EntityBounds, color: Color) {
@@ -3466,7 +3442,7 @@ mod tests {
     fn quick_grip_drag_uses_press_position_and_does_not_deselect_the_assembly() {
         use crate::plugins::{
             authored_edit_plan::AuthoredEditPlanRegistry,
-            handles::{handle_handle_pointer_input, HandleContext},
+            handles::{HandleContext, handle_handle_pointer_input},
             history::History,
             snap::SnapResult,
             transform::{TransformMode, TransformPlugin, TransformState},
@@ -3535,17 +3511,18 @@ mod tests {
         );
         assert!(app.world().resource::<TransformState>().confirm_on_release);
         assert!(app.world().get::<Selected>(selected).is_some());
-        assert!(app
-            .world()
-            .resource::<SelectionPointerEvents>()
-            .edges
-            .is_empty());
+        assert!(
+            app.world()
+                .resource::<SelectionPointerEvents>()
+                .edges
+                .is_empty()
+        );
     }
 
     #[test]
     fn public_ux_double_click_uses_the_native_ordered_pointer_path() {
         use crate::plugins::ux_harness::{
-            enqueue_multi_click, UxHarnessPlugin, UxMultiClickRequest,
+            UxHarnessPlugin, UxMultiClickRequest, enqueue_multi_click,
         };
         let (mut app, _) = native_selection_app();
         app.init_resource::<Messages<bevy::window::CursorMoved>>()
@@ -3606,18 +3583,19 @@ mod tests {
         queue_native_edges(&mut app, window, &[Released]);
         app.update();
         assert!(app.world().resource::<GroupEditContext>().is_root());
-        assert!(app
-            .world_mut()
-            .query_filtered::<Entity, With<Selected>>()
-            .iter(app.world())
-            .next()
-            .is_none());
+        assert!(
+            app.world_mut()
+                .query_filtered::<Entity, With<Selected>>()
+                .iter(app.world())
+                .next()
+                .is_none()
+        );
     }
 
     #[test]
     fn native_pointer_positions_reject_coalesced_drags_and_distant_click_pairs() {
-        use bevy::window::CursorMoved;
         use ButtonState::{Pressed, Released};
+        use bevy::window::CursorMoved;
         let (mut app, window) = native_selection_app();
         let move_to = |app: &mut App, position| {
             app.world_mut()
@@ -3633,12 +3611,13 @@ mod tests {
         move_to(&mut app, Vec2::new(415.0, 300.0));
         queue_native_edges(&mut app, window, &[Released]);
         app.update();
-        assert!(app
-            .world_mut()
-            .query_filtered::<Entity, With<Selected>>()
-            .iter(app.world())
-            .next()
-            .is_none());
+        assert!(
+            app.world_mut()
+                .query_filtered::<Entity, With<Selected>>()
+                .iter(app.world())
+                .next()
+                .is_none()
+        );
         queue_native_edges(&mut app, window, &[Pressed, Released]);
         move_to(&mut app, Vec2::new(400.0, 300.0));
         queue_native_edges(&mut app, window, &[Pressed, Released]);
@@ -4089,10 +4068,11 @@ mod tests {
         queue_native_edges(&mut app, window, &[Pressed, Released]);
         queue_native_modifier(&mut app, window, KeyCode::SuperLeft, Released);
         app.update();
-        assert!(!app
-            .world()
-            .resource::<ButtonInput<KeyCode>>()
-            .pressed(KeyCode::SuperLeft));
+        assert!(
+            !app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .pressed(KeyCode::SuperLeft)
+        );
         let solid = find_entity_by_element_id_readonly(app.world(), ElementId(10)).unwrap();
         assert!(app.world().get::<Selected>(solid).is_some());
         assert!(app.world().get::<Selected>(parent).is_none());
@@ -4259,10 +4239,11 @@ mod tests {
             app.world().get::<Visibility>(outside),
             Some(&Visibility::Hidden)
         );
-        assert!(app
-            .world()
-            .get::<GroupEditVisibilityRestore>(outside)
-            .is_some());
+        assert!(
+            app.world()
+                .get::<GroupEditVisibilityRestore>(outside)
+                .is_some()
+        );
         assert!(app.world().get::<MutedMaterialRestore>(outside).is_none());
 
         app.world_mut()
@@ -4278,10 +4259,11 @@ mod tests {
         app.insert_resource(GroupEditContext::default());
         app.update();
         assert!(app.world().get::<GroupEditMuted>(outside).is_none());
-        assert!(app
-            .world()
-            .get::<GroupEditVisibilityRestore>(outside)
-            .is_none());
+        assert!(
+            app.world()
+                .get::<GroupEditVisibilityRestore>(outside)
+                .is_none()
+        );
         assert!(app.world().get::<MutedMaterialRestore>(outside).is_none());
         assert_eq!(
             app.world()

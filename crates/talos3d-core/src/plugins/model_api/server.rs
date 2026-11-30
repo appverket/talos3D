@@ -247,7 +247,9 @@ impl ModelApiServer {
                     .await
                     .unwrap_or_else(|_| json!({"status":"delivery_unavailable"}));
                 receipt["next_tool"] = json!("get_harness_incident_status");
-                receipt["note"]=json!("An unsuccessful operation was observed; its cause is not yet diagnosed. No arguments, error text or geometry were exported.");
+                receipt["note"] = json!(
+                    "An unsuccessful operation was observed; its cause is not yet diagnosed. No arguments, error text or geometry were exported."
+                );
                 receipt
             }
             Err(_) => json!({"status":"capture_unavailable"}),
@@ -530,7 +532,7 @@ impl ModelApiServer {
     ) -> Result<CallToolResult, McpError> {
         self.tool_call_allowed(name)?;
         self.guidance_call_allowed(name)?;
-        use super::profiles::{tool_category, ToolCategory};
+        use super::profiles::{ToolCategory, tool_category};
         let read = matches!(
             tool_category(name),
             ToolCategory::SessionContract | ToolCategory::Inspection | ToolCategory::Validation
@@ -3196,7 +3198,7 @@ fn guidance_observation(
 
 #[cfg(feature = "model-api")]
 fn tool_requires_authored_base(name: &str) -> bool {
-    use super::profiles::{tool_category, ToolCategory};
+    use super::profiles::{ToolCategory, tool_category};
     // Guard in the app world, in the same dispatch as the request. A
     // separate precheck RPC could race a new native gesture.
     let guarded = !matches!(
@@ -10680,11 +10682,13 @@ reports the active frame. Returns the updated editing context. Call exit_group w
                 value["corpus_revision"] = json!(entry.content_hash);
                 value["corpus_epoch"] = json!(index.epoch);
                 value["served_from_local_cache"] = json!(from_cache);
-                value["resources"] = json!(bundle
-                    .resources
-                    .iter()
-                    .map(|(path, r)| json!({"path":path,"media_type":r.media_type}))
-                    .collect::<Vec<_>>());
+                value["resources"] = json!(
+                    bundle
+                        .resources
+                        .iter()
+                        .map(|(path, r)| json!({"path":path,"media_type":r.media_type}))
+                        .collect::<Vec<_>>()
+                );
                 let catalog = profile_tool_catalog();
                 let available = catalog
                     .tools_for(CapabilityProfile::Full)
@@ -10743,7 +10747,9 @@ reports the active frame. Returns the updated editing context. Call exit_group w
                     local.request_sync();
                     local.status_json()
                 }
-                None => json!({"enabled": false, "disabled_reason": "host did not enable the local corpus cache"}),
+                None => {
+                    json!({"enabled": false, "disabled_reason": "host did not enable the local corpus cache"})
+                }
             };
         }
         status["curation"] = self.curation_status(true, None, None).await;
@@ -11065,6 +11071,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "definition.create",
+        input_schema = rmcp::handler::server::common::schema_for_type::<DefinitionCreateInput>(),
         description = "Create a new reusable definition. Requires: name. Prefer one canonical body with schema_version, evaluators, representations, and optional compound composition. Legacy top-level evaluators/representations/compound and width_param/depth_param/height_param fallback fields remain accepted as migration input but cannot coexist with body. Numeric parameter metadata.unit accepts a typed {dimension, unit} object (length, angle, area, volume, ratio, count, or scalar); legacy unit strings are normalized, while unknown geometry-driving units fail validation."
     )]
     pub(super) async fn definition_create_tool(
@@ -11080,6 +11087,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "definition.update",
+        input_schema = rmcp::handler::server::common::schema_for_type::<DefinitionUpdateInput>(),
         description = "Update an existing definition. Requires: definition_id. Optionally replace the canonical body, or supply legacy top-level evaluator/representation/compound migration fields (never both), plus name, base_definition_id, definition_kind, parameters, void_declaration, and domain_data. Parameter metadata uses the same typed-unit contract as definition.create. Bumps definition_version and propagates changes to all linked occurrences."
     )]
     pub(super) async fn definition_update_tool(
@@ -11468,6 +11476,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "definition.instantiate",
+        input_schema = rmcp::handler::server::common::schema_for_type::<OccurrencePlaceInput>(),
         description = "Instantiate a definition into the model. Requires: definition_id. Optionally: library_id (imports from library first if needed), overrides, label, offset, domain_data."
     )]
     pub(super) async fn definition_instantiate_tool(
@@ -11498,6 +11507,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "occurrence.place",
+        input_schema = rmcp::handler::server::common::schema_for_type::<OccurrencePlaceInput>(),
         description = "Place an occurrence of a definition. Requires: definition_id. Optionally: overrides, label, offset, and domain_data."
     )]
     pub(super) async fn occurrence_place_tool(
@@ -12248,9 +12258,11 @@ mod managed_save_schema_tests {
             "Screenshot defaults must not guess host /tmp paths"
         );
         let schema = serde_json::to_value(schemars::schema_for!(SaveProjectRequest)).unwrap();
-        assert!(!schema["required"]
-            .as_array()
-            .is_some_and(|fields| fields.iter().any(|f| f == "path")));
+        assert!(
+            !schema["required"]
+                .as_array()
+                .is_some_and(|fields| fields.iter().any(|f| f == "path"))
+        );
         let explicit: SaveProjectRequest =
             serde_json::from_value(serde_json::json!({"path":"/chosen/project.talos3d"})).unwrap();
         assert_eq!(explicit.path, "/chosen/project.talos3d");
