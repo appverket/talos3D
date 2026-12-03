@@ -6179,7 +6179,8 @@ fn no_curated_path_discovery_and_guidance_cards_are_explicit() {
         .expect("design resources card should carry the progressive-disclosure loop");
     assert!(design_body.contains("progressive-disclosure design-resource harness"));
     assert!(design_body.contains("positive invariants"));
-    assert!(design_body.contains("The agent may add to the harness"));
+    assert!(design_body.contains("notify the Talos curator"));
+    assert!(design_body.contains("dkg.curator.notification"));
     assert!(design_body.contains("not a brute-force"));
     for id in [
         "dkg.building_skeleton",
@@ -6190,50 +6191,12 @@ fn no_curated_path_discovery_and_guidance_cards_are_explicit() {
         assert!(!discovery.guidance_card_ids.contains(&id.to_string()));
     }
 
-    let known_tools = std::collections::BTreeSet::from([
-        "get_instance_info",
-        "get_capability_snapshot",
-        "get_authoring_guidance",
-        "get_guidance_card",
-        "get_agent_skill",
-        "discover_curated_paths",
-        "select_recipe",
-        "acquire_corpus_passage",
-        "lookup_source_passage",
-        "list_catalog_providers",
-        "catalog_query",
-        "request_corpus_expansion",
-        "save_recipe_draft",
-        "save_assembly_pattern_draft",
-        "definition.create",
-        "definition.instantiate_hosted",
-        "bim_void.declare_for_definition",
-        "parametric.create",
-        "materialize_learned_asset",
-        "create_assembly",
-        "create_relation",
-        "run_validation_v2",
-        "check_overlaps",
-        "check_floating",
-        "check_clearance",
-        "take_screenshot",
-        // ADR-058 local-frame card (dkg.local_frames)
-        "create_entity",
-        "enter_group",
-        "exit_group",
-        "transform",
-        "get_editing_context",
-        // site/terrain cards (dkg.site_from_survey, dkg.terrain_foundation)
-        "import_file",
-        "list_importers",
-        "set_selection",
-        "invoke_command",
-        "list_commands",
-        "elevation_at",
-        "get_world_aabb",
-        "definition.draft.derive",
-        "occurrence.create",
-    ]);
+    let catalog = server::profile_tool_catalog();
+    let known_tools = catalog
+        .tools_for(CapabilityProfile::Full)
+        .iter()
+        .map(|tool| tool.name.to_string())
+        .collect::<std::collections::BTreeSet<_>>();
     for card in handle_list_guidance_cards(&world, None) {
         for tool_id in &card.referenced_tool_ids {
             assert!(
@@ -11185,19 +11148,20 @@ fn native_non_class_terms_agree_across_discovery_gap_and_annotation() {
         non_class.message
     );
 
-    // request_corpus_expansion rejects the same native term.
-    let gap_error = handle_request_corpus_expansion(
-        &mut world,
-        Some("door".into()),
-        Some("SE".into()),
-        "rule_pack".into(),
-        "tried to gap a door".into(),
-    )
-    .expect_err("door is a native term, not a corpus gap");
-    assert!(
-        gap_error.contains("door"),
-        "rejection should name the term; got: {gap_error}"
-    );
+    // Native geometry does not establish reference/product coverage. Explicit
+    // scoped gaps must notify the curator without inventing a semantic class.
+    for kind in ["passage", "catalog", "rule_pack", "tool", "recipe"] {
+        let gap = handle_request_corpus_expansion(
+            &mut world,
+            Some("door".into()),
+            Some("SE".into()),
+            kind.into(),
+            "A specific requested requirement has no recorded coverage".into(),
+        )
+        .expect("native terms may have missing coverage");
+        assert_eq!(gap.element_class.as_deref(), Some("door"));
+        assert_eq!(gap.missing_artifact_kind, kind);
+    }
 
     // create_box's semantic annotation rejects it atomically — no orphan box.
     let create_result = handle_create_box(

@@ -539,6 +539,62 @@ impl HarnessIncidentStore {
         )
     }
 
+    /// Deliver eligible reports, then read the exact event's durable receipt.
+    /// A batch count may describe other pending events and is never evidence
+    /// that this particular notification reached the curator.
+    pub async fn notify_curator(
+        &self,
+        mut receipt: Value,
+        policy: &HarnessIncidentPolicy,
+        connection: &CurationConnection,
+        corpus: &AgentCorpusConnection,
+    ) -> Value {
+        receipt["submission"] = self
+            .submit(policy, connection, corpus)
+            .await
+            .unwrap_or_else(|_| json!({"status":"delivery_unavailable"}));
+        let event_id = receipt["event_id"].as_str().unwrap_or_default().to_owned();
+        let (store, policy, connection, corpus) = (
+            self.clone(),
+            policy.clone(),
+            connection.clone(),
+            corpus.clone(),
+        );
+        let read = move || {
+            store
+                .record_for_access(&event_id, &policy, &connection, &corpus, false)
+                .map(|record| (record.submitted, record.incident_id))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let delivered = tokio::task::spawn_blocking(read)
+            .await
+            .unwrap_or_else(|_| Err("Receipt unavailable".into()));
+        #[cfg(target_arch = "wasm32")]
+        let delivered = read();
+        match delivered {
+            Ok((submitted, incident_id)) => {
+                receipt["submitted"] = json!(submitted);
+                receipt["incident_id"] = json!(incident_id);
+                receipt["notification_status"] =
+                    json!(if submitted { "submitted" } else { "local_only" });
+                receipt["note"] = json!(if submitted {
+                    "This event reached curator intake. No remedy or successful project retry is implied."
+                } else {
+                    "This event is recorded locally; curator intake is not confirmed. Inspect submission and existing host consent/authentication."
+                });
+            }
+            Err(_) => {
+                receipt["notification_status"] = json!("receipt_unavailable");
+                receipt["note"] = json!("The exact event receipt could not be verified for this host identity. Do not infer delivery from the batch count.");
+            }
+        }
+        receipt["repair_owner"] = json!("talos_curator");
+        receipt["guidance_card_id"] = json!("dkg.curator.notification");
+        receipt["next_tool"] = json!("get_harness_incident_status");
+        receipt["next_arguments"] = json!({"event_id":receipt["event_id"]});
+        receipt
+    }
+
     pub async fn incident_status(
         &self,
         event_id: &str,
@@ -2120,6 +2176,12 @@ mod tests {
             "export_disabled"
         );
         assert!(seen.lock().unwrap().is_empty());
+        let local = store
+            .notify_curator(receipt.clone(), &off, &connection, &corpus)
+            .await;
+        assert_eq!(local["submitted"], false);
+        assert_eq!(local["notification_status"], "local_only");
+        assert!(seen.lock().unwrap().is_empty());
         let enabled = HarnessIncidentPolicy {
             export_enabled: true,
             ..Default::default()
@@ -2147,6 +2209,22 @@ mod tests {
         assert_eq!(result["submitted_count"], 1);
         assert_eq!(seen.lock().unwrap()[0]["event_id"], receipt["event_id"]);
         assert_eq!(seen.lock().unwrap()[0]["export_authorized"], true);
+        // Refresh the original pre-submit receipt. Even a zero-sized new batch
+        // must report that this specific event was already delivered.
+        let refreshed = store
+            .notify_curator(receipt.clone(), &enabled, &connection, &corpus)
+            .await;
+        assert_eq!(refreshed["submitted"], true);
+        assert_eq!(refreshed["notification_status"], "submitted");
+        assert_eq!(refreshed["submission"]["submitted_count"], 0);
+        assert_eq!(refreshed["next_arguments"]["event_id"], receipt["event_id"]);
+        assert!(refreshed["incident_id"].as_str().is_some());
+        let wrong_identity = store
+            .notify_curator(receipt.clone(), &enabled, &connection, &changed)
+            .await;
+        assert_eq!(wrong_identity["notification_status"], "receipt_unavailable");
+        assert!(wrong_identity.get("incident_id").is_none());
+
         assert!(!result.to_string().contains("synthetic-credential"));
         assert!(!result.to_string().contains("fingerprint"));
         assert_eq!(

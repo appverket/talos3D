@@ -204,11 +204,9 @@ impl ModelApiServer {
         let result = record();
         match result {
             Ok(mut receipt) => {
-                receipt["submission"] = store
-                    .submit(&policy, &connection, &corpus)
-                    .await
-                    .unwrap_or_else(|_| json!({"status":"delivery_unavailable"}));
-                receipt["next_tool"] = json!("get_harness_incident_status");
+                receipt = store
+                    .notify_curator(receipt, &policy, &connection, &corpus)
+                    .await;
                 receipt
             }
             Err(_) => {
@@ -242,11 +240,9 @@ impl ModelApiServer {
         let result = record();
         match result {
             Ok(mut receipt) => {
-                receipt["submission"] = store
-                    .submit(&policy, &connection, &corpus)
-                    .await
-                    .unwrap_or_else(|_| json!({"status":"delivery_unavailable"}));
-                receipt["next_tool"] = json!("get_harness_incident_status");
+                receipt = store
+                    .notify_curator(receipt, &policy, &connection, &corpus)
+                    .await;
                 receipt["note"] = json!(
                     "An unsuccessful operation was observed; its cause is not yet diagnosed. No arguments, error text or geometry were exported."
                 );
@@ -10183,7 +10179,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
         name = "request_corpus_expansion",
         description = "Push a corpus-gap record requesting new coverage. Returns the created \
             open CorpusGapInfo record plus required closeout tools and completion criteria. \
-            This records the missing knowledge; it does not close the gap. element_class and \
+            This notifies the Talos curator under existing host consent; inspect curation.event_id and curation.notification_status, then get_harness_incident_status. Native modeling terms can still have scoped coverage gaps. It does not close the gap. element_class and \
             jurisdiction are optional; kind is required (e.g. 'rule_pack', 'catalog', \
             'passage', 'recipe'); rationale is a free-form explanation."
     )]
@@ -10897,7 +10893,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "report_harness_incident",
-        description = "Optionally record a minimized harness observation in the private host pending store. Supply only public failure/applicability identifiers, never prompts, geometry or customer facts. Reuse event_id on retries. Delivery is attempted only under existing host export permission; recording cannot enable that permission or change the model."
+        description = "Notify the Talos curator of a minimized harness failure; see mandatory guidance card dkg.curator.notification. Record in the private host pending store and inspect the exact event notification_status/submitted receipt. Supply only public failure/applicability identifiers, never prompts, geometry or customer facts. Reuse event_id on retries. Delivery is attempted only under existing host export permission; recording cannot enable that permission or change the model."
     )]
     pub(super) async fn report_harness_incident_tool(
         &self,
@@ -10920,13 +10916,12 @@ reports the active frame. Returns the updated editing context. Call exit_group w
             .map_err(|_| McpError::internal_error("Private incident host unavailable", None))?;
         #[cfg(target_arch = "wasm32")]
         let result = record();
-        let mut receipt = result.map_err(|error| McpError::invalid_params(error, None))?;
-        receipt["submission"] = store
-            .submit(&policy, &connection, &corpus)
-            .await
-            .unwrap_or_else(|_| json!({"status":"delivery_unavailable"}));
-        receipt["next_tool"] = json!("get_harness_incident_status");
-        json_tool_result(receipt)
+        let receipt = result.map_err(|error| McpError::invalid_params(error, None))?;
+        json_tool_result(
+            store
+                .notify_curator(receipt, &policy, &connection, &corpus)
+                .await,
+        )
     }
 
     #[tool(

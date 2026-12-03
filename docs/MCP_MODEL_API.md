@@ -103,6 +103,31 @@ captured request support. No new preview renderer is introduced here.
 Compact profiles advertise the canonical `set_property` schema. Its deprecated
 `set_entity_property` alias remains available in `full`.
 
+## Curator notification from a cold session
+
+Every authoring bootstrap requires `dkg.curator.notification`, delivered in the
+normal guidance packet and available through `get_guidance_card`. It explains
+host readiness/consent, knowledge requests, runtime-failure reporting, delivery
+receipts, release discovery and actual retry feedback without repository access.
+
+Use `request_corpus_expansion` (`kind`, `rationale`, optional `element_class` and
+`jurisdiction`) for missing coverage, including a specific requirement about a
+known native modeling term. Native geometry is not proof of product/reference
+coverage. Use `report_harness_incident` for broken tools or runtime failures.
+A coverage miss from `search_corpus_knowledge` can already contain a notification;
+inspect that receipt before reporting the same gap again.
+
+Keep `curation.event_id` or the explicit report's `event_id`, not the local gap
+number. The per-event `notification_status`, `submitted`, and `incident_id` are
+refreshed after delivery; a batch count never establishes this event's intake.
+`local_only` requires existing host consent/authentication and a bounded
+`submit_pending_harness_incidents` retry. `get_harness_incident_status` follows
+that event through intake and release. A queued job is not a remedy, and a
+released reference is not proof of executable coverage or a successful edit.
+Only the curator proposes shared knowledge; the user agent discovers a released
+revision, re-plans against current state, verifies the result and reports the
+actual outcome with `report_harness_retry_outcome`.
+
 ## Bootstrap and on-demand guidance
 
 The bootstrap packet carries one canonical representation of the contract:

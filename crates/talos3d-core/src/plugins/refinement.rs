@@ -266,13 +266,15 @@ Before you author or refine **any** element class at a target refinement state:
    {target_state})`; also consult `list_recipe_families`, `parametric.list_types`,
    and `list_generation_priors`. If a curated path exists, **use it** (a recipe,
    an assembly pattern, or `definition` + `occurrence`).
-2. **No curated path ⇒ go and learn it.** An empty `select_recipe` result is a
-   `CorpusGap`. Call `request_corpus_expansion`, then *close* it: research
-   authoritative sources, land each excerpt with `acquire_corpus_passage`
-   (`source_url` + `license`), curate a draft (`save_recipe_draft` /
-   `save_assembly_pattern_draft`), validate and install it. Stopping to ask the
-   user is the **fallback** when you cannot ground it — not the first move.
-   Unknowns are reported, never bluffed.
+2. **No curated path ⇒ notify the curator.** An empty `select_recipe` result is a
+   `CorpusGap`. Call `request_corpus_expansion` with the missing requirement,
+   retain its `curation.event_id`, and follow `dkg.curator.notification` through
+   `get_guidance_card`. Verify intake with `get_harness_incident_status`; local
+   capture is not queued repair. The Talos curator acquires and proposes shared
+   knowledge through governed MCP. The user's agent consumes the released
+   revision, re-plans against current project state, and reports the actual
+   retry outcome. Do not publish shared knowledge or fabricate geometry to
+   bypass the gap. Preserve blocked intent while continuing independent work.
 
 **What counts as a bluff (prohibited):** ungrounded geometry authored *outside* a
 recipe, assembly pattern, or definition/occurrence, for a class that has — or

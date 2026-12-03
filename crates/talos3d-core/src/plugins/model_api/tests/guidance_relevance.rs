@@ -8,8 +8,9 @@ use crate::plugins::authoring_guidance::{
     AuthoringGuidance, DiscoveryAliases, GuidanceCardInfo, GuidanceCardRegistry,
 };
 
-const SUBSTRATE: [&str; 4] = [
+const SUBSTRATE: [&str; 5] = [
     "dkg.snapshot.start",
+    "dkg.curator.notification",
     "dkg.authoring_run_contract",
     "dkg.trajectory_eval",
     "dkg.no_curated_path",
@@ -144,7 +145,7 @@ async fn task_selects_relevant_cards_and_skills_and_lists_the_rest_as_optional()
 
     // Substrate stays first and required whatever the task says.
     assert_eq!(
-        &welcome.required_guidance_card_ids[..4],
+        &welcome.required_guidance_card_ids[..SUBSTRATE.len()],
         &SUBSTRATE.map(String::from)
     );
     // `apex` reaches `alpha_system` through the domain's aliases; the domain
@@ -300,11 +301,11 @@ async fn budget_keeps_the_most_relevant_cards_and_lists_the_overflow() {
     assert_eq!(registry.first().map(String::as_str), Some("z.relevant"));
     assert_eq!(
         registry.len(),
-        8,
-        "base budget is 12 including 4 substrate cards"
+        12 - SUBSTRATE.len(),
+        "base budget is 12 including mandatory substrate cards"
     );
     let overflow = optional(&welcome);
-    assert_eq!(overflow.len(), 3);
+    assert_eq!(overflow.len(), 4);
     assert!(overflow
         .iter()
         .all(|(kind, _, reason)| kind == "guidance_card"
@@ -318,4 +319,31 @@ async fn budget_keeps_the_most_relevant_cards_and_lists_the_overflow() {
     assert_eq!(covered, expected);
     drop(server);
     worker.await.unwrap();
+}
+
+#[test]
+fn cold_start_requires_curator_notification_with_transport_valid_examples() {
+    let world = relevance_world(&[], &[]);
+    let snapshot = handle_get_capability_snapshot(&world, false);
+    assert!(snapshot
+        .must_read_guidance_card_ids
+        .contains(&"dkg.curator.notification".into()));
+    let card = handle_get_guidance_card(&world, "dkg.curator.notification".into()).unwrap();
+    let catalog = server::profile_tool_catalog();
+    let tools = catalog.tools_for(CapabilityProfile::Full);
+    for id in &card.referenced_tool_ids {
+        assert!(
+            tools.iter().any(|tool| tool.name == *id),
+            "unavailable notification tool: {id}"
+        );
+    }
+    let request: server::RequestCorpusExpansionRequest =
+        serde_json::from_value(card.json_examples[0].clone()).unwrap();
+    assert!(!request.kind.is_empty() && !request.rationale.is_empty());
+    let _: crate::plugins::curation::reporting::ReportHarnessIncident =
+        serde_json::from_value(card.json_examples[2].clone()).unwrap();
+    let tool_card =
+        handle_get_guidance_card(&world, "mcp_tool:request_corpus_expansion".into()).unwrap();
+    let _: server::RequestCorpusExpansionRequest =
+        serde_json::from_value(tool_card.json_examples[0].clone()).unwrap();
 }

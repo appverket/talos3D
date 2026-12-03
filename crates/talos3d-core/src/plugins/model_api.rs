@@ -14165,6 +14165,7 @@ pub fn handle_get_capability_snapshot_for_task(
     let mut must_read_guidance_card_ids = Vec::new();
     let mut guidance_overrides = Vec::new();
     must_read_guidance_card_ids.push("dkg.snapshot.start".into());
+    must_read_guidance_card_ids.push("dkg.curator.notification".into());
     must_read_guidance_card_ids.push("dkg.authoring_run_contract".into());
     must_read_guidance_card_ids.push("dkg.trajectory_eval".into());
     must_read_guidance_card_ids.push("dkg.no_curated_path".into());
@@ -15655,7 +15656,7 @@ pub fn handle_discover_curated_paths(
                     ));
                 }
                 message.push_str(
-                    " Use the native entity and any typed Definition returned by the definition path; do not request_corpus_expansion, annotate a box with this element_class, or bridge through an unrelated recipe target.",
+                    " Use the native entity and any typed Definition returned by the definition path; do not annotate a box with this element_class or bridge through an unrelated recipe target. Native modeling support does not prove complete reference, catalog or procedural coverage: notify the curator with request_corpus_expansion for a specific missing requirement.",
                 );
                 Some(NonClassTermInfo {
                     term: term.to_string(),
@@ -16166,6 +16167,7 @@ fn normalize_curated_path_text(value: &str) -> String {
 fn guidance_card_ids_for_discovery(world: &World, element_class: Option<&str>) -> Vec<String> {
     let mut ids = vec![
         "dkg.snapshot.start".into(),
+        "dkg.curator.notification".into(),
         "dkg.authoring_run_contract".into(),
         "dkg.trajectory_eval".into(),
         "mcp_tool:discover_curated_paths".into(),
@@ -16468,13 +16470,13 @@ fn dkc_guidance_cards() -> Vec<GuidanceCardInfo> {
             id: "mcp_tool:request_corpus_expansion".into(),
             title: "Request Corpus Expansion".into(),
             task_tags: vec!["gap".into(), "curation".into()],
-            summary: "Record missing domain knowledge as a CorpusGap before acquiring or drafting new domain knowledge.".into(),
+            summary: "Notify the Talos curator of a specific missing requirement; retain curation.event_id and verify its submission and release status.".into(),
             referenced_tool_ids: vec!["request_corpus_expansion".into()],
-            next_card_ids: vec!["dkg.close_gap".into()],
+            next_card_ids: vec!["dkg.curator.notification".into()],
             json_examples: vec![serde_json::json!({
                 "element_class": "component",
-                "missing_artifact_kind": "executable_parametric_or_recipe",
-                "target_state": "Constructible"
+                "kind": "recipe",
+                "rationale": "Missing an executable path for the requested refinement state; preserve the blocked intent."
             })],
             body_markdown: None,
         ..GuidanceCardInfo::default()
@@ -16513,12 +16515,44 @@ fn dkc_guidance_cards() -> Vec<GuidanceCardInfo> {
         ..GuidanceCardInfo::default()
         },
         GuidanceCardInfo {
+            id: "dkg.curator.notification".into(),
+            title: "Notify The Curator And Verify Delivery".into(),
+            task_tags: vec!["authoring".into(), "curation".into(), "gap".into(), "bootstrap".into()],
+            summary: "A cold user agent reports missing knowledge or a broken harness through MCP, verifies the per-event receipt, and consumes a released remedy. It never publishes shared knowledge itself.".into(),
+            referenced_tool_ids: vec![
+                "get_agent_curation_status".into(), "request_corpus_expansion".into(),
+                "search_corpus_knowledge".into(), "report_harness_incident".into(),
+                "submit_pending_harness_incidents".into(), "get_harness_incident_status".into(),
+                "lookup_source_passage".into(), "report_harness_retry_outcome".into(),
+                "set_session_profile".into(),
+            ],
+            next_card_ids: vec!["dkg.close_gap".into()],
+            json_examples: vec![
+                json!({"kind":"passage","rationale":"Missing source-backed reference for the requested dimensions and applicability; retain the blocked intent."}),
+                json!({"event_id":"use curation.event_id or the report receipt event_id"}),
+                json!({"kind":"execution_failure","applicability":{"capability_id":"observed.capability","gap_kind":"runtime_failure"},"failure_code":"observed_failure_code","app_revision":"observed-runtime-revision"}),
+            ],
+            body_markdown: Some(r#"You are the user's authoring agent. The Talos harness curator owns shared acquisition, proposals and governed release. This procedure is available through MCP; no development checkout, host shell, local skill installation or Admin login is required to notify it.
+
+1. Read `get_agent_curation_status`. Existing host consent and authentication control export. Do not enable sharing or claim a local record is queued. If the host advertises a curator-readiness command, discover it with `list_commands` and use `invoke_command` for its readiness/next action. If an advertised tool is outside the current profile, use `set_session_profile` with `profile: full` before declaring it missing; changing a profile does not grant curator publication authority.
+2. For missing knowledge, call `request_corpus_expansion` with `kind` and a specific `rationale`; `element_class` and `jurisdiction` are optional. A known native entity may still lack product, reference, procedural or validation coverage. `search_corpus_knowledge` can also report a coverage miss automatically: inspect its `curation` receipt before creating a duplicate. For broken tools/guidance or runtime failures use `report_harness_incident` with bounded public failure/applicability identifiers, observed `app_revision`, and an optional concise `knowledge_request`. Omit private project geometry, customer facts, credentials and transcripts.
+3. Retain the receipt's `event_id` (nested under `curation` for expansion/search), not the local `gap-N` identifier. `recorded_locally: true` is capture only. `notification_status: submitted` and `submitted: true` establish intake for this exact event, not repair. A batch `submitted_count` alone does not prove that this event was delivered. If local-only, use `submit_pending_harness_incidents` under existing consent, then `get_harness_incident_status` with the same `event_id`. Reuse event identities for transport retries; do not flood the curator with duplicate requests.
+4. Check `get_harness_incident_status`. Queued/leased work has no usable remedy yet. A stopped/inconclusive attempt requires inspection of the returned diagnostics or host recovery before a new bounded attempt; never replay an uncertain mutation or claim success. Preserve the blocked intent and continue independent work where possible.
+5. After a compatible release, refresh the corpus, discover the exact asset/revision and read its applicability. Pin reference retrieval with `lookup_source_passage` and the released `content_hash`; use the advertised executable path for geometry. Re-plan against the current project, validate and inspect the actual result, then call `report_harness_retry_outcome`. Reference knowledge alone cannot close a missing executable or engineering path. Only an actually successful retry closes the user task.
+
+Acquisition/draft instructions elsewhere apply to the curator or an explicitly assigned curation role. A user agent must not author or publish shared assets as a substitute for this loop. Private project authoring remains allowed."#.into()),
+            phase: Some("requirements".into()),
+            success_criteria: vec!["The agent can name the notification tool, retain the event identity, distinguish capture/intake/release/retry, and identify the curator as the shared repair owner.".into()],
+            ..GuidanceCardInfo::default()
+        },
+        GuidanceCardInfo {
             id: "dkg.snapshot.start".into(),
             title: "Start With Capability Snapshot".into(),
             task_tags: vec!["discovery".into(), "authoring".into()],
             summary: "Call get_capability_snapshot before authoring so current registries, gaps, and must-read cards are visible.".into(),
             referenced_tool_ids: vec!["get_capability_snapshot".into()],
             next_card_ids: vec![
+                "dkg.curator.notification".into(),
                 "dkg.authoring_run_contract".into(),
                 "dkg.trajectory_eval".into(),
                 "dkg.design_resources".into(),
@@ -16752,10 +16786,10 @@ fn dkc_guidance_cards() -> Vec<GuidanceCardInfo> {
                  kinds. Prefer executable or materializable resources when they exist.\n\
                  3. Convert resources into positive invariants: what must be true for the \
                  design to make sense physically, visually, and semantically.\n\
-                 4. If the resource is missing, record a CorpusGap, acquire concise evidence, \
-                 and save the knowledge as a draft recipe, assembly pattern, Definition, prior, \
-                 validator, or agent skill. The agent may add to the harness; it should not bury \
-                 reusable knowledge inside one-off primitive geometry.\n\
+                 4. If the resource is missing, notify the Talos curator through request_corpus_expansion \
+                 and follow dkg.curator.notification. The curator acquires and proposes shared \
+                 knowledge through governed MCP; the user agent consumes the released remedy. \
+                 Do not bury missing reusable knowledge inside one-off primitive geometry.\n\
                  5. Author from the resource-backed invariant checklist. Validation and \
                  screenshots are evidence that the design was realized, not a brute-force \
                  search strategy and not a blacklist of every absurd shape to avoid."
@@ -18879,35 +18913,9 @@ pub fn handle_request_corpus_expansion(
     use crate::plugins::corpus_gap::{CorpusGap, CorpusGapId, CorpusGapQueue};
     use crate::time::{SystemTime, UNIX_EPOCH};
 
-    // Defect 1 (vocabulary surfaces must agree): a recognised native modeling
-    // term (e.g. `door`/`window`, authored as `opening` entities) is not a
-    // corpus gap — it already has a path. Reject it the same way the create_box
-    // / create_entity annotation surface does, instead of silently recording a
-    // spurious gap. Unknown terms (e.g. a not-yet-curated `house`) and
-    // registered classes still record a gap normally.
-    if let Some(term) = element_class.as_deref() {
-        if let ElementClassResolution::NativeNonClass {
-            entity_types,
-            assembly_pattern_ids,
-        } = resolve_element_class_term(world, term)
-        {
-            let mut message = format!(
-                "'{term}' is not an element class and is not a corpus gap; it is a recognised native modeling term."
-            );
-            if !entity_types.is_empty() {
-                message.push_str(&format!(
-                    " Author it as entity_type {entity_types:?} via create_entity (e.g. hosted_on a wall)."
-                ));
-            }
-            if !assembly_pattern_ids.is_empty() {
-                message.push_str(&format!(
-                    " Curated assembly pattern(s) cover it: {assembly_pattern_ids:?}."
-                ));
-            }
-            return Err(message);
-        }
-    }
-
+    // A native modeling path does not establish reference, product, procedural
+    // or validation coverage. An explicit scoped request must reach the curator
+    // even when its subject is a native term rather than a semantic class.
     let reported_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
