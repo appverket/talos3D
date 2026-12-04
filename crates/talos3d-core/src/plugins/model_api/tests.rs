@@ -17901,4 +17901,5 @@ fn released_asset_discovery_replaces_stale_local_execution_advice() {
     assert_eq!(response, before);
 }
 
+#[cfg(feature = "model-api")]
 mod provisional_refinement;
