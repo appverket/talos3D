@@ -158,6 +158,8 @@ pub enum InvocationError {
         step: StepId,
         binding: String,
         path: OutputPath,
+        /// Bounded top-level shape of the actual response (no values).
+        response_shape: String,
     },
     /// Post-run postcondition verification found a failure.
     PostconditionFailed {
@@ -215,9 +217,10 @@ impl std::fmt::Display for InvocationError {
                 step,
                 binding,
                 path,
+                response_shape,
             } => write!(
                 f,
-                "step '{}' binding '{}' path '{}' not found in response",
+                "step '{}' binding '{}' path '{}' not found in response; {BINDING_PATH_HINT}; the response is {response_shape}",
                 step.0, binding, path.0,
             ),
             Self::PostconditionFailed { reason, .. } => {
@@ -926,10 +929,39 @@ fn capture_bindings(step: &Step, response: &Value) -> Result<Map<String, Value>,
             step: step.id.clone(),
             binding: label.clone(),
             path: path.clone(),
+            response_shape: response_shape(response),
         })?;
         out.insert(label.clone(), v);
     }
     Ok(out)
+}
+
+/// How a binding path is read, stated wherever a binding fails.
+pub const BINDING_PATH_HINT: &str = "binding paths read the tool's JSON response root: `$`, `$.field.sub` or `field.sub`, numeric segments index arrays, with no `output.` prefix";
+
+/// Bounded, value-free description of a response's top level, so an agent
+/// can correct a binding path in one step without receiving payload data.
+pub fn response_shape(value: &Value) -> String {
+    const MAX_KEYS: usize = 16;
+    const MAX_KEY_CHARS: usize = 48;
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<String> = map
+                .keys()
+                .take(MAX_KEYS)
+                .map(|k| k.chars().take(MAX_KEY_CHARS).collect())
+                .collect();
+            if map.len() > MAX_KEYS {
+                keys.push(format!("... {} more", map.len() - MAX_KEYS));
+            }
+            format!("an object with keys [{}]", keys.join(", "))
+        }
+        Value::Array(items) => format!("an array of {} items", items.len()),
+        Value::String(_) => "a string".into(),
+        Value::Number(_) => "a number".into(),
+        Value::Bool(_) => "a boolean".into(),
+        Value::Null => "null".into(),
+    }
 }
 
 /// Read a value from a JSON response using an `OutputPath`. Path
@@ -1177,6 +1209,31 @@ mod tests {
         };
         let err = replay(&script, Map::new(), &mut d, &o).unwrap_err();
         assert!(matches!(err, InvocationError::BindingPathMissing { .. }));
+        // The failure states the path syntax and the real top-level keys,
+        // never response values, so an agent can repair it in one step.
+        let message = err.to_string();
+        assert!(message.contains("no `output.` prefix"), "{message}");
+        assert!(
+            message.contains("an object with keys [wrong_key]"),
+            "{message}"
+        );
+        assert!(!message.contains(": 1"), "{message}");
+    }
+
+    #[test]
+    fn response_shape_is_bounded_and_value_free() {
+        let wide: Map<String, Value> = (0..20)
+            .map(|i| (format!("{i:02}{}", "k".repeat(60)), Value::from("secret")))
+            .collect();
+        let shape = response_shape(&Value::Object(wide));
+        assert!(shape.ends_with("... 4 more]"), "{shape}");
+        assert!(!shape.contains("secret"));
+        assert!(!shape.contains(&"k".repeat(47)));
+        assert_eq!(
+            response_shape(&serde_json::json!([1, 2])),
+            "an array of 2 items"
+        );
+        assert_eq!(response_shape(&serde_json::json!(7)), "a number");
     }
 
     #[test]

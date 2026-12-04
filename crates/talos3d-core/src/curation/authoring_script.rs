@@ -56,9 +56,12 @@ impl McpToolId {
     }
 }
 
-/// Where an output of an earlier step should be read from. Currently a
-/// dotted/slashed JSON path; evaluated by the replay executor against
-/// the captured step output map.
+/// Dotted JSON path into a value. In `Step.bindings` it reads the tool's
+/// JSON response root: `$` is the whole response, and `$.field.sub` or
+/// `field.sub` walks object keys. Numeric segments index arrays, as in
+/// `ids.0`. There is no `output.` or `response.` prefix, and slashes are
+/// not separators. In `step_output` arguments the first segment names a
+/// binding label of the earlier step, and any rest walks into the bound value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
 #[cfg_attr(feature = "model-api", derive(schemars::JsonSchema))]
 #[serde(transparent)]
@@ -83,7 +86,8 @@ pub enum ArgExpr {
     Literal { value: Value },
     /// Read from a named script parameter.
     Param { name: String },
-    /// Read from the output map of an earlier step, at a JSON path.
+    /// Read a binding of an earlier step: `path` is a binding label, or
+    /// `label.rest` to walk into the bound value.
     StepOutput { step_id: StepId, path: OutputPath },
     /// Read a claim value from the current element's `ClaimGrounding`
     /// by `ClaimPath`.
@@ -177,7 +181,8 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub args: BTreeMap<String, ArgExpr>,
     /// Outputs this step exposes to later steps, keyed by a local label.
-    /// The `OutputPath` picks a value out of the tool's response JSON.
+    /// The `OutputPath` picks a value out of the tool's response JSON root.
+    /// A missing path fails with the response's top-level shape.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bindings: BTreeMap<String, OutputPath>,
     /// If `true`, failing this step's `precondition` or failing to

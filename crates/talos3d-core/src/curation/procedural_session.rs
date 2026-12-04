@@ -517,6 +517,7 @@ pub enum SessionError {
         step: StepId,
         binding: String,
         path: OutputPath,
+        response_shape: String,
     },
     ParameterSchema {
         message: String,
@@ -575,10 +576,14 @@ impl std::fmt::Display for SessionError {
                 step,
                 binding,
                 path,
+                response_shape,
             } => write!(
                 f,
-                "step '{}' binding '{}' path '{}' missing in response",
-                step.0, binding, path.0,
+                "step '{}' binding '{}' path '{}' missing in response; {}; the response is {response_shape}",
+                step.0,
+                binding,
+                path.0,
+                super::replay::BINDING_PATH_HINT,
             ),
             Self::ParameterSchema { message } => {
                 write!(f, "parameter schema validation failed: {message}")
@@ -1189,10 +1194,12 @@ fn project_single_step(
             step,
             binding,
             path,
+            response_shape,
         }) => Err(SessionError::BindingPathMissing {
             step,
             binding,
             path,
+            response_shape,
         }),
         Err(InvocationError::InvalidStructure(e)) => Err(SessionError::InvalidStructure(e)),
         Err(e) => Err(SessionError::InternalInvocation(e)),
@@ -1525,11 +1532,13 @@ pub fn commit_with_validation<D: ToolDispatcher, O: PostconditionOracle>(
             step,
             binding,
             path,
+            response_shape,
         }) => {
             return Err(SessionError::BindingPathMissing {
                 step,
                 binding,
                 path,
+                response_shape,
             });
         }
         Err(InvocationError::InvalidStructure(e)) => {
