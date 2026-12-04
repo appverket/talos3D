@@ -219,7 +219,25 @@ impl Plugin for ModelApiPlugin {
                 )
                     .chain(),
             );
-            spawn_model_api_server(request_sender, runtime_info, authentication, http_listener);
+            let candidate_authentication = ModelApiAuthentication::generate();
+            let candidate_token = candidate_authentication
+                .redeem_pairing_code(candidate_authentication.pairing_code_for_onboarding())
+                .unwrap()
+                .to_string();
+            app.insert_resource(CandidateRuntimeConnection {
+                url: format!(
+                    "http://127.0.0.1:{}/mcp/candidate-runtime",
+                    runtime_info.http_port
+                ),
+                bearer_token: candidate_token,
+            });
+            spawn_model_api_server(
+                request_sender,
+                runtime_info,
+                authentication,
+                candidate_authentication,
+                http_listener,
+            );
         }
     }
 }
@@ -16485,8 +16503,8 @@ fn dkc_guidance_cards() -> Vec<GuidanceCardInfo> {
 1. Read `get_agent_curation_status`. Existing host consent and authentication control export. Do not enable sharing or claim a local record is queued. If the host advertises a curator-readiness command, discover it with `list_commands` and use `invoke_command` for its readiness/next action. If an advertised tool is outside the current profile, use `set_session_profile` with `profile: full` before declaring it missing; changing a profile does not grant curator publication authority.
 2. For missing knowledge, call `request_corpus_expansion` with `kind` and a specific `rationale`; `element_class` and `jurisdiction` are optional. A known native entity may still lack product, reference, procedural or validation coverage. `search_corpus_knowledge` can also report a coverage miss automatically: inspect its `curation` receipt before creating a duplicate. For broken tools/guidance or runtime failures use `report_harness_incident` with bounded public failure/applicability identifiers, observed `app_revision`, and an optional concise `knowledge_request`. Omit private project geometry, customer facts, credentials and transcripts.
 3. Retain the receipt's `event_id` (nested under `curation` for expansion/search), not the local `gap-N` identifier. `recorded_locally: true` is capture only. `notification_status: submitted` and `submitted: true` establish intake for this exact event, not repair. A batch `submitted_count` alone does not prove that this event was delivered. If local-only, use `submit_pending_harness_incidents` under existing consent, then `get_harness_incident_status` with the same `event_id`. Reuse event identities for transport retries; do not flood the curator with duplicate requests.
-4. Check `get_harness_incident_status`. Queued/leased work has no usable remedy yet. A stopped/inconclusive attempt requires inspection of the returned diagnostics or host recovery before a new bounded attempt; never replay an uncertain mutation or claim success. Preserve the blocked intent and continue independent work where possible.
-5. After a compatible release, refresh the corpus, discover the exact asset/revision and read its applicability. Pin reference retrieval with `lookup_source_passage` and the released `content_hash`; use the advertised executable path for geometry. Re-plan against the current project, validate and inspect the actual result, then call `report_harness_retry_outcome`. Reference knowledge alone cannot close a missing executable or engineering path. Only an actually successful retry closes the user task.
+4. Once this exact event is confirmed submitted, tell the user in English: "The curator has been notified that a new component is needed in the shared knowledge library. I will continue this part of the task when a suitable component becomes available." Name the missing component and continue independent work where possible. Do not ask the user to manufacture, upload or approve an unavailable component. If delivery is not confirmed, report that accurately instead of saying the curator was notified. Check `get_harness_incident_status`. Queued/leased work has no usable remedy yet. A stopped/inconclusive attempt requires inspection of the returned diagnostics or host recovery before a new bounded attempt; never replay an uncertain mutation or claim success. Preserve the blocked intent and continue independent work where possible.
+5. After a compatible release, tell the user the component is available and resume the retained task. Refresh the corpus, discover the exact asset/revision and read its applicability. For Definitions use explicit project adoption through the advertised library tools; existing authorization to complete the task remains valid. Pin reference retrieval with `lookup_source_passage` and the released `content_hash`; use the advertised executable path for geometry. Re-plan against the current project, validate and inspect the actual result, then call `report_harness_retry_outcome`. Reference knowledge alone cannot close a missing executable or engineering path. Only an actually successful retry closes the user task.
 
 Acquisition/draft instructions elsewhere apply to the curator or an explicitly assigned curation role. A user agent must not author or publish shared assets as a substitute for this loop. Private project authoring remains allowed."#.into()),
             phase: Some("requirements".into()),

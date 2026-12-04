@@ -1,5 +1,14 @@
 use super::*;
 
+/// Host-owned connection to the fixed, isolated candidate MCP surface. Never
+/// serialize this into discovery files, logs, project files or agent prompts.
+#[cfg(feature = "model-api")]
+#[derive(Resource, Clone)]
+pub struct CandidateRuntimeConnection {
+    pub url: String,
+    pub bearer_token: String,
+}
+
 #[cfg(feature = "model-api")]
 #[cfg_attr(feature = "model-api", derive(JsonSchema))]
 #[derive(Resource, Debug, Clone, Serialize, Deserialize, PartialEq)]

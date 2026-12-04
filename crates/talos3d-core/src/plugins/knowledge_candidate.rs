@@ -644,6 +644,122 @@ mod tests {
         }
     }
     #[test]
+    fn definition_candidate_renders_compound_placements_and_preserves_native_history() {
+        use crate::plugins::modeling::definition::*;
+        let mut req = request();
+        req.edits.clear();
+        let leaf: Definition = serde_json::from_value(json!({
+            "id":"fixture.leaf", "name":"Synthetic prism", "definition_kind":"Solid",
+            "definition_version":1,
+            "interface":{"parameters":[
+                {"name":"width","param_type":"Numeric","default_value":2.0,"override_policy":"Overridable","geometry_affecting":true},
+                {"name":"depth","param_type":"Numeric","default_value":0.4,"override_policy":"Overridable","geometry_affecting":true},
+                {"name":"height","param_type":"Numeric","default_value":1.0,"override_policy":"Overridable","geometry_affecting":true}]},
+            "body":{"evaluators":[{"RectangularExtrusion":{"width_param":"width","depth_param":"depth","height_param":"height"}}]},
+            "domain_data":null
+        })).unwrap();
+        let mut root = leaf.clone();
+        root.id = DefinitionId("fixture.compound".into());
+        root.interface.parameters.0.clear();
+        let literal = |v| BodyExpr::from(ExprNode::Literal { value: json!(v) });
+        root.body = DefinitionBody::new(
+            vec![],
+            vec![],
+            Some(CompoundDefinition {
+                child_slots: vec![ChildSlotDef {
+                    slot_id: "body".into(),
+                    role: "body".into(),
+                    definition_id: leaf.id.clone(),
+                    parameter_bindings: vec![],
+                    transform_binding: TransformBinding {
+                        translation: Some(vec![literal(3.0), literal(0.0), literal(0.0)]),
+                        rotation_euler_deg: Some(vec![literal(0.0), literal(90.0), literal(0.0)]),
+                        ..Default::default()
+                    },
+                    suppression_expr: None,
+                    multiplicity: SlotMultiplicity::Single,
+                }],
+                ..Default::default()
+            }),
+        );
+        let library = DefinitionLibrary {
+            id: DefinitionLibraryId(req.asset.id.clone()),
+            name: "Synthetic candidate library".into(),
+            scope: DefinitionLibraryScope::Bundled,
+            source_path: None,
+            tags: vec![],
+            definitions: [(leaf.id.clone(), leaf), (root.id.clone(), root)]
+                .into_iter()
+                .collect(),
+            draft_status: Default::default(),
+        };
+        req.asset.kind = "definition_library.v1".into();
+        req.asset.path_kind = "definition".into();
+        req.asset.payload = serde_json::to_value(library).unwrap();
+        let call = |id: &str, tool: &str, args: Value| {
+            json!({
+                "id":id,"tool":tool,"args":args.as_object().unwrap().iter()
+                    .map(|(k,v)|(k.clone(),json!({"expr":"literal","value":v})))
+                    .collect::<serde_json::Map<String,Value>>()
+            })
+        };
+        req.scenario = Some(
+            serde_json::from_value(json!({"script":{
+            "parameter_schema":{"type":"object"},"allowed_tools":["definition.instantiate"],
+            "mutation_scope":{"kind":"project_root"},"steps":[
+                call("compound","definition.instantiate",json!({"library_id":req.asset.id,
+                    "definition_id":"fixture.compound","offset":[10.,2.,4.]}))
+            ]},"round_trip":true,"undo_redo":true}))
+            .unwrap(),
+        );
+        let scene = evaluate_in(req, Context::default()).unwrap();
+        assert_eq!(
+            scene.parts.len(),
+            1,
+            "one rendered child, no duplicate root geometry"
+        );
+        assert_eq!(
+            scene.report["before_persistence"],
+            scene.report["history"]["after_redo"]
+        );
+        assert_eq!(
+            scene.report["final_state"],
+            scene.report["round_trip"]["after_reopen"]
+        );
+        assert_eq!(
+            scene.report["history"]["after_undo"]["element_ids"],
+            json!([])
+        );
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for (mesh, transform) in &scene.parts {
+            let bevy::mesh::VertexAttributeValues::Float32x3(vertices) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+            else {
+                panic!("positions")
+            };
+            for vertex in vertices {
+                let p = transform.transform_point(Vec3::from_array(*vertex));
+                min = min.min(p);
+                max = max.max(p);
+            }
+        }
+        assert!(
+            (min - scene.bounds.min).length() < 0.0001,
+            "render min {min:?}, reported {:?}",
+            scene.bounds.min
+        );
+        assert!(
+            (max - scene.bounds.max).length() < 0.0001,
+            "render max {max:?}, reported {:?}",
+            scene.bounds.max
+        );
+        // Placement and slot translation both survive; rotation swaps X/Z extent.
+        assert!(((min + max) * 0.5 - Vec3::new(13., 2., 4.)).length() < 0.0001);
+        assert!((max - min - Vec3::new(0.4, 1., 2.)).length() < 0.0001);
+    }
+
+    #[test]
     fn compact_observations_preserve_all_states_without_repeating_geometry() {
         let state = json!({"element_ids":[1],"entities":[{"element_id":1,"data":{"fixture":"x".repeat(4096)}}]});
         let report = json!({"schema":"talos3d.candidate-scenario-observation.v1","before_persistence":state,"final_state":state,"history":{"after_undo":{"element_ids":[],"entities":[]},"after_redo":state},"round_trip":{"after_reopen":state}});

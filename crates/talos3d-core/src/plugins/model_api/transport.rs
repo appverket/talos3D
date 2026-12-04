@@ -74,6 +74,7 @@ pub(super) fn spawn_model_api_server(
     sender: ModelApiRequestSender,
     runtime_info: ModelApiRuntimeInfo,
     authentication: ModelApiAuthentication,
+    candidate_authentication: ModelApiAuthentication,
     http_listener: StdTcpListener,
 ) {
     let http_sender = sender.clone();
@@ -134,12 +135,18 @@ pub(super) fn spawn_model_api_server(
             runtime.block_on(async move {
                 let ct = tokio_util::sync::CancellationToken::new();
                 let router = model_api_http_router(
-                    http_sender,
+                    http_sender.clone(),
                     runtime_info.http_port,
                     authentication,
                     default_profile_from_env(),
                     ct.clone(),
-                );
+                )
+                .merge(candidate_runtime_http_router(
+                    http_sender,
+                    runtime_info.http_port,
+                    candidate_authentication,
+                    ct.clone(),
+                ));
                 let addr = format!("{}:{}", runtime_info.http_host, runtime_info.http_port);
                 let tcp_listener = match tokio::net::TcpListener::from_std(http_listener) {
                     Ok(listener) => listener,
@@ -164,6 +171,40 @@ pub(super) fn spawn_model_api_server(
     if let Err(error) = spawn_result {
         eprintln!("failed to spawn model API HTTP thread: {error}");
     }
+}
+
+/// Separate capability credential. There is deliberately no pairing route or
+/// mutable profile on this endpoint, and the ordinary document token cannot
+/// authenticate here (nor can this token authenticate on the ordinary routes).
+#[cfg(feature = "model-api")]
+pub(super) fn candidate_runtime_http_router(
+    sender: ModelApiRequestSender,
+    port: u16,
+    authentication: ModelApiAuthentication,
+    cancellation: tokio_util::sync::CancellationToken,
+) -> axum::Router {
+    let mut manager = LocalSessionManager::default();
+    manager.session_config.keep_alive = Some(std::time::Duration::from_secs(30 * 60));
+    let service = StreamableHttpService::new(
+        move || {
+            let mut server = ModelApiServer::with_authenticated_http_profile_state(
+                sender.clone(),
+                SessionProfileState::new(CapabilityProfile::Full),
+            );
+            server.candidate_only = true;
+            Ok(server)
+        },
+        std::sync::Arc::new(manager),
+        StreamableHttpServerConfig::default()
+            .with_stateful_mode(true)
+            .with_cancellation_token(cancellation),
+    );
+    axum::Router::new()
+        .route_service("/mcp/candidate-runtime", service)
+        .layer(axum::middleware::from_fn_with_state(
+            LocalAccessGuard::for_port(port, authentication),
+            enforce_local_access,
+        ))
 }
 
 /// Loopback access guard for the model-api HTTP transport.

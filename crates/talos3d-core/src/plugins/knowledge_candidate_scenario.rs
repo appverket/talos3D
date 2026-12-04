@@ -175,6 +175,7 @@ impl ToolDispatcher for Dispatcher<'_> {
         let result =
             model_api::document_dispatch::execute(self.world, call.tool.as_str(), args, true);
         let result = result.map_err(error)?;
+        crate::plugins::modeling::occurrence::evaluate_occurrences(self.world);
         let observed_ids = ids(self.world);
         if observed_ids.len() > SCENARIO_ENTITY_LIMIT {
             return Err(error(format!(
@@ -235,12 +236,12 @@ pub fn evaluate(request: Request, scenario: Scenario, context: Context) -> Resul
     }
     if !matches!(
         request.asset.kind.as_str(),
-        "parametric_type.v1" | "recipe.v1"
+        "parametric_type.v1" | "recipe.v1" | "definition_library.v1"
     ) {
-        return Err("Native scenarios support parametric_type.v1 and portable recipe.v1 candidates; other kinds remain capability gaps".into());
+        return Err("Native scenarios support parametric_type.v1, portable recipe.v1 and definition_library.v1 candidates; other kinds remain capability gaps".into());
     }
     let is_parametric = request.asset.kind == "parametric_type.v1";
-    if !is_parametric {
+    if request.asset.kind == "recipe.v1" {
         let recipe: crate::curation::RecipeArtifact =
             serde_json::from_value(request.asset.payload.clone()).map_err(|e| e.to_string())?;
         let script = recipe
@@ -367,6 +368,7 @@ pub fn evaluate(request: Request, scenario: Scenario, context: Context) -> Resul
             return Err("Scenario native snapshot exceeds 4 MiB".into());
         }
         persistence::open_project_bytes(&mut w, &bytes)?;
+        crate::plugins::modeling::occurrence::evaluate_occurrences(&mut w);
         roundtrip = json!({"bytes":bytes.len(),"after_reopen":state(&mut w)?});
         if let Some(observation) = &scenario.after_reopen {
             let mut dispatcher = Dispatcher {
@@ -388,26 +390,63 @@ pub fn evaluate(request: Request, scenario: Scenario, context: Context) -> Resul
             }
         }
     }
+    crate::plugins::modeling::occurrence::evaluate_occurrences(&mut w);
     let final_state = state(&mut w)?;
     let mut parts = vec![];
     fn meshes<P: Primitive + MeshGenerator>(w: &mut World, parts: &mut Vec<(Mesh, Transform)>) {
-        let mut q = w.query::<(&P, Option<&ShapeRotation>)>();
-        for (p, r) in q.iter(w) {
-            let r = r.copied().unwrap_or_default().0;
-            parts.push((p.to_bevy_mesh(r), p.entity_transform(r)));
+        use crate::plugins::modeling::occurrence::GeneratedOccurrencePart;
+        let mut q = w.query::<(
+            &P,
+            Option<&ShapeRotation>,
+            Option<&GeneratedOccurrencePart>,
+            Option<&GlobalTransform>,
+        )>();
+        for (p, r, generated, global) in q.iter(w) {
+            if generated.is_some() {
+                // The ordinary occurrence renderer owns slot and root placement.
+                // Its mesh is local; using the primitive centre again would
+                // apply the slot offset twice and omit the parent transform.
+                if let Some(global) = global {
+                    parts.push((p.to_bevy_mesh(Quat::IDENTITY), global.compute_transform()));
+                }
+            } else {
+                let r = r.copied().unwrap_or_default().0;
+                parts.push((p.to_bevy_mesh(r), p.entity_transform(r)));
+            }
         }
     }
     meshes::<BoxPrimitive>(&mut w, &mut parts);
     meshes::<ProfileExtrusion>(&mut w, &mut parts);
+    // Root occurrences and frozen/deformable compound parts already hold the
+    // renderer's cached mesh. Reuse that result; never reinterpret Definitions.
+    let mut q = w.query_filtered::<(&Mesh3d, &GlobalTransform), (
+        Or<(
+            With<crate::plugins::modeling::occurrence::OccurrenceIdentity>,
+            With<crate::plugins::modeling::occurrence::GeneratedOccurrencePart>,
+        )>,
+        Without<ProfileExtrusion>,
+    )>();
+    for (handle, global) in q.iter(&w) {
+        let mesh = w
+            .resource::<Assets<Mesh>>()
+            .get(&handle.0)
+            .ok_or("Candidate mesh missing")?;
+        parts.push((mesh.clone(), global.compute_transform()));
+    }
     let vertices: usize = parts.iter().map(|(m, _)| m.count_vertices()).sum();
     if (parts.is_empty() && execution_error.is_none()) || vertices > 100_000 {
         return Err("Scenario must produce 1..100000 render vertices".into());
     }
     let geometry_ids: Vec<_> = w
-        .query::<(&ElementId, Option<&BoxPrimitive>, Option<&ProfileExtrusion>)>()
+        .query::<(
+            &ElementId,
+            Option<&BoxPrimitive>,
+            Option<&ProfileExtrusion>,
+            Option<&crate::plugins::modeling::occurrence::OccurrenceIdentity>,
+        )>()
         .iter(&w)
-        .filter(|(_, b, p)| b.is_some() || p.is_some())
-        .map(|(id, _, _)| id.0)
+        .filter(|(_, b, p, occurrence)| b.is_some() || p.is_some() || occurrence.is_some())
+        .map(|(id, _, _, _)| id.0)
         .collect();
     let observed = if geometry_ids.is_empty() {
         json!({"element_ids":[],"checks":"not_run_no_geometry"})

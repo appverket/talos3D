@@ -231,3 +231,90 @@ async fn http_sessions_isolate_profiles_and_preserve_authentication() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn candidate_endpoint_cannot_escalate_or_read_the_user_document() {
+    let (sender, receiver) = mpsc::channel();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let sender = ModelApiRequestSender::new(sender);
+    let router = super::super::runtime_transport::candidate_runtime_http_router(
+        sender.clone(),
+        port,
+        ModelApiAuthentication::from_test_credentials("unused", "test-instance-token", true),
+        cancellation.clone(),
+    )
+    .merge(super::super::runtime_transport::model_api_http_router(
+        sender,
+        port,
+        ModelApiAuthentication::from_test_credentials("ordinary", "ordinary-token", true),
+        CapabilityProfile::Authoring,
+        cancellation.clone(),
+    ));
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let url = format!("{base}/mcp/candidate-runtime");
+    let session = initialize(&client, &url).await;
+    let (listed, _) = rpc(&client, &url, Some(&session), "tools/list", json!({})).await;
+    let names: Vec<_> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 3);
+    for expected in [
+        "get_knowledge_payload_schema",
+        "check_knowledge_candidate",
+        "evaluate_knowledge_candidate",
+    ] {
+        assert!(names.contains(&expected));
+    }
+    for name in [
+        "set_session_profile",
+        "get_instance_info",
+        "get_entity",
+        "create_box",
+        "save_project",
+        "install_knowledge_asset",
+        "evaluate_legacy_knowledge_asset",
+    ] {
+        let (response, _) = rpc(
+            &client,
+            &url,
+            Some(&session),
+            "tools/call",
+            json!({"name":name,"arguments":{"profile":"full"}}),
+        )
+        .await;
+        assert!(response.get("error").is_some(), "{name}: {response}");
+    }
+    assert!(
+        receiver.try_recv().is_err(),
+        "Forbidden calls never reach the user world"
+    );
+    for (path, token) in [
+        ("/mcp", "test-instance-token"),
+        ("/mcp/full", "test-instance-token"),
+        ("/mcp/candidate-runtime", "ordinary-token"),
+    ] {
+        let r = client
+            .post(format!("{base}{path}"))
+            .bearer_auth(token)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), reqwest::StatusCode::UNAUTHORIZED);
+    }
+    cancellation.cancel();
+    server.abort();
+}
