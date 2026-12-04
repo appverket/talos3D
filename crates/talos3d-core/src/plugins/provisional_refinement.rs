@@ -195,7 +195,11 @@ pub fn update_overview(world: &mut World) {
     let mut parents = BTreeMap::new();
     let mut children = BTreeMap::<u64, Vec<u64>>::new();
     let mut parked = std::collections::BTreeSet::new();
+    let mut members = std::collections::BTreeSet::new();
     for e in world.iter_entities() {
+        if let Some(a) = e.get::<crate::plugins::modeling::assembly::SemanticAssembly>() {
+            members.extend(a.members.iter().map(|m| m.target.0));
+        }
         if let Some(r) = e.get::<crate::plugins::modeling::assembly::SemanticRelation>() {
             if r.relation_type == "refinement_of" {
                 parents.insert(r.source.0, r.target.0);
@@ -229,7 +233,7 @@ pub fn update_overview(world: &mut World) {
         entity_count += 1;
         if let Some(state) = entity.get::<RefinementStateComponent>() {
             *counts.entry(state.state.as_str().into()).or_default() += 1;
-            if !parents.contains_key(&id.0) {
+            if !parents.contains_key(&id.0) && !members.contains(&id.0) {
                 *root_counts.entry(state.state.as_str().into()).or_default() += 1;
             }
         } else {

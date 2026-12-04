@@ -14148,6 +14148,7 @@ pub fn handle_get_capability_snapshot_for_task(
     let mut guidance_overrides = Vec::new();
     must_read_guidance_card_ids.push("dkg.snapshot.start".into());
     must_read_guidance_card_ids.push("dkg.curator.notification".into());
+    must_read_guidance_card_ids.push("dkg.provisional.components".into());
     must_read_guidance_card_ids.push("dkg.authoring_run_contract".into());
     must_read_guidance_card_ids.push("dkg.trajectory_eval".into());
     must_read_guidance_card_ids.push("dkg.no_curated_path".into());
@@ -16511,9 +16512,9 @@ fn dkc_guidance_cards() -> Vec<GuidanceCardInfo> {
                 "search_corpus_knowledge".into(), "report_harness_incident".into(),
                 "submit_pending_harness_incidents".into(), "get_harness_incident_status".into(),
                 "lookup_source_passage".into(), "report_harness_retry_outcome".into(),
-                "set_session_profile".into(), "component.find_fallback".into(), "component.defer".into(), "component.continuations".into(), "component.replace_provisional".into(), "get_refinement_overview".into(),
+                "set_session_profile".into(),
             ],
-            next_card_ids: vec!["dkg.close_gap".into()],
+            next_card_ids: vec!["dkg.close_gap".into(), "dkg.provisional.components".into()],
             json_examples: vec![
                 json!({"kind":"passage","rationale":"Missing source-backed reference for the requested dimensions and applicability; retain the blocked intent."}),
                 json!({"event_id":"use curation.event_id or the report receipt event_id"}),
@@ -16527,11 +16528,21 @@ fn dkc_guidance_cards() -> Vec<GuidanceCardInfo> {
 4. Once this exact event is confirmed submitted, tell the user in English: "The curator has been notified that a new component is needed in the shared knowledge library. I will continue this part of the task when a suitable component becomes available." Name the missing component and continue independent work where possible. Do not ask the user to manufacture, upload or approve an unavailable component. If delivery is not confirmed, report that accurately instead of saying the curator was notified. Check `get_harness_incident_status`. Queued/leased work has no usable remedy yet. A stopped/inconclusive attempt requires inspection of the returned diagnostics or host recovery before a new bounded attempt; never replay an uncertain mutation or claim success. Preserve the blocked intent and continue independent work where possible.
 5. After a compatible release, tell the user the component is available and resume the retained task. Refresh the corpus, discover the exact asset/revision and read its applicability. For Definitions use explicit project adoption through the advertised library tools; existing authorization to complete the task remains valid. Pin reference retrieval with `lookup_source_passage` and the released `content_hash`; use the advertised executable path for geometry. Re-plan against the current project, validate and inspect the actual result, then call `report_harness_retry_outcome`. Reference knowledge alone cannot close a missing executable or engineering path. Only an actually successful retry closes the user task.
 
-Progressive interim components: call `get_refinement_overview` to separate active content from requested goals. Call `component.find_fallback` with the element class and requested state; it searches highest to lowest using `interface.refinement` declarations, never render LOD or names. Inspect/adopt the returned Definition, then place linked occurrences. If no compatible Definition is available, a user-authorized private archetype may be authored at Conceptual with LLMHeuristic grounding, explicit assumptions and an open CorpusGap; this is not shared publication. After recording the gap, call `component.defer` with the occurrence ids, requested state, real event_id, gap_id and rationale. Use auto_replace only when the user has authorized unchanged provisional replacement. The outliner and refinement status mark provisional content. Continue independent work. New admitted library releases trigger current-state planning; compatible unchanged scopes are replaced through the same captured plan/history path. Edited controls, hosts, changed envelopes, incompatible families and ambiguous releases require re-planning. `component.continuations` exposes receipts and outcomes. Manual preview requires pausing automatic replacement first. Undoing an automatic replacement restores the interim component with automatic replacement paused. A replaced component never promotes its host/model; validate obligations and actual geometry before claiming a higher level. Never claim curator intake from a local-only receipt.
+For non-blocking interim components, read `dkg.provisional.components` before placement. Its protocol retains honest lower-level content while the curator works.
 
 Acquisition/draft instructions elsewhere apply to the curator or an explicitly assigned curation role. A user agent must not author or publish shared assets as a substitute for this loop. Private project authoring remains allowed."#.into()),
             phase: Some("requirements".into()),
             success_criteria: vec!["The agent can name the notification tool, retain the event identity, distinguish capture/intake/release/retry, and identify the curator as the shared repair owner.".into()],
+            ..GuidanceCardInfo::default()
+        },
+        GuidanceCardInfo {
+            id: "dkg.provisional.components".into(),
+            title: "Continue With Provisional Components".into(),
+            task_tags: vec!["authoring".into(), "refinement".into(), "curation".into()],
+            summary: "Use the highest compatible available component maturity while the curator develops the target; keep actual content, delivery and replacement authorization explicit.".into(),
+            referenced_tool_ids: vec!["component.find_fallback".into(), "component.defer".into(), "component.continuations".into(), "component.set_automatic".into(), "component.replace_provisional".into(), "get_refinement_overview".into()],
+            next_card_ids: vec!["dkg.curator.notification".into()],
+            body_markdown: Some(r#"Progressive interim components: call `get_refinement_overview` to separate active content from requested goals. Call `component.find_fallback` with the element class and requested state; it searches highest to lowest using `interface.refinement` declarations, never render LOD or names. Inspect/adopt the returned Definition, then place linked occurrences. If no compatible Definition is available, a user-authorized private archetype may be authored at Conceptual with LLMHeuristic grounding, explicit assumptions and an open CorpusGap; this is not shared publication. After recording the gap, call `component.defer` with the occurrence ids, requested state, real event_id, gap_id and rationale. Use auto_replace only when the user has authorized unchanged provisional replacement. The outliner and refinement status mark provisional content. Continue independent work. New admitted library releases trigger current-state planning; compatible unchanged scopes are replaced through the same captured plan/history path. Edited controls, hosts, changed envelopes, incompatible families and ambiguous releases require re-planning. `component.continuations` exposes receipts and outcomes. Manual preview requires pausing automatic replacement first. Undoing an automatic replacement restores the interim component with automatic replacement paused. A replaced component never promotes its host/model; validate obligations and actual geometry before claiming a higher level. Never claim curator intake from a local-only receipt. Human users inspect and pause/resume this work in Refinement > Provisional components. `component.set_automatic` uses the same durable authorization; resume refuses intervening edits. `interface.refinement` contains element_class, compatibility_key, resolved_state and unresolved_decisions; Definition create/update accept it as top-level refinement. A successor must match the declared family, controls, hosting interface and reserved envelope. Shared successors can add resolved geometry or semantic/catalog content; changing only the maturity label is invalid."#.into()),
             ..GuidanceCardInfo::default()
         },
         GuidanceCardInfo {
