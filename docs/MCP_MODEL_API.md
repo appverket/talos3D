@@ -2259,3 +2259,18 @@ its one-shot authorization first, then applies one atomic replacement edit.
 Undoing that replacement restores a paused interim component, including after
 save/reopen. Replanning uses `component.defer` with `continuation_id` after
 inspecting the current project; never replay an obsolete mutation.
+
+### Browser snapshot references
+
+For an agent-driven capture/reopen, call `project_capture` with
+`{"return_handle":true}` and pass the returned `capture_id` to `project_open`.
+The runtime retains the exact native bytes, including textures and private
+continuation metadata; the agent must not reconstruct large project JSON.
+Existing shell clients may still use the `json` transport.
+
+References are temporary within the browser page and current account connection:
+up to four captures, 64 MiB each, 128 MiB total, with a 15-minute lifetime and
+oldest-first eviction. Logout, credential changes and page reload invalidate
+references. An expired reference returns an explicit error. Capturing does not
+acknowledge storage; restoring a reference leaves the document dirty. Use the
+ordinary project storage UI for durable persistence.

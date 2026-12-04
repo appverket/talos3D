@@ -15,6 +15,8 @@ use crate::{
     },
 };
 
+mod captures;
+
 pub struct BrowserMcpPlugin;
 
 impl Plugin for BrowserMcpPlugin {
@@ -25,7 +27,9 @@ impl Plugin for BrowserMcpPlugin {
 
         #[cfg(target_arch = "wasm32")]
         {
-            app.add_systems(Startup, install_browser_mcp_executor)
+            app.init_resource::<captures::Captures>()
+                .add_systems(Update, captures::invalidate_on_connection_change)
+                .add_systems(Startup, install_browser_mcp_executor)
                 .add_systems(Update, poll_browser_mcp_requests);
         }
 
@@ -46,8 +50,8 @@ fn tool_definitions() -> Vec<Value> {
     vec![
         json!({"name":"project_view_capture","description":"Capture a render-only GLB view and its native snapshot at one document revision. Does not publish or acknowledge storage.","inputSchema":object_schema([])}),
         json!({"name":"project_pack","description":"Pack native project bytes for storage without opening or modifying any document.","inputSchema":{"type":"object","properties":{"json":{"type":"string"}},"required":["json"]}}),
-        json!({"name":"project_capture","description":"Capture the complete native project including Definition libraries, materials and BIM sidecars. Does not acknowledge storage.","inputSchema":{"type":"object","properties":{"for_storage":{"type":"boolean"}}}}),
-        json!({"name":"project_open","description":"Open complete native project bytes using the normal persistence loader.","inputSchema":{"type":"object","properties":{"json":{"type":"string"}},"required":["json"]}}),
+        json!({"name":"project_capture","description":"Capture the complete native project including Definition libraries, materials and BIM sidecars. Agents should set return_handle=true to receive an exact-byte temporary snapshot reference for project_open instead of copying large JSON. Does not acknowledge storage.","inputSchema":{"type":"object","properties":{"for_storage":{"type":"boolean"},"return_handle":{"type":"boolean"}}}}),
+        json!({"name":"project_open","description":"Open a native project using the normal persistence loader. Supply exactly one of json or capture_id from project_capture. A temporary capture reference is not durable storage; restoring it leaves the document dirty.","inputSchema":{"type":"object","properties":{"json":{"type":"string"},"capture_id":{"type":"string"}},"oneOf":[{"required":["json"],"not":{"required":["capture_id"]}},{"required":["capture_id"],"not":{"required":["json"]}}]}}),
         json!({"name":"project_saved","description":"Acknowledge a durably stored snapshot; newer edits remain dirty.","inputSchema":{"type":"object","properties":{"json":{"type":"string"}},"required":["json"]}}),
         json!({"name":"project_library_install","description":"Install a revision-pinned library without replacing placed components; undoable.","inputSchema":{"type":"object","properties":{"json":{"type":"string"},"revision":{"type":"string"}},"required":["json","revision"]}}),
         json!({"name":"project_status","description":"Return native document dirty status.","inputSchema":object_schema([])}),
@@ -456,7 +460,31 @@ fn dispatch_tool(world: &mut World, tool_name: &str, args: Value) -> Result<Valu
             } else {
                 crate::plugins::persistence::capture_project_bytes(world)?
             };
-            Ok(json!({"json":project_transport_text(bytes)?}))
+            if args.get("return_handle").and_then(Value::as_bool) == Some(true) {
+                let mut result = captures::capture(world, bytes)?;
+                result["revision"] = json!(world
+                    .resource::<crate::plugins::history::History>()
+                    .revision_token());
+                Ok(result)
+            } else {
+                Ok(json!({"json":project_transport_text(bytes)?}))
+            }
+        }
+        "project_open" if args.get("capture_id").is_some() => {
+            if args.get("json").is_some() {
+                return Err("Supply exactly one of json or capture_id".into());
+            }
+            let id = args
+                .get("capture_id")
+                .and_then(Value::as_str)
+                .ok_or("capture_id must be a string")?;
+            let bytes = captures::resolve(world, id)?;
+            crate::plugins::persistence::open_project_bytes(world, &bytes)?;
+            // Restoring an ephemeral snapshot must not imply a durable save.
+            world
+                .resource_mut::<crate::plugins::document_state::DocumentState>()
+                .dirty = true;
+            Ok(json!({"opened":true,"durably_stored":false,"dirty":true}))
         }
         "project_open" | "project_saved" => {
             let bytes = args
@@ -720,6 +748,71 @@ fn browser_location_href() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_reference_reopens_exact_project_without_acknowledging_storage() {
+        use crate::plugins::{
+            document_properties::DocumentProperties,
+            document_state::DocumentState,
+            history::{History, PendingCommandQueue},
+            identity::ElementIdAllocator,
+            layers::LayerRegistry,
+            materials::{MaterialRegistry, TextureRegistry},
+            modeling::{
+                definition::{DefinitionLibraryRegistry, DefinitionSnapshot},
+                definition_assets::DefinitionWorldExt,
+            },
+            named_views::NamedViewRegistry,
+            persistence::{OpaquePersistedEntities, ProjectExtensions},
+        };
+        let mut world = World::new();
+        world.init_resource::<CapabilityRegistry>();
+        world.init_resource::<DocumentProperties>();
+        world.init_resource::<DocumentState>();
+        world.init_resource::<History>();
+        world.init_resource::<PendingCommandQueue>();
+        world.init_resource::<LayerRegistry>();
+        world.init_resource::<MaterialRegistry>();
+        world.init_resource::<TextureRegistry>();
+        world.replace_definitions(DefinitionSnapshot::default());
+        world.init_resource::<DefinitionLibraryRegistry>();
+        world.init_resource::<NamedViewRegistry>();
+        world.init_resource::<ElementIdAllocator>();
+        world.init_resource::<OpaquePersistedEntities>();
+        world.init_resource::<ProjectExtensions>();
+        world.init_resource::<crate::plugins::property_edit::PropertyEditState>();
+        world.init_resource::<crate::plugins::transform::TransformState>();
+        world.init_resource::<NextState<ActiveTool>>();
+        world
+            .resource_mut::<ProjectExtensions>()
+            .0
+            .insert("test.private".into(), json!({"value":"kept verbatim"}));
+        let captured =
+            dispatch_tool(&mut world, "project_capture", json!({"return_handle":true})).unwrap();
+        assert!(captured.get("json").is_none());
+        let id = captured["capture_id"].clone();
+        world.resource_mut::<ProjectExtensions>().0.clear();
+        assert!(dispatch_tool(
+            &mut world,
+            "project_open",
+            json!({"capture_id":id,"json":"{}"})
+        )
+        .is_err());
+        dispatch_tool(&mut world, "project_open", json!({"capture_id":id})).unwrap();
+        assert_eq!(
+            world.resource::<ProjectExtensions>().0["test.private"],
+            json!({"value":"kept verbatim"})
+        );
+        assert!(world.resource::<DocumentState>().dirty);
+        let before = crate::plugins::persistence::capture_project_bytes(&mut world).unwrap();
+        assert!(
+            dispatch_tool(&mut world, "project_open", json!({"capture_id":"unknown"})).is_err()
+        );
+        assert_eq!(
+            crate::plugins::persistence::capture_project_bytes(&mut world).unwrap(),
+            before
+        );
+    }
 
     #[test]
     fn tool_definitions_include_mutating_tools() {
