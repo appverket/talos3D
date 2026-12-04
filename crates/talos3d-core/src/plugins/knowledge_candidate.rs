@@ -99,9 +99,28 @@ pub mod scenario;
 
 #[derive(Default)]
 pub struct Context {
+    pub hosting_policies: Option<crate::plugins::hosting_contracts::HostedGeometryPolicies>,
+    pub factories: Vec<std::sync::Arc<dyn crate::capability_registry::AuthoredEntityFactory>>,
+    pub hosting_contracts: Vec<crate::plugins::hosting_contracts::HostingContractDescriptor>,
+    pub hosted_validators:
+        Vec<crate::plugins::hosting_contracts::HostedInstantiationValidatorDescriptor>,
     pub classes: Vec<ElementClassDescriptor>,
     pub assembly_types: Vec<crate::capability_registry::AssemblyTypeDescriptor>,
     pub relation_types: Vec<crate::capability_registry::RelationTypeDescriptor>,
+}
+
+impl Context {
+    /// Copy capability metadata only. Never copy document state or credentials.
+    pub fn from_world(world: &World) -> Self {
+        let mut context = world
+            .get_resource::<CapabilityRegistry>()
+            .map(CapabilityRegistry::isolated_candidate_context)
+            .unwrap_or_default();
+        context.hosting_policies = world
+            .get_resource::<crate::plugins::hosting_contracts::HostedGeometryPolicies>()
+            .cloned();
+        context
+    }
 }
 
 pub fn evaluate(request: Request, classes: Vec<ElementClassDescriptor>) -> Result<Scene, String> {

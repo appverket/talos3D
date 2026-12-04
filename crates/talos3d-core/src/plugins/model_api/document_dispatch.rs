@@ -16,6 +16,8 @@ const ATOMIC_WRITES: &[&str] = &[
     "assign_material",
     "definition.create",
     "definition.instantiate",
+    "definition.adopt",
+    "definition.instantiate_hosted",
     "occurrence.place",
     "parametric.create",
     "parametric.set_driver",
@@ -98,6 +100,11 @@ pub(crate) fn initialize_commands(world: &mut World) {
     if !world.contains_resource::<crate::plugins::command_registry::CommandRegistry>() {
         let mut app = App::new();
         register_model_api_primitive_commands(&mut app);
+        use crate::plugins::command_registry::CommandRegistryAppExt;
+        app.register_command(
+            crate::plugins::definition_adoption::command_descriptor(),
+            crate::plugins::definition_adoption::execute,
+        );
         world.insert_resource(
             app.world_mut()
                 .remove_resource::<crate::plugins::command_registry::CommandRegistry>()

@@ -65,7 +65,19 @@ pub(super) fn empty_world(context: Context) -> World {
     for c in context.relation_types {
         registry.register_relation_type(c);
     }
+    for factory in context.factories {
+        registry.register_isolated_factory(factory);
+    }
+    for descriptor in context.hosting_contracts {
+        registry.register_hosting_contract(descriptor);
+    }
+    for descriptor in context.hosted_validators {
+        registry.register_hosted_instantiation_validator(descriptor);
+    }
     w.insert_resource(registry);
+    if let Some(policies) = context.hosting_policies {
+        w.insert_resource(policies);
+    }
     w.insert_resource(model_api::document_dispatch::DocumentCallBudget(
         SCENARIO_NATIVE_CALL_BUDGET,
     ));
@@ -143,6 +155,21 @@ fn state(w: &mut World) -> Result<Value, String> {
     Ok(json!({"element_ids":element_ids,"entities":entities}))
 }
 
+fn prepare_geometry(world: &mut World) -> Result<(), String> {
+    if ids(world).len() > SCENARIO_ENTITY_LIMIT {
+        return Err("Scenario exceeds authored entity limit".into());
+    }
+    let factories = world.resource::<CapabilityRegistry>().factories().to_vec();
+    for factory in factories
+        .into_iter()
+        .filter(|f| f.supports_isolated_evaluation())
+    {
+        factory.prepare_isolated_geometry(world)?;
+    }
+    crate::plugins::modeling::occurrence::evaluate_occurrences(world);
+    Ok(())
+}
+
 struct Dispatcher<'a> {
     world: &'a mut World,
     calls: Vec<Value>,
@@ -175,7 +202,7 @@ impl ToolDispatcher for Dispatcher<'_> {
         let result =
             model_api::document_dispatch::execute(self.world, call.tool.as_str(), args, true);
         let result = result.map_err(error)?;
-        crate::plugins::modeling::occurrence::evaluate_occurrences(self.world);
+        prepare_geometry(self.world).map_err(error)?;
         let observed_ids = ids(self.world);
         if observed_ids.len() > SCENARIO_ENTITY_LIMIT {
             return Err(error(format!(
@@ -348,6 +375,7 @@ pub fn evaluate(request: Request, scenario: Scenario, context: Context) -> Resul
         (true, Ok(_)) => return Err("Scenario expected rejection, but execution succeeded".into()),
     };
     let calls = dispatcher.calls;
+    prepare_geometry(&mut w)?;
     let before = state(&mut w)?;
     let mut history = Value::Null;
     if scenario.undo_redo {
@@ -368,7 +396,7 @@ pub fn evaluate(request: Request, scenario: Scenario, context: Context) -> Resul
             return Err("Scenario native snapshot exceeds 4 MiB".into());
         }
         persistence::open_project_bytes(&mut w, &bytes)?;
-        crate::plugins::modeling::occurrence::evaluate_occurrences(&mut w);
+        prepare_geometry(&mut w)?;
         roundtrip = json!({"bytes":bytes.len(),"after_reopen":state(&mut w)?});
         if let Some(observation) = &scenario.after_reopen {
             let mut dispatcher = Dispatcher {
@@ -390,7 +418,7 @@ pub fn evaluate(request: Request, scenario: Scenario, context: Context) -> Resul
             }
         }
     }
-    crate::plugins::modeling::occurrence::evaluate_occurrences(&mut w);
+    prepare_geometry(&mut w)?;
     let final_state = state(&mut w)?;
     let mut parts = vec![];
     fn meshes<P: Primitive + MeshGenerator>(w: &mut World, parts: &mut Vec<(Mesh, Transform)>) {
@@ -420,10 +448,7 @@ pub fn evaluate(request: Request, scenario: Scenario, context: Context) -> Resul
     // Root occurrences and frozen/deformable compound parts already hold the
     // renderer's cached mesh. Reuse that result; never reinterpret Definitions.
     let mut q = w.query_filtered::<(&Mesh3d, &GlobalTransform), (
-        Or<(
-            With<crate::plugins::modeling::occurrence::OccurrenceIdentity>,
-            With<crate::plugins::modeling::occurrence::GeneratedOccurrencePart>,
-        )>,
+        Without<BoxPrimitive>,
         Without<ProfileExtrusion>,
     )>();
     for (handle, global) in q.iter(&w) {
@@ -443,10 +468,13 @@ pub fn evaluate(request: Request, scenario: Scenario, context: Context) -> Resul
             Option<&BoxPrimitive>,
             Option<&ProfileExtrusion>,
             Option<&crate::plugins::modeling::occurrence::OccurrenceIdentity>,
+            Option<&Mesh3d>,
         )>()
         .iter(&w)
-        .filter(|(_, b, p, occurrence)| b.is_some() || p.is_some() || occurrence.is_some())
-        .map(|(id, _, _, _)| id.0)
+        .filter(|(_, b, p, occurrence, mesh)| {
+            b.is_some() || p.is_some() || occurrence.is_some() || mesh.is_some()
+        })
+        .map(|(id, _, _, _, _)| id.0)
         .collect();
     let observed = if geometry_ids.is_empty() {
         json!({"element_ids":[],"checks":"not_run_no_geometry"})

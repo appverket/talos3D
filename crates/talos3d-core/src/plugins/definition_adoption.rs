@@ -372,3 +372,23 @@ pub(crate) fn released_library_for_execution(world: &World, definition_id: &str)
 
 #[cfg(test)]
 mod tests;
+
+/// Shared command metadata for live and detached document compositions.
+pub(crate) fn command_descriptor() -> crate::plugins::command_registry::CommandDescriptor {
+    use crate::plugins::command_registry::{CommandCategory, CommandDescriptor};
+    CommandDescriptor {
+                    id: "modeling.adopt_definition".to_string(),
+                    label: "Add component to project".to_string(),
+                    description: "Add an exact library component and all its dependencies to this project, without placing geometry. Pinned, collision-safe and undoable.".to_string(),
+                    category: CommandCategory::Create,
+                    parameters: Some(serde_json::json!({"type":"object","additionalProperties":false,"required":["library_id","definition_id"],"properties":{"library_id":{"type":"string"},"definition_id":{"type":"string"},"expected_revision":{"type":["string","null"]},"preview":{"type":"boolean"}}})),
+                    default_shortcut: None,
+                    icon: None,
+                    hint: Some("Add the selected library version to the project".to_string()),
+                    requires_selection: false,
+                    show_in_menu: false,
+                    version: 1,
+                    activates_tool: None,
+                    capability_id: Some("modeling".to_string()),
+                }
+}

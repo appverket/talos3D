@@ -1309,6 +1309,20 @@ pub struct ElementClassAssignment {
 pub trait AuthoredEntityFactory: Send + Sync + 'static {
     fn type_name(&self) -> &'static str;
 
+    /// Explicit opt-in for detached candidate evaluation. All factory and
+    /// snapshot operations must use only the supplied in-memory World: no host
+    /// files, network, user resources, background work or captured project data.
+    fn supports_isolated_evaluation(&self) -> bool {
+        false
+    }
+
+    /// Flush this capability's existing presentation generator in a detached
+    /// world. Called after edits, never on the live input/render path. Must obey
+    /// the same I/O-free contract and preserve authored state.
+    fn prepare_isolated_geometry(&self, _world: &mut World) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Native wire contract, not domain authoring knowledge.
     fn creation_schema(&self) -> Option<Value> {
         None
@@ -1726,6 +1740,38 @@ impl CapabilityRegistry {
         self.factories_by_type
             .insert(factory.type_name(), factory.clone());
         self.ordered_factories.push(factory);
+    }
+
+    /// Transfer only explicitly opted-in, already material-wrapped factories.
+    #[cfg(feature = "model-api")]
+    pub(crate) fn register_isolated_factory(&mut self, factory: Arc<dyn AuthoredEntityFactory>) {
+        assert!(factory.supports_isolated_evaluation());
+        if self.factories_by_type.contains_key(factory.type_name()) {
+            return;
+        }
+        self.factories_by_type
+            .insert(factory.type_name(), factory.clone());
+        self.ordered_factories.push(factory);
+    }
+
+    #[cfg(feature = "model-api")]
+    pub fn isolated_candidate_context(
+        &self,
+    ) -> crate::plugins::knowledge_cloud::candidate_runtime::Context {
+        crate::plugins::knowledge_cloud::candidate_runtime::Context {
+            classes: self.element_class_descriptors().to_vec(),
+            assembly_types: self.assembly_type_descriptors().to_vec(),
+            relation_types: self.relation_type_descriptors().to_vec(),
+            factories: self
+                .factories()
+                .iter()
+                .filter(|f| f.supports_isolated_evaluation())
+                .cloned()
+                .collect(),
+            hosting_contracts: self.hosting_contract_descriptors.clone(),
+            hosted_validators: self.hosted_instantiation_validators.clone(),
+            hosting_policies: None,
+        }
     }
 
     pub fn factories(&self) -> &[Arc<dyn AuthoredEntityFactory>] {

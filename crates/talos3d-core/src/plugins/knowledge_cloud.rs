@@ -628,6 +628,13 @@ struct ParametricPayload {
 
 pub fn payload_schema(world: &World, kind: &str) -> Result<Value, String> {
     if kind == "candidate_runtime.v1" {
+        let factories: Vec<_> = world
+            .get_resource::<crate::capability_registry::CapabilityRegistry>()
+            .into_iter()
+            .flat_map(|r| r.factories())
+            .filter(|f| f.supports_isolated_evaluation())
+            .map(|f| json!({"type":f.type_name(),"creation_schema":f.creation_schema()}))
+            .collect();
         return Ok(json!({"kind":kind,
             "request_schema":schemars::schema_for!(candidate_runtime::Request),
             "execution":super::model_api::document_dispatch::contract(),
@@ -636,6 +643,8 @@ pub fn payload_schema(world: &World, kind: &str) -> Result<Value, String> {
             "post_reopen_observations":{"read_only":true,"maximum_calls":32,"result_path":"round_trip.observations","state_path":"round_trip.after_reopen"},
             "observation_contract":{"schema":"talos3d.candidate-scenario-observation.v2","states":"Each state_ref resolves in observed_states in the same response; identical complete native snapshots are transmitted once.","empty_rejection":"An actual failed operation may yield an empty rendered scene, with explicit execution_error and no geometry checks."},
             "geometry_types":["box","profile_extrusion","occurrence"],
+            "native_entity_factories":factories,
+            "capability_geometry":"Additional native meshes are evaluated through explicitly opted-in capability factories. Native hosting policies and validators are preserved. No file-backed factory or user document is transferred.",
             "knowledge_observation_operations":evaluation::LIFECYCLE_OPERATIONS,"candidate_checks":candidate_checks(),"next_tool":"evaluate_knowledge_candidate"}));
     }
     let (payload, constraints) = match kind {

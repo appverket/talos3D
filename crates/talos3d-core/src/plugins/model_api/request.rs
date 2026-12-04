@@ -2545,16 +2545,8 @@ pub(super) fn handle_model_api_request(world: &mut World, request: ModelApiReque
             ));
         }
         ModelApiRequest::CandidateRuntimeClasses { response } => {
-            let classes = world
-                .get_resource::<crate::capability_registry::CapabilityRegistry>()
-                .map(
-                    |r| crate::plugins::knowledge_cloud::candidate_runtime::Context {
-                        classes: r.element_class_descriptors().to_vec(),
-                        assembly_types: r.assembly_type_descriptors().to_vec(),
-                        relation_types: r.relation_type_descriptors().to_vec(),
-                    },
-                )
-                .unwrap_or_default();
+            let classes =
+                crate::plugins::knowledge_cloud::candidate_runtime::Context::from_world(world);
             let _ = response.send(classes);
         }
         ModelApiRequest::EvaluateKnowledgeCandidate { scene, response } => {

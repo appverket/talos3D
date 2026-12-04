@@ -211,3 +211,27 @@ The capability plugin API is the public contract that turns Talos3D from a
 single application into an extensible platform. The SDK crate, manifest
 metadata, and startup validation are the first practical pieces of that public
 contract.
+
+### Isolated candidate evaluation
+
+Native factories are excluded from detached knowledge-candidate worlds by
+default. A factory may opt in with `supports_isolated_evaluation` only when
+its creation, persistence, snapshots and geometry operations use the supplied
+in-memory `World` exclusively. Do not opt in factories that read host files,
+make network requests, capture user/project resources, or launch background work.
+The material wrapper preserves this opt-in.
+
+An opted-in factory can implement `prepare_isolated_geometry` to flush its
+existing dirty presentation generator. Reuse the production implementation;
+never maintain alternate candidate geometry. This hook runs only during a
+bounded explicit evaluation, with at most 512 authored entities and 100,000
+render vertices. It must preserve authored state and must not affect the live
+input/frame path. Publish native creation schemas for cold MCP callers.
+
+The candidate context transfers capability descriptors, hosting policies and
+hosting validators, plus opted-in factories. It does not transfer document
+state, credentials or file-backed libraries. Native validators must remain
+pure functions of the supplied request and World. Component adoption and
+hosted placement execute their ordinary commands, including history, revision
+pins and host validation. A successful synthetic scenario is observation, not
+independent qualification or publication authority.

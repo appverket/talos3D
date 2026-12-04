@@ -356,6 +356,13 @@ impl AuthoredEntity for AuthoredMetadataSnapshot {
 
 pub(crate) struct MaterialFactory<F>(pub F);
 impl<F: AuthoredEntityFactory> AuthoredEntityFactory for MaterialFactory<F> {
+    fn supports_isolated_evaluation(&self) -> bool {
+        self.0.supports_isolated_evaluation()
+    }
+    fn prepare_isolated_geometry(&self, world: &mut World) -> Result<(), String> {
+        self.0.prepare_isolated_geometry(world)
+    }
+
     fn type_name(&self) -> &'static str {
         self.0.type_name()
     }

@@ -194,21 +194,7 @@ impl Plugin for ModelingPlugin {
                 crate::plugins::definition_browser::definitions_browser_shown,
             )
             .register_command(
-                CommandDescriptor {
-                    id: "modeling.adopt_definition".to_string(),
-                    label: "Add component to project".to_string(),
-                    description: "Add an exact library component and all its dependencies to this project, without placing geometry. Pinned, collision-safe and undoable.".to_string(),
-                    category: CommandCategory::Create,
-                    parameters: Some(serde_json::json!({"type":"object","additionalProperties":false,"required":["library_id","definition_id"],"properties":{"library_id":{"type":"string"},"definition_id":{"type":"string"},"expected_revision":{"type":["string","null"]},"preview":{"type":"boolean"}}})),
-                    default_shortcut: None,
-                    icon: None,
-                    hint: Some("Add the selected library version to the project".to_string()),
-                    requires_selection: false,
-                    show_in_menu: false,
-                    version: 1,
-                    activates_tool: None,
-                    capability_id: Some("modeling".to_string()),
-                },
+                crate::plugins::definition_adoption::command_descriptor(),
                 crate::plugins::definition_adoption::execute,
             )
             .register_command(

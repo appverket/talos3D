@@ -566,7 +566,7 @@ pub struct HostedGeometryPolicy {
     pub position_parameter: Option<String>,
 }
 
-#[derive(bevy::prelude::Resource, Debug, Default)]
+#[derive(bevy::prelude::Resource, Debug, Default, Clone)]
 pub struct HostedGeometryPolicies {
     policies: std::collections::BTreeMap<String, HostedGeometryPolicy>,
     pub default_relation_type: Option<String>,
