@@ -314,6 +314,25 @@ fn source(connection: &CurationConnection) -> Result<String, String> {
     }
     Ok(connection.base_url.trim_end_matches('/').into())
 }
+// A local runner session is not an account identity. Only these same-origin
+// owner-authorized receipt endpoints may change across native app restarts.
+fn historical_local_session_source(original: &str, current: &str) -> bool {
+    let (Ok(a), Ok(b)) = (reqwest::Url::parse(original), reqwest::Url::parse(current)) else {
+        return false;
+    };
+    let local_session = |u: &reqwest::Url| {
+        u.path()
+            .trim_end_matches('/')
+            .strip_prefix("/v1/local-curation/")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+    };
+    a.origin() == b.origin() && local_session(&a) && local_session(&b)
+}
+
 fn fingerprint(token: Option<&str>) -> Option<String> {
     token
         .filter(|v| !v.is_empty())
@@ -610,7 +629,7 @@ impl HarnessIncidentStore {
             );
         };
         let auth = AgentCorpusConnection {
-            base_url: connection.base_url.clone(),
+            base_url: record.source.clone(),
             bearer_token: corpus.bearer_token.clone(),
             trusted_public_keys: Vec::new(),
         };
@@ -661,7 +680,11 @@ impl HarnessIncidentStore {
                 .bearer_token
                 .as_deref()
                 .is_some_and(|token| !token.is_empty());
-        if record.source != source(connection)?
+        let current_source = source(connection)?;
+        let source_matches = record.source == current_source
+            || (remote_status_read
+                && historical_local_session_source(&record.source, &current_source));
+        if !source_matches
             || (!remote_status_read
                 && record.credential_fingerprint != fingerprint(corpus.bearer_token.as_deref()))
         {
@@ -722,6 +745,9 @@ impl HarnessIncidentStore {
             return Err("Incident authority changed during feedback authorization".into());
         }
         current.credential_fingerprint = fingerprint(corpus.bearer_token.as_deref());
+        // Only after the original service proves account ownership may submitted
+        // feedback move to the current session. Unsubmitted reports never move.
+        current.source = source(connection)?;
         let authorized = current.clone();
         persist_active(policy, &mut candidate)?;
         state.records = candidate;
@@ -1356,7 +1382,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();
         let app = Router::new().route(
-            "/v1/curation/incidents/{id}",
+            "/v1/local-curation/{session}/incidents/{id}",
             get(move |headers: HeaderMap| {
                 let seen = seen.clone();
                 async move {
@@ -1376,7 +1402,10 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         let connection = CurationConnection {
-            base_url: format!("http://{address}/v1/curation"),
+            base_url: format!(
+                "http://{address}/v1/local-curation/{}",
+                uuid::Uuid::new_v4()
+            ),
             ..Default::default()
         };
         let original = AgentCorpusConnection {
@@ -1459,6 +1488,26 @@ mod tests {
             .await
             .is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let restarted = CurationConnection {
+            base_url: format!(
+                "http://{address}/v1/local-curation/{}",
+                uuid::Uuid::new_v4()
+            ),
+            ..Default::default()
+        };
+        let status = store
+            .incident_status(event, &policy, &restarted, &renewed)
+            .await
+            .unwrap();
+        assert_eq!(status["state"], "queued");
+        assert!(store
+            .bound_record(event, &policy, &restarted, &renewed)
+            .is_err());
+        assert!(store
+            .incident_status(event, &policy, &restarted, &other_account)
+            .await
+            .is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
         server.abort();
     }
 
@@ -1479,27 +1528,30 @@ mod tests {
         let seen_posts = posts.clone();
         let app = Router::new()
             .route(
-                "/v1/curation/incidents/{id}",
-                get(move |AxumPath(id): AxumPath<String>, headers: HeaderMap| {
-                    let reads = seen_reads.clone();
-                    async move {
-                        reads.fetch_add(1, Ordering::SeqCst);
-                        match headers.get("authorization").and_then(|h| h.to_str().ok()) {
-                            Some("Bearer renewed-owner") => {
-                                axum::Json(json!({"incident_id":id,"state":"released"}))
-                                    .into_response()
+                "/v1/local-curation/{session}/incidents/{id}",
+                get(
+                    move |AxumPath((_session, id)): AxumPath<(String, String)>,
+                          headers: HeaderMap| {
+                        let reads = seen_reads.clone();
+                        async move {
+                            reads.fetch_add(1, Ordering::SeqCst);
+                            match headers.get("authorization").and_then(|h| h.to_str().ok()) {
+                                Some("Bearer renewed-owner") => {
+                                    axum::Json(json!({"incident_id":id,"state":"released"}))
+                                        .into_response()
+                                }
+                                Some("Bearer wrong-receipt") => axum::Json(
+                                    json!({"incident_id":uuid::Uuid::new_v4().to_string()}),
+                                )
+                                .into_response(),
+                                _ => StatusCode::NOT_FOUND.into_response(),
                             }
-                            Some("Bearer wrong-receipt") => {
-                                axum::Json(json!({"incident_id":uuid::Uuid::new_v4().to_string()}))
-                                    .into_response()
-                            }
-                            _ => StatusCode::NOT_FOUND.into_response(),
                         }
-                    }
-                }),
+                    },
+                ),
             )
             .route(
-                "/v1/curation/incidents/{id}/feedback",
+                "/v1/local-curation/{session}/incidents/{id}/feedback",
                 post(move |headers: HeaderMap| {
                     let posts = seen_posts.clone();
                     async move {
@@ -1524,7 +1576,10 @@ mod tests {
             pending_path: Some(dir.path().join("pending.json")),
         };
         let connection = CurationConnection {
-            base_url: format!("http://{address}/v1/curation"),
+            base_url: format!(
+                "http://{address}/v1/local-curation/{}",
+                uuid::Uuid::new_v4()
+            ),
             ..Default::default()
         };
         let original = AgentCorpusConnection {
@@ -1597,6 +1652,15 @@ mod tests {
             .await
             .is_err());
         assert_eq!(reads.load(Ordering::SeqCst), 2);
+        // A successor may send feedback only after the original receipt endpoint
+        // has confirmed the owner. Its source is then persisted for durable retry.
+        let connection = CurationConnection {
+            base_url: format!(
+                "http://{address}/v1/local-curation/{}",
+                uuid::Uuid::new_v4()
+            ),
+            ..Default::default()
+        };
         let result = store
             .feedback(request.clone(), &policy, &connection, &renewed)
             .await
