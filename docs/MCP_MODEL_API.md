@@ -2082,7 +2082,7 @@ Model writes and publication remain outside those read-only permissions.
 ### Isolated candidate integration scenarios
 
 `evaluate_knowledge_candidate` accepts an optional `scenario` for a staged
-`parametric_type.v1` or portable `recipe.v1` candidate. Discover the exact request
+`parametric_type.v1`, portable `recipe.v1`, or `definition_library.v1` candidate. Discover the exact request
 and native tool schemas with `get_knowledge_payload_schema` and
 `kind: "candidate_runtime.v1"`. The schema is generated from the runtime types;
 no repository access is needed.
@@ -2095,14 +2095,21 @@ create_entity and set_property expose CommandResult.output; occurrence.place
 exposes element_id. Neither a script nor a scenario implements domain behavior.
 
 The scenario runs in an empty isolated document, never a copy of a private
-project. Only public semantic descriptors are copied. It supports up to 32 flat
-AuthoringScript calls and 128 total native calls including candidate recipe steps.
+project. Capability descriptors, hosting policies/validators and explicitly
+I/O-free native factories are transferred; project state and credentials are not.
+The runtime schema lists these factories and their creation payloads under
+`native_entity_factories`. It supports up to 32 flat AuthoringScript calls and
+1,024 total native calls including candidate recipe steps.
 Candidate recipe bodies may use `repeat` blocks (at most 32 instructions per
 block, non-empty bodies) for regular series such as rafters or studs; every
-expanded call counts toward the shared 128-call budget. Calls to other recipe
+expanded call counts toward the shared 1,024-call budget. Calls to other recipe
 families are rejected because only the candidate is installed. Unsupported geometry
-and capabilities remain gaps; the current renderer covers boxes and profile
-extrusions. Scenario results are synthetic observations, not independent approval.
+and capabilities remain gaps. Rendering uses native boxes, profile extrusions,
+linked occurrences and the opted-in capabilities' existing dirty mesh generators.
+`definition.adopt` and `definition.instantiate_hosted` use the ordinary command
+path. Bind the adopted identity returned by `definition.adopt`; a revision-pinned
+local identity can differ from the library identity. Scenario results are
+synthetic observations, not independent approval.
 
 `scenario.undo_redo` observes undo and redo of the final command.
 `scenario.round_trip` encodes and reopens native bytes entirely in memory,
@@ -2114,8 +2121,8 @@ a successful qualification receipt.
 
 The top-level `drivers` supplies a valid parametric payload-check case; scenario
 steps supply invocation inputs. Do not combine scenarios with `edits`.
-Bounds are128 authored entities,100000 render vertices,1MiB each for candidate
-and scenario input and4MiB native snapshots. GPU capture uses derived PreviewOnly
+Bounds are 512 authored entities, 100,000 render vertices, 1 MiB each for candidate
+and scenario input and 4 MiB native snapshots. GPU capture uses derived PreviewOnly
 meshes without document IDs; timeout and completion reclaim those resources.
 
 Recipe executable identity is shared by registry and discovery. Opaque asset IDs
