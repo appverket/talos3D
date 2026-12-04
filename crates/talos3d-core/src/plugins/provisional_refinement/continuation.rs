@@ -547,6 +547,10 @@ pub struct ContinuationRuntime {
 /// generation; edits/reopen change the model token. One bounded continuation is
 /// examined per update, never one scan per occurrence or per pointer event.
 pub fn advance(world: &mut World) {
+    #[cfg(feature = "model-api")]
+    if !super::delivery::settled(world) {
+        return;
+    }
     if authored_edit_plan::requests::ensure_authored_base(world).is_err() {
         return;
     }

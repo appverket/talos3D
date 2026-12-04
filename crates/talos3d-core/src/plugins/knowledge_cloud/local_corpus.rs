@@ -398,6 +398,7 @@ impl Plugin for LocalCorpusPlugin {
     fn build(&self, app: &mut App) {
         let (updates, receiver) = mpsc::channel();
         app.insert_resource(LocalCorpus::new(self.0.clone(), updates))
+            .init_resource::<ApplyingRelease>()
             .insert_resource(ApplyQueue(Mutex::new(Queue {
                 receiver,
                 pending: VecDeque::new(),
@@ -509,12 +510,24 @@ struct Queue {
     index: Option<Index>,
 }
 
+#[derive(Resource, Default)]
+struct ApplyingRelease(bool);
+/// Consumers must not choose a component from a partially installed signed index.
+pub fn applying_release(world: &World) -> bool {
+    world.get_resource::<ApplyingRelease>().is_some_and(|s| s.0)
+}
+
 #[derive(Resource)]
 struct ApplyQueue(Mutex<Queue>);
 
 /// Drain sync results and apply them in bounded batches. Idle frames only try
 /// to receive from an empty channel.
-fn poll_corpus_updates(queue: Res<ApplyQueue>, corpus: Res<LocalCorpus>, mut commands: Commands) {
+fn poll_corpus_updates(
+    queue: Res<ApplyQueue>,
+    corpus: Res<LocalCorpus>,
+    mut applying: ResMut<ApplyingRelease>,
+    mut commands: Commands,
+) {
     let (batch, finish, more) = {
         let mut q = queue.0.lock().expect("apply queue lock poisoned");
         while let Ok(update) = q.receiver.try_recv() {
@@ -538,6 +551,7 @@ fn poll_corpus_updates(queue: Res<ApplyQueue>, corpus: Res<LocalCorpus>, mut com
     if more {
         corpus.shared.wake();
     }
+    applying.0 = true;
     let corpus = corpus.clone();
     commands.queue(move |world: &mut World| apply_update(world, &corpus, batch, finish));
 }
@@ -556,6 +570,9 @@ fn apply_update(
     if let Some(index) = finish {
         reconcile(world, &index);
         corpus.shared.status().applied_epoch = Some(index.epoch);
+        if let Some(mut applying) = world.get_resource_mut::<ApplyingRelease>() {
+            applying.0 = false;
+        }
     }
 }
 

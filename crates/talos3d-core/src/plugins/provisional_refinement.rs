@@ -263,7 +263,6 @@ pub fn update_overview(world: &mut World) {
     let (pending, continuations) = continuation::summary(world);
     let component_targets: std::collections::BTreeSet<_> = continuations
         .iter()
-        .filter(|c| c["state"] == "waiting")
         .filter_map(|c| c["requested_state"].as_str())
         .collect();
     let target = if target == "Not set" && !component_targets.is_empty() {

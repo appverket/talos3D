@@ -584,3 +584,27 @@ fn the_running_app_picks_up_a_published_revision_in_the_background() {
         "synced"
     );
 }
+
+#[test]
+fn partial_native_release_batch_stays_unavailable_until_reconciled() {
+    let (sender, _receiver) = mpsc::channel();
+    let corpus = LocalCorpus::new(LocalCorpusConfig::default(), sender);
+    let mut world = World::new();
+    world.insert_resource(ApplyingRelease(true));
+    apply_update(&mut world, &corpus, vec![], None);
+    assert!(applying_release(&world));
+    apply_update(
+        &mut world,
+        &corpus,
+        vec![],
+        Some(Index {
+            schema: SCHEMA.into(),
+            epoch: 1,
+            assets: vec![],
+            withdrawn_asset_ids: vec![],
+            evaluation_scope: None,
+            released: Some(true),
+        }),
+    );
+    assert!(!applying_release(&world));
+}

@@ -21,10 +21,13 @@ struct Delivery {
     force: bool,
     status: String,
     assets: VecDeque<AdmittedAsset>,
+    accepted_connection: Option<AgentCorpusConnection>,
+    incomplete: bool,
 }
 struct Batch {
     index: Index,
     assets: Vec<AdmittedAsset>,
+    incomplete: bool,
 }
 #[derive(Resource)]
 struct Pending {
@@ -43,12 +46,41 @@ pub fn request_refresh(world: &mut World) {
 pub fn status(world: &World) -> Option<&str> {
     world.get_resource::<Delivery>().map(|d| d.status.as_str())
 }
+pub fn settled(world: &World) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if knowledge_cloud::local_corpus::applying_release(world) {
+        return false;
+    }
+    world
+        .get_resource::<Delivery>()
+        .is_none_or(|s| s.assets.is_empty() && !s.incomplete)
+}
 pub fn update(world: &mut World) {
     #[cfg(not(target_arch = "wasm32"))]
     if world.contains_resource::<knowledge_cloud::local_corpus::LocalCorpus>() {
         return;
     }
     world.init_resource::<Delivery>();
+    if world
+        .resource::<Delivery>()
+        .accepted_connection
+        .as_ref()
+        .is_some_and(|old| {
+            !world
+                .get_resource::<AgentCorpusConnection>()
+                .is_some_and(|c| {
+                    c.base_url == old.base_url
+                        && c.bearer_token == old.bearer_token
+                        && c.trusted_public_keys == old.trusted_public_keys
+                })
+        })
+    {
+        let mut state = world.resource_mut::<Delivery>();
+        state.assets.clear();
+        state.accepted_connection = None;
+        state.incomplete = true;
+        state.force = true;
+    }
     if let Some(asset) = world.resource_mut::<Delivery>().assets.pop_front() {
         let result = knowledge_cloud::install(world, asset);
         world.resource_mut::<Delivery>().status = match result {
@@ -82,6 +114,8 @@ pub fn update(world: &mut World) {
                 knowledge_cloud::reconcile(world, &batch.index);
                 let mut state = world.resource_mut::<Delivery>();
                 state.assets = batch.assets.into();
+                state.incomplete = batch.incomplete;
+                state.accepted_connection = Some(pending.connection);
                 state.status =
                     "Released corpus checked. Waiting for a compatible component.".into();
             }
@@ -145,7 +179,7 @@ pub fn update(world: &mut World) {
     let job = async move {
         let index = knowledge_cloud::index(&connection, &store).await?;
         let mut assets = Vec::new();
-        for entry in index
+        let entries: Vec<_> = index
             .assets
             .iter()
             .filter(|e| {
@@ -158,8 +192,9 @@ pub fn update(world: &mut World) {
                         .any(|c| c.as_str().is_some_and(|c| classes.contains(c)))
                 })
             })
-            .take(16)
-        {
+            .collect();
+        let incomplete = entries.len() > 16;
+        for entry in entries.into_iter().take(16) {
             let Some(id) = entry.asset["id"].as_str() else {
                 continue;
             };
@@ -180,7 +215,11 @@ pub fn update(world: &mut World) {
                 assets.push(asset);
             }
         }
-        Ok(Batch { index, assets })
+        Ok(Batch {
+            index,
+            assets,
+            incomplete,
+        })
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -203,4 +242,21 @@ pub fn update(world: &mut World) {
     wasm_bindgen_futures::spawn_local(async move {
         let _ = sender.send(job.await);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn incomplete_release_discovery_blocks_automatic_selection() {
+        let mut world = World::new();
+        assert!(settled(&world));
+        world.insert_resource(Delivery {
+            incomplete: true,
+            ..Default::default()
+        });
+        assert!(!settled(&world));
+        world.resource_mut::<Delivery>().incomplete = false;
+        assert!(settled(&world));
+    }
 }

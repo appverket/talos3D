@@ -338,3 +338,62 @@ fn inherited_maturity_is_discovered_and_locked_controls_are_not_compatible() {
         "Conceptual"
     );
 }
+
+#[test]
+fn resolved_semantic_content_can_increase_without_changing_geometry() {
+    let (mut w, id, event) = fixture();
+    let key = deferred(&mut w, id, &event, false);
+    // The test adds generic semantic evidence to the synthetic component;
+    // this is not a curated asset or a construction claim.
+    let mut root = definition("resolved", RefinementState::Schematic);
+    root.domain_data = json!({"resolved_interface":{"fixture":true}});
+    let lib = DefinitionLibrary {
+        id: DefinitionLibraryId("unit-library".into()),
+        name: "Synthetic unit fixture".into(),
+        scope: DefinitionLibraryScope::ExternalFile,
+        source_path: None,
+        tags: vec![],
+        definitions: [root].into_iter().map(|d| (d.id.clone(), d)).collect(),
+        draft_status: DefinitionDraftStatus::Active,
+    };
+    let asset = cloud::Asset {
+        schema: cloud::SCHEMA.into(),
+        id: lib.id.0.clone(),
+        kind: "definition_library.v1".into(),
+        title: "Synthetic unit fixture".into(),
+        description: "Developer regression only".into(),
+        element_classes: vec!["test_component".into()],
+        path_kind: "definition".into(),
+        required_tool_ids: vec![],
+        payload: serde_json::to_value(lib).unwrap(),
+        applicability: "Unit test only".into(),
+        limitations: vec![],
+        evidence: vec!["Synthetic fixture".into()],
+        redistribution_rights: "Original fixture".into(),
+        contains_private_context: false,
+    };
+    let bytes = serde_json::to_vec(&asset).unwrap();
+    let revision = hex::encode(Sha256::digest(&bytes));
+    cloud::install(
+        &mut w,
+        cloud::admit_revision(
+            &bytes,
+            "unit-library",
+            &revision,
+            &json!("definition_library.v1"),
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    continuation::replace(&mut w, replace_request(&key, &revision, false)).unwrap();
+    provisional::update_overview(&mut w);
+    assert_eq!(
+        w.resource::<provisional::RefinementOverview>().value["requested_target"],
+        "Schematic"
+    );
+    assert_ne!(
+        w.resource::<provisional::RefinementOverview>().value["actual_summary"],
+        "Schematic"
+    );
+}
