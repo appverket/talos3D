@@ -40,6 +40,25 @@ pub struct RefinementControlsPlugin;
 impl Plugin for RefinementControlsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RefinementLens>()
+            .init_resource::<super::provisional_refinement::RefinementOverview>()
+            .init_resource::<super::provisional_refinement::ui::Panel>()
+            .register_command(action_command("refinement.provisional_components", "Provisional components…", "Inspect actual and requested refinement, curator progress and replacement authorization.", false), super::provisional_refinement::ui::open)
+            .register_command(super::provisional_refinement::descriptor("component.set_automatic", "Pause or authorize compatible provisional replacement"), super::provisional_refinement::continuation::automatic_command)
+            .register_menu_group(refinement_menu_category(), "Provisional components", ["refinement.provisional_components"])
+            .add_systems(Update, (super::provisional_refinement::ui::process.before(super::provisional_refinement::continuation::advance), super::provisional_refinement::delivery::update.before(super::provisional_refinement::continuation::advance), super::provisional_refinement::ui::draw.after(EguiChromeSystems)))
+            .register_command(super::provisional_refinement::descriptor("component.defer", "Keep provisional components while awaiting curation"), super::provisional_refinement::continuation::defer_command)
+            .register_command(super::provisional_refinement::descriptor("component.replace_provisional", "Plan a compatible curated replacement"), super::provisional_refinement::continuation::replace_command)
+            .register_command(super::provisional_refinement::descriptor("component.continuations", "Inspect provisional components and curator continuation"), super::provisional_refinement::continuation::list_command)
+            .add_systems(Update, super::provisional_refinement::continuation::advance.before(super::provisional_refinement::update_overview))
+            .register_command(
+                super::provisional_refinement::descriptor("component.find_fallback", "Find the highest compatible available component refinement"),
+                super::provisional_refinement::find_command,
+            )
+            .register_command(
+                super::provisional_refinement::descriptor("refinement.overview", "Inspect actual refinement coverage and requested goals"),
+                super::provisional_refinement::overview_command,
+            )
+            .add_systems(Update, super::provisional_refinement::update_overview.before(EguiChromeSystems))
             .init_resource::<RefinementLensRuntime>()
             .init_resource::<RefinementGuideWindow>()
             .init_resource::<RefinementControlPanel>()

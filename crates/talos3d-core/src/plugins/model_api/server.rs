@@ -11370,6 +11370,108 @@ reports the active frame. Returns the updated editing context. Call exit_group w
     }
 
     #[tool(
+        name = "component.defer",
+        description = "Mark existing linked interim occurrences as provisional, retain a real curator event and requested refinement, and optionally authorize unchanged compatible replacement. Call request_corpus_expansion first. A private heuristic archetype remains Conceptual. Supply continuation_id only after inspecting user edits to explicitly re-plan."
+    )]
+    pub(super) async fn component_defer_tool(
+        &self,
+        Parameters(params): Parameters<
+            crate::plugins::provisional_refinement::continuation::DeferRequest,
+        >,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self
+            .request_invoke_command(
+                "component.defer".into(),
+                serde_json::to_value(params).unwrap(),
+            )
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        json_tool_result(result.get("output").cloned().unwrap_or(result))
+    }
+
+    #[tool(
+        name = "component.replace_provisional",
+        description = "Preview or apply a governed compatible component replacement against current project state. Preserves identities, controls, materials, hosting and envelope; rejects edited or incompatible scopes. Does not promote entity refinement. preview=true returns the shared immutable edit plan."
+    )]
+    pub(super) async fn component_replace_tool(
+        &self,
+        Parameters(params): Parameters<
+            crate::plugins::provisional_refinement::continuation::ReplaceRequest,
+        >,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self
+            .request_invoke_command(
+                "component.replace_provisional".into(),
+                serde_json::to_value(params).unwrap(),
+            )
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        json_tool_result(result.get("output").cloned().unwrap_or(result))
+    }
+
+    #[tool(
+        name = "component.set_automatic",
+        description = "Pause automatic provisional replacement, or resume it only if the original component/host basis remains unchanged. This is the human provisional panel toggle; it does not re-plan user edits."
+    )]
+    pub(super) async fn component_automatic_tool(
+        &self,
+        Parameters(params): Parameters<
+            crate::plugins::provisional_refinement::continuation::AutomaticRequest,
+        >,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self
+            .request_invoke_command(
+                "component.set_automatic".into(),
+                serde_json::to_value(params).unwrap(),
+            )
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        json_tool_result(result.get("output").cloned().unwrap_or(result))
+    }
+
+    #[tool(
+        name = "component.continuations",
+        description = "List durable provisional component intents, actual and requested levels, curator delivery receipts and replacement/re-planning status. Private project metadata survives save/reopen; local-only receipt is not a curator notification."
+    )]
+    pub(super) async fn component_continuations_tool(&self) -> Result<CallToolResult, McpError> {
+        let result = self
+            .request_invoke_command("component.continuations".into(), json!({}))
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        json_tool_result(result.get("output").cloned().unwrap_or(result))
+    }
+
+    #[tool(
+        name = "component.find_fallback",
+        description = "Find the highest compatible available Definition at or below a requested refinement state. Uses explicit component refinement declarations, never names or render LOD. Returns project placement or library adoption arguments. Missing target coverage requires a curator request and visibly provisional interim occurrences; a missing fallback is a CorpusGap."
+    )]
+    pub(super) async fn component_find_fallback_tool(
+        &self,
+        Parameters(params): Parameters<crate::plugins::provisional_refinement::FindFallbackRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self
+            .request_invoke_command(
+                "component.find_fallback".into(),
+                serde_json::to_value(params).unwrap(),
+            )
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        json_tool_result(result.get("output").cloned().unwrap_or(result))
+    }
+
+    #[tool(
+        name = "get_refinement_overview",
+        description = "Inspect actual active refinement coverage separately from requested scoped goals. A display lens or a curated release never promotes the model."
+    )]
+    pub(super) async fn refinement_overview_tool(&self) -> Result<CallToolResult, McpError> {
+        let result = self
+            .request_invoke_command("refinement.overview".into(), json!({}))
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        json_tool_result(result.get("output").cloned().unwrap_or(result))
+    }
+
+    #[tool(
         name = "definition.adopt",
         description = "Explicitly add a library component and its complete Definition dependency closure to this project without placing geometry. This is the human Add to project operation: one undo step, pinned provenance, no silent replacement by future releases. Discover a library first; shared releases must be installed via install_knowledge_asset before adoption. Pass expected_revision to reject a changed corpus revision. Returns the project definition_id to use in definition.instantiate/instantiate_hosted. preview=true returns an unapplied captured plan for inspect_edit_plan/apply_edit_plan."
     )]

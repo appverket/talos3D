@@ -5390,6 +5390,7 @@ mod tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema(vec![parameter]),
                 void_declaration: None,
                 host_capabilities: Vec::new(),
@@ -5494,6 +5495,7 @@ mod tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema(vec![parameter]),
                 void_declaration: None,
                 host_capabilities: Vec::new(),
@@ -5576,6 +5578,7 @@ mod tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema(Vec::new()),
                 void_declaration: None,
                 host_capabilities: Vec::new(),

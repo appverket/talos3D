@@ -1340,9 +1340,14 @@ pub struct RefinementGoal {
 pub struct RefinementGoalRegistry {
     goals: BTreeMap<String, RefinementGoal>,
     next_sequence: u64,
+    #[serde(default)]
+    generation: u64,
 }
 
 impl RefinementGoalRegistry {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
     pub fn allocate_id(&mut self) -> RefinementGoalId {
         self.next_sequence = self.next_sequence.saturating_add(1);
         RefinementGoalId(format!("refinement-goal-{}", self.next_sequence))
@@ -1356,6 +1361,7 @@ impl RefinementGoalRegistry {
             ));
         }
         self.goals.insert(goal.goal_id.0.clone(), goal);
+        self.generation = self.generation.wrapping_add(1);
         Ok(())
     }
 
@@ -1364,6 +1370,7 @@ impl RefinementGoalRegistry {
     }
 
     pub fn get_mut(&mut self, goal_id: &str) -> Option<&mut RefinementGoal> {
+        self.generation = self.generation.wrapping_add(1);
         self.goals.get_mut(goal_id)
     }
 

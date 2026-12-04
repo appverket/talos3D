@@ -88,6 +88,7 @@ pub mod project_codec;
 pub mod promotion;
 pub mod promotion_world;
 pub mod property_edit;
+pub mod provisional_refinement;
 pub mod recipe_drafts;
 pub mod refinement;
 #[cfg(feature = "model-api")]

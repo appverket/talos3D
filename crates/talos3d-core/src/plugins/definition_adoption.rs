@@ -120,7 +120,18 @@ impl Closure<'_> {
     }
 }
 
-pub fn adopt(world: &mut World, request: AdoptionRequest) -> Result<Value, String> {
+pub(crate) struct PreparedAdoption {
+    pub root: DefinitionId,
+    pub changes: Vec<DefinitionChange>,
+    pub extensions: Vec<ExtensionChange>,
+    pub revision: Option<crate::plugins::refinement::KnowledgeRevisionRef>,
+    pub receipt: Value,
+}
+
+pub(crate) fn prepare(
+    world: &World,
+    request: &AdoptionRequest,
+) -> Result<PreparedAdoption, String> {
     authored_edit_plan::requests::ensure_authored_base(world)?;
     let library = world
         .get_resource::<DefinitionLibraryRegistry>()
@@ -204,7 +215,13 @@ pub fn adopt(world: &mut World, request: AdoptionRequest) -> Result<Value, Strin
         "placement_arguments":{"definition_id":root.0},"state":"added_to_project"});
     if changes.is_empty() && before == after {
         receipt["state"] = json!("already_added");
-        return Ok(receipt);
+        return Ok(PreparedAdoption {
+            root,
+            changes,
+            extensions: vec![],
+            revision,
+            receipt,
+        });
     }
     let extensions = if before == after {
         vec![]
@@ -215,6 +232,26 @@ pub fn adopt(world: &mut World, request: AdoptionRequest) -> Result<Value, Strin
             after,
         }]
     };
+    Ok(PreparedAdoption {
+        root,
+        changes,
+        extensions,
+        revision,
+        receipt,
+    })
+}
+
+pub fn adopt(world: &mut World, request: AdoptionRequest) -> Result<Value, String> {
+    let PreparedAdoption {
+        root,
+        changes,
+        extensions,
+        revision,
+        mut receipt,
+    } = prepare(world, &request)?;
+    if changes.is_empty() && extensions.is_empty() {
+        return Ok(receipt);
+    }
     let plan = AuthoredEditPlan::capture(
         world,
         None,

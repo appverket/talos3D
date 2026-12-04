@@ -2208,3 +2208,52 @@ child Definitions within the adopted revision. Inline project provenance and the
 Definition closure survive save/load; this is snapshot pinning, not a new native
 package format or a substitute for the PDI identity contract. Locally modified
 pins are not silently reused; derive a project variant when changing a component.
+
+### Provisional components and asynchronous refinement
+
+`get_refinement_overview` returns active coverage and root-level maturity,
+requested targets and pending components separately. The status bar shows these
+values continuously; **Refinement → Provisional components** explains pending
+work and offers pause/resume controls. Parked refinement branches are excluded.
+The outliner marks interim occurrences. These indicators use authored-revision
+caches, not a viewport scene walk or render-material overrides.
+
+A reusable Definition may declare `interface.refinement` with `element_class`,
+`compatibility_key`, `resolved_state` and `unresolved_decisions`. MCP
+`definition.create` / `definition.update` accept this as the top-level
+`refinement` argument. Inheritance uses the effective declaration. This is a
+component claim, independent of render LOD and independent of the host's state.
+An absent declaration means unknown; names are never evidence of maturity.
+
+`component.find_fallback` returns compatible Definitions in descending maturity
+at or below the requested state. Discovery changes nothing. Adopt library
+components explicitly through `definition.adopt` and place linked occurrences.
+When no suitable component exists, the ordinary gap procedure still applies:
+`request_corpus_expansion`, inspect its receipt and retain its `event_id` and
+`gap_id`. Only report that the curator was notified when delivery is confirmed.
+The mandatory MCP card `dkg.curator.notification` provides this procedure to a
+fresh agent without repository access.
+
+An explicitly user-authorized private archetype can remain Conceptual with
+LLMHeuristic grounding, recorded assumptions and an open gap. It is not shared
+knowledge. Only the curator authors shared successors through MCP and independent
+review/release. `component.defer` marks the existing linked occurrences as
+provisional and records the target and private continuation in the document.
+Use `auto_replace` only under user authorization. Other work can proceed.
+
+Native corpus synchronization and bounded browser background checks fetch signed
+released assets independently of application builds. Cached libraries remain
+separate from project adoption. An authorized continuation uses the same captured
+edit plan as manual `component.replace_provisional`: pin the admitted revision,
+adopt its complete dependency closure, and rebind existing occurrence identities.
+Placement, controls, materials and relationships remain. Changed hosts, user
+edits, changed envelopes, incompatible families and ambiguous releases require
+replanning. No release automatically raises entity or host refinement claims.
+
+`component.continuations` exposes current outcomes. `component.set_automatic`
+pauses or resumes authorization; resuming refuses intervening edits. Manual
+replacement previews require paused authorization. Automatic replacement consumes
+its one-shot authorization first, then applies one atomic replacement edit.
+Undoing that replacement restores a paused interim component, including after
+save/reopen. Replanning uses `component.defer` with `continuation_id` after
+inspecting the current project; never replay an obsolete mutation.

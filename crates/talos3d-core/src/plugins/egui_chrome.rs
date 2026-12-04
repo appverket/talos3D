@@ -3047,6 +3047,11 @@ fn draw_egui_chrome(mut contexts: EguiContexts, mut data: ChromeData) {
                 if data.status_bar_data.command_busy() {
                     ui.spinner();
                 }
+                if !data.status_bar_data.refinement_text.is_empty() {
+                    ui.label(&data.status_bar_data.refinement_text)
+                        .on_hover_text(&data.status_bar_data.refinement_detail);
+                    ui.separator();
+                }
                 ui.add(egui::Label::new(&status_hint).truncate())
                     .on_hover_text(&status_hint);
             });

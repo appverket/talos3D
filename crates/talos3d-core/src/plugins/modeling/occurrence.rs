@@ -2508,6 +2508,57 @@ pub fn occurrence_geometry_part_count(
     Ok(root_count + parts.len())
 }
 
+/// Demand-driven bounds from the same evaluator used for live occurrences.
+/// Used to fence automatic replacement to an unchanged physical envelope.
+pub(crate) fn component_geometry_profile(
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
+    identity: &OccurrenceIdentity,
+) -> Result<(EntityBounds, String), String> {
+    let definition = registry.effective_definition(&identity.definition_id)?;
+    let resolved = registry.resolve_params_checked(&identity.definition_id, &identity.overrides)?;
+    let state = evaluate_definition_state(&definition, &resolved)?;
+    let mut bounds = build_geometry(&definition, &state, Vec3::ZERO)?
+        .as_ref()
+        .and_then(|g| prepared_geometry_bounds(g, Transform::IDENTITY));
+    let mut parts = Vec::new();
+    if let Some(compound) = &definition.body.compound {
+        for slot in &compound.child_slots {
+            prepare_compound_slot(
+                &mut parts,
+                registry,
+                slot,
+                &state,
+                CompoundSpawnContext {
+                    owner: ElementId(0),
+                    parent_translation: Vec3::ZERO,
+                    parent_rotation: Quat::IDENTITY,
+                    slot_path: slot.slot_id.clone(),
+                    local_translation_offset: Vec3::ZERO,
+                },
+            )?;
+        }
+    }
+    for part in parts {
+        if let Some(next) = prepared_geometry_bounds(&part.geometry, part.transform) {
+            bounds = Some(match bounds {
+                Some(old) => EntityBounds {
+                    min: old.min.min(next.min),
+                    max: old.max.max(next.max),
+                },
+                None => next,
+            });
+        }
+    }
+    let bounds = bounds.ok_or("A replacement must contain evaluated geometry")?;
+    let signature = crate::authored_entity::snapshot_fingerprint(&physical_geometry_signature(
+        registry, identity,
+    )?)?
+    .0
+    .to_hex()
+    .to_string();
+    Ok((bounds, signature))
+}
+
 fn mesh_cache_key_for_definition(
     definition: &Definition,
     resolved: &HashMap<String, Value>,
@@ -2695,6 +2746,7 @@ mod pp_098_dirty_taxonomy_tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema(vec![
                     parameter("width", true),
                     parameter("finish_color", false),
@@ -2997,6 +3049,7 @@ mod pp_098_occurrence_cache_tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema(vec![
                     numeric_parameter("width", 2.0),
                     numeric_parameter("depth", 0.25),
@@ -3050,6 +3103,7 @@ mod pp_098_occurrence_cache_tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema(vec![numeric_parameter("left_width", 2.0)]),
                 void_declaration: None,
                 host_capabilities: Vec::new(),
@@ -4116,6 +4170,7 @@ mod trig_and_rotation_tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema(vec![
                     ParameterDef {
                         name: "width".to_string(),
@@ -4174,6 +4229,7 @@ mod trig_and_rotation_tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema(vec![]),
                 void_declaration: None,
                 host_capabilities: Vec::new(),
@@ -4266,6 +4322,7 @@ mod trig_and_rotation_tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema(vec![]),
                 void_declaration: None,
                 host_capabilities: Vec::new(),

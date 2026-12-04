@@ -17900,3 +17900,5 @@ fn released_asset_discovery_replaces_stale_local_execution_advice() {
     server::released_knowledge_action(&mut response, &[]);
     assert_eq!(response, before);
 }
+
+mod provisional_refinement;

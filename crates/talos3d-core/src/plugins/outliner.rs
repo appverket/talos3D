@@ -548,6 +548,28 @@ pub fn collect_outline_forest(world: &mut World) -> Vec<OutlineEntry> {
         }
     }
 
+    // Metadata badge only, assembled once with the cached outliner forest.
+    // No geometry/material mutation and no per-frame traversal.
+    let (_, provisional) = crate::plugins::provisional_refinement::continuation::summary(world);
+    for item in provisional.iter().filter(|v| v["state"] == "waiting") {
+        for id in item["occurrence_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_u64())
+        {
+            if let Some(label) = labels.get_mut(&id) {
+                *label = format!(
+                    "[Provisional · {}] {}",
+                    item["actual_component_state"]
+                        .as_str()
+                        .unwrap_or("Undeclared"),
+                    label
+                );
+            }
+        }
+    }
+
     // --- Assemble the nested forest ---
     let ctx = BuildContext {
         entity_by_eid: &entity_by_eid,

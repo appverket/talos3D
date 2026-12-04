@@ -7029,6 +7029,11 @@ fn build_definition_from_object(
         definition_kind: parse_definition_kind(object.get("definition_kind"))?,
         definition_version: 1,
         interface: Interface {
+            refinement: object
+                .get("refinement")
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|e| format!("Invalid component refinement: {e}"))?,
             parameters: parse_parameter_schema(object.get("parameters"))?,
             void_declaration: parse_optional_void_declaration(object.get("void_declaration"))?,
             host_capabilities: Vec::new(),
@@ -7241,6 +7246,17 @@ pub fn handle_update_definition(world: &mut World, request: Value) -> ApiResult<
 
     if obj.contains_key("base_definition_id") {
         after.base_definition_id = parse_optional_base_definition_id(obj)?;
+    }
+
+    if let Some(value) = obj.get("refinement") {
+        after.interface.refinement = if value.is_null() {
+            None
+        } else {
+            Some(
+                serde_json::from_value(value.clone())
+                    .map_err(|e| format!("Invalid component refinement: {e}"))?,
+            )
+        };
     }
 
     if obj.contains_key("parameters") {
@@ -14382,6 +14398,11 @@ pub fn handle_get_capability_snapshot_for_task(
 #[cfg(feature = "model-api")]
 fn capability_snapshot_next_tools() -> Vec<String> {
     [
+        "get_refinement_overview",
+        "component.find_fallback",
+        "component.defer",
+        "component.continuations",
+        "component.replace_provisional",
         "list_edit_requests",
         "preview_edit_plan",
         "inspect_edit_plan",
@@ -16490,7 +16511,7 @@ fn dkc_guidance_cards() -> Vec<GuidanceCardInfo> {
                 "search_corpus_knowledge".into(), "report_harness_incident".into(),
                 "submit_pending_harness_incidents".into(), "get_harness_incident_status".into(),
                 "lookup_source_passage".into(), "report_harness_retry_outcome".into(),
-                "set_session_profile".into(),
+                "set_session_profile".into(), "component.find_fallback".into(), "component.defer".into(), "component.continuations".into(), "component.replace_provisional".into(), "get_refinement_overview".into(),
             ],
             next_card_ids: vec!["dkg.close_gap".into()],
             json_examples: vec![
@@ -16505,6 +16526,8 @@ fn dkc_guidance_cards() -> Vec<GuidanceCardInfo> {
 3. Retain the receipt's `event_id` (nested under `curation` for expansion/search), not the local `gap-N` identifier. `recorded_locally: true` is capture only. `notification_status: submitted` and `submitted: true` establish intake for this exact event, not repair. A batch `submitted_count` alone does not prove that this event was delivered. If local-only, use `submit_pending_harness_incidents` under existing consent, then `get_harness_incident_status` with the same `event_id`. Reuse event identities for transport retries; do not flood the curator with duplicate requests.
 4. Once this exact event is confirmed submitted, tell the user in English: "The curator has been notified that a new component is needed in the shared knowledge library. I will continue this part of the task when a suitable component becomes available." Name the missing component and continue independent work where possible. Do not ask the user to manufacture, upload or approve an unavailable component. If delivery is not confirmed, report that accurately instead of saying the curator was notified. Check `get_harness_incident_status`. Queued/leased work has no usable remedy yet. A stopped/inconclusive attempt requires inspection of the returned diagnostics or host recovery before a new bounded attempt; never replay an uncertain mutation or claim success. Preserve the blocked intent and continue independent work where possible.
 5. After a compatible release, tell the user the component is available and resume the retained task. Refresh the corpus, discover the exact asset/revision and read its applicability. For Definitions use explicit project adoption through the advertised library tools; existing authorization to complete the task remains valid. Pin reference retrieval with `lookup_source_passage` and the released `content_hash`; use the advertised executable path for geometry. Re-plan against the current project, validate and inspect the actual result, then call `report_harness_retry_outcome`. Reference knowledge alone cannot close a missing executable or engineering path. Only an actually successful retry closes the user task.
+
+Progressive interim components: call `get_refinement_overview` to separate active content from requested goals. Call `component.find_fallback` with the element class and requested state; it searches highest to lowest using `interface.refinement` declarations, never render LOD or names. Inspect/adopt the returned Definition, then place linked occurrences. If no compatible Definition is available, a user-authorized private archetype may be authored at Conceptual with LLMHeuristic grounding, explicit assumptions and an open CorpusGap; this is not shared publication. After recording the gap, call `component.defer` with the occurrence ids, requested state, real event_id, gap_id and rationale. Use auto_replace only when the user has authorized unchanged provisional replacement. The outliner and refinement status mark provisional content. Continue independent work. New admitted library releases trigger current-state planning; compatible unchanged scopes are replaced through the same captured plan/history path. Edited controls, hosts, changed envelopes, incompatible families and ambiguous releases require re-planning. `component.continuations` exposes receipts and outcomes. Manual preview requires pausing automatic replacement first. Undoing an automatic replacement restores the interim component with automatic replacement paused. A replaced component never promotes its host/model; validate obligations and actual geometry before claiming a higher level. Never claim curator intake from a local-only receipt.
 
 Acquisition/draft instructions elsewhere apply to the curator or an explicitly assigned curation role. A user agent must not author or publish shared assets as a substitute for this loop. Private project authoring remains allowed."#.into()),
             phase: Some("requirements".into()),

@@ -341,6 +341,23 @@ fn fingerprint(token: Option<&str>) -> Option<String> {
         .map(|v| hex::encode(Sha256::digest(v.as_bytes())))
 }
 impl HarnessIncidentStore {
+    /// Local delivery evidence only. A recorded observation is not a queued
+    /// remote repair; callers must preserve the submitted distinction.
+    pub(crate) fn local_receipt(
+        &self,
+        event_id: &str,
+        policy: &HarnessIncidentPolicy,
+    ) -> Result<Value, String> {
+        let state = self.load(policy)?;
+        let record = state.records.get(event_id).cloned();
+        drop(state);
+        let record = record
+            .or(read_archived(policy, event_id)?)
+            .ok_or("Unknown local curator event; report the corpus gap first")?;
+        Ok(
+            json!({"event_id":event_id,"submitted":record.submitted,"incident_id":record.incident_id,"applicability":record.observation.applicability}),
+        )
+    }
     fn load<'a>(
         &'a self,
         policy: &HarnessIncidentPolicy,

@@ -306,6 +306,7 @@ pub fn blank_definition(name: impl Into<String>) -> Definition {
         definition_kind: DefinitionKind::Solid,
         definition_version: 1,
         interface: Interface {
+            refinement: None,
             parameters: ParameterSchema::default(),
             void_declaration: None,
             host_capabilities: Vec::new(),
@@ -373,6 +374,7 @@ pub fn derive_definition_from_base(
         definition_kind: effective_base.definition_kind.clone(),
         definition_version: 1,
         interface: Interface {
+            refinement: None,
             parameters: ParameterSchema::default(),
             void_declaration: None,
             host_capabilities: Vec::new(),

@@ -1533,6 +1533,7 @@ mod inner {
                 definition_kind: DefinitionKind::Solid,
                 definition_version: 1,
                 interface: Interface {
+                    refinement: None,
                     parameters: ParameterSchema::default(),
                     void_declaration: None,
                     host_capabilities: Vec::new(),

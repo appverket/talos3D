@@ -53,6 +53,8 @@ impl Plugin for UiPlugin {
 
 #[derive(Resource, Debug)]
 pub struct StatusBarData {
+    pub refinement_text: String,
+    pub refinement_detail: String,
     pub tool_name: String,
     pub hint: String,
     pub selection_summary: String,
@@ -65,6 +67,8 @@ pub struct StatusBarData {
 impl Default for StatusBarData {
     fn default() -> Self {
         Self {
+            refinement_text: String::new(),
+            refinement_detail: String::new(),
             tool_name: "Select".to_string(),
             hint: String::new(),
             selection_summary: String::new(),

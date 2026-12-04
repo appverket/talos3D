@@ -2017,6 +2017,8 @@ mod material_inventory_tests {
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 pub(super) struct DefinitionInputFields {
+    /// Honest component maturity and interchangeable design family; independent of render LOD.
+    pub refinement: Option<crate::plugins::provisional_refinement::ComponentRefinement>,
     pub void_declaration: Option<crate::plugins::modeling::void_declaration::VoidDeclaration>,
     pub body: Option<crate::plugins::modeling::definition::DefinitionBody>,
     pub definition_kind: Option<crate::plugins::modeling::definition::DefinitionKind>,

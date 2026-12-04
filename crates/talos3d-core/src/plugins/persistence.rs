@@ -3642,6 +3642,7 @@ mod tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema(vec![
                     ParameterDef {
                         name: "width".to_string(),
@@ -4088,6 +4089,7 @@ mod tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema(vec![ParameterDef {
                     name: "overall_width".to_string(),
                     param_type: ParamType::Numeric,

@@ -1581,6 +1581,10 @@ impl DefinitionBody {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "model-api", derive(schemars::JsonSchema))]
 pub struct Interface {
+    /// Resolved content supplied by this component, independent of render LOD.
+    /// Absence means unknown, never an inferred construction claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refinement: Option<crate::plugins::provisional_refinement::ComponentRefinement>,
     pub parameters: ParameterSchema,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub void_declaration: Option<VoidDeclaration>,
@@ -2108,6 +2112,9 @@ impl Definition {
     where
         F: FnMut(&DefinitionId) -> bool,
     {
+        if let Some(refinement) = &self.interface.refinement {
+            refinement.validate()?;
+        }
         self.body.validate_schema_version()?;
         if self.body.evaluators.len() > 1 {
             return Err("A Definition body supports one geometry evaluator; use compound child slots for multiple parts".into());
@@ -3100,6 +3107,7 @@ fn merge_interface(base: Interface, child: Interface) -> Interface {
         base.external_context_requirements
     };
     Interface {
+        refinement: child.refinement.or(base.refinement),
         parameters: merge_parameter_schema(base.parameters, child.parameters),
         void_declaration: child.void_declaration.or(base.void_declaration),
         host_capabilities: if child.host_capabilities.is_empty() {
@@ -3744,6 +3752,7 @@ mod pp_dhost_param_type_tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema(vec![parameter]),
                 void_declaration: None,
                 host_capabilities: Vec::new(),
@@ -4149,6 +4158,7 @@ mod pp_098_geometry_param_hash_tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema(params),
                 void_declaration: None,
                 host_capabilities: Vec::new(),
@@ -4262,6 +4272,7 @@ mod pp_099_material_assignment_relocation_tests {
             definition_kind: DefinitionKind::Solid,
             definition_version: 1,
             interface: Interface {
+                refinement: None,
                 parameters: ParameterSchema::default(),
                 void_declaration: None,
                 host_capabilities: Vec::new(),
