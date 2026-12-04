@@ -284,7 +284,7 @@ pub fn update_overview(world: &mut World) {
         }
     }
     let mut root_counts = BTreeMap::<String, usize>::new();
-    let mut definition_states = BTreeMap::new();
+    let mut definition_states = std::collections::HashMap::new();
     for entity in world.iter_entities() {
         let Some(id) = entity.get::<ElementId>() else {
             continue;
