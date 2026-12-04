@@ -638,7 +638,11 @@ pub fn summary(world: &World) -> (usize, Vec<Value>) {
     let Ok(values) = records(world) else {
         return (0, vec![]);
     };
-    let pending = values.values().filter(|r| r.state == "waiting").count();
+    let pending = values
+        .values()
+        .filter(|r| r.state == "waiting")
+        .map(|r| r.intent.occurrence_ids.len())
+        .sum();
     let rows=values.values().map(|r|json!({"id":r.id,"occurrence_ids":r.intent.occurrence_ids,"element_class":r.component.element_class,
         "actual_component_state":r.replacement.as_ref().and_then(|v|v.get("component_refinement")).and_then(|v|v.get("resolved_state")).cloned().unwrap_or(json!(r.component.resolved_state)),"requested_state":r.intent.requested_state,
         "state":r.state,"event_id":r.intent.event_id,"curator_submitted":r.delivery_receipt["submitted"],

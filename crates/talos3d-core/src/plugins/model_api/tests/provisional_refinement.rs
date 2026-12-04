@@ -400,10 +400,19 @@ fn resolved_semantic_content_can_increase_without_changing_geometry() {
         w.resource::<provisional::RefinementOverview>().value["requested_target"],
         "Schematic"
     );
-    assert_ne!(
+    // This fixture contains only the replaced component: its resolved content
+    // is now Schematic, but replacement must not invent an entity-level claim.
+    assert_eq!(
         w.resource::<provisional::RefinementOverview>().value["actual_summary"],
         "Schematic"
     );
+    let entity = w
+        .iter_entities()
+        .find(|e| e.get::<ElementId>() == Some(&ElementId(id)))
+        .unwrap();
+    assert!(entity
+        .get::<crate::plugins::refinement::RefinementStateComponent>()
+        .is_none());
 }
 
 #[test]
@@ -428,4 +437,25 @@ fn browser_mcp_installs_generic_continuation_commands_without_architecture_ui() 
     }
     assert!(registry.duplicate_ids().is_empty());
     assert!(!app.is_plugin_added::<crate::plugins::refinement_controls::RefinementControlsPlugin>());
+}
+
+#[test]
+fn overview_reads_definition_maturity_without_inventing_an_entity_claim() {
+    let (mut w, id, _) = fixture();
+    let entity = w
+        .iter_entities()
+        .find(|e| e.get::<ElementId>() == Some(&ElementId(id)))
+        .unwrap()
+        .id();
+    w.entity_mut(entity)
+        .remove::<crate::plugins::refinement::RefinementStateComponent>();
+    provisional::update_overview(&mut w);
+    assert_eq!(
+        w.resource::<provisional::RefinementOverview>().value["active_coverage"]["Conceptual"],
+        1
+    );
+    assert!(w
+        .entity(entity)
+        .get::<crate::plugins::refinement::RefinementStateComponent>()
+        .is_none());
 }
