@@ -116,16 +116,16 @@ pub struct RecipeId(pub String);
 )]
 #[cfg_attr(feature = "model-api", derive(schemars::JsonSchema))]
 pub enum RefinementState {
-    /// Coarse design intent — no detail obligations in force.
+    /// Intent and coarse massing; major parameters captured, with major decisions still open.
     #[default]
     Conceptual,
-    /// Spatial massing defined; primary-structure obligations begin firing.
+    /// Coordinated systems and principal layers/members declared; individual members are not yet resolved.
     Schematic,
-    /// Buildable geometry — all obligations must be resolved.
+    /// Explicit buildable parts, reusable Definitions and occurrences, hosted components, and resolved structural/connective relations.
     Constructible,
-    /// Full assembly detail present.
+    /// Interfaces between Constructible parts resolved, including bearings, junctions, fixings, and local tolerances.
     Detailed,
-    /// Ready for fabrication or manufacturing output.
+    /// Every part orderable and fabricable, with catalog/BOM data, hardware, grades, and cut/quantity information resolved.
     FabricationReady,
 }
 

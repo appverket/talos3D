@@ -55,7 +55,7 @@ impl Plugin for RefinementControlsPlugin {
             .register_toggle_command(
                 lens_command(
                     "refinement.view_massing",
-                    "Massing (form only)",
+                    "Conceptual (intent & massing)",
                     RefinementLensBand::Massing,
                 ),
                 set_massing_lens,
@@ -64,7 +64,7 @@ impl Plugin for RefinementControlsPlugin {
             .register_toggle_command(
                 lens_command(
                     "refinement.view_design",
-                    "Design (systems & layout)",
+                    "Schematic (systems & layout)",
                     RefinementLensBand::Design,
                 ),
                 set_design_lens,
@@ -904,32 +904,26 @@ fn draw_refinement_control_panel(
 }
 
 fn target_state_short_label(state: RefinementState) -> &'static str {
-    match state {
-        RefinementState::Conceptual => "Massing",
-        RefinementState::Schematic => "Design",
-        RefinementState::Constructible => "Build",
-        RefinementState::Detailed => "coordination detail",
-        RefinementState::FabricationReady => "fabrication output",
-    }
+    state.as_str()
 }
 
 fn target_state_explanation(state: RefinementState) -> &'static str {
     match state {
-        RefinementState::Conceptual => "Keeps only coarse form, footprint, envelope, and placement as active model truth.",
-        RefinementState::Schematic => "Resolves construction systems, principal layout, support intent, and setting-out datums.",
-        RefinementState::Constructible => "Requires explicit buildable parts, repeated members, and quantity-bearing materials.",
-        RefinementState::Detailed => "Resolves interfaces, junctions, fixings, and local tolerances.",
-        RefinementState::FabricationReady => "Requires cut data, piece marks, connector schedules, grades, and shop/CNC outputs.",
+        RefinementState::Conceptual => "Intent and coarse massing; major parameters captured, with major decisions still open.",
+        RefinementState::Schematic => "Coordinated systems and principal layers/members declared, but individual members are not yet resolved.",
+        RefinementState::Constructible => "Explicit buildable parts, reusable Definitions and occurrences, hosted components, and resolved structural/connective relations.",
+        RefinementState::Detailed => "Interfaces between Constructible parts are resolved, including bearings, junctions, fixings, and local tolerances.",
+        RefinementState::FabricationReady => "Every part is orderable and fabricable, with catalog/BOM data, hardware, grades, and cut/quantity information resolved.",
     }
 }
 
 fn maturity_label(state: RefinementState) -> &'static str {
     match state {
-        RefinementState::Conceptual => "Massing (form only)",
-        RefinementState::Schematic => "Design (systems & layout)",
-        RefinementState::Constructible => "Build (parts & quantities)",
-        RefinementState::Detailed => "Advanced detail (interfaces & fixings)",
-        RefinementState::FabricationReady => "Fabrication (shop/CNC ready)",
+        RefinementState::Conceptual => "Conceptual (intent & massing)",
+        RefinementState::Schematic => "Schematic (systems & layout)",
+        RefinementState::Constructible => "Constructible (parts & relations)",
+        RefinementState::Detailed => "Detailed (interfaces & fixings)",
+        RefinementState::FabricationReady => "FabricationReady (orderable & fabricable)",
     }
 }
 
@@ -1020,12 +1014,12 @@ mod tests {
         for (id, label, band) in [
             (
                 "refinement.view_massing",
-                "Massing (form only)",
+                "Conceptual (intent & massing)",
                 RefinementLensBand::Massing,
             ),
             (
                 "refinement.view_design",
-                "Design (systems & layout)",
+                "Schematic (systems & layout)",
                 RefinementLensBand::Design,
             ),
             (
@@ -1048,21 +1042,21 @@ mod tests {
     }
 
     #[test]
-    fn user_labels_cover_every_internal_rung_without_requiring_jargon() {
+    fn user_labels_expose_every_refinement_level_with_its_meaning() {
         assert_eq!(
             maturity_label(RefinementState::Conceptual),
-            "Massing (form only)"
+            "Conceptual (intent & massing)"
         );
         assert_eq!(
             maturity_label(RefinementState::Schematic),
-            "Design (systems & layout)"
+            "Schematic (systems & layout)"
         );
         assert_eq!(
             maturity_label(RefinementState::Constructible),
-            "Build (parts & quantities)"
+            "Constructible (parts & relations)"
         );
         assert!(maturity_label(RefinementState::Detailed).contains("interfaces"));
-        assert!(maturity_label(RefinementState::FabricationReady).contains("shop/CNC"));
+        assert!(maturity_label(RefinementState::FabricationReady).contains("orderable"));
         assert_eq!(friendly_element_class("wall_assembly"), "Wall assembly");
     }
 
