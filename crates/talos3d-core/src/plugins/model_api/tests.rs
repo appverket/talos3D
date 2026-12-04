@@ -17876,3 +17876,26 @@ fn definition_mcp_schema_exposes_canonical_nested_values() {
         .contains("object"));
     assert!(place["properties"]["offset"].to_string().contains("array"));
 }
+
+#[test]
+fn released_asset_discovery_replaces_stale_local_execution_advice() {
+    let mut response = serde_json::json!({"suggested_next_tool":"definition.instantiate_hosted", "no_curated_path":{"reason":"not installed"}});
+    let args =
+        serde_json::json!({"asset_id":"synthetic.shared-library", "content_hash":"a".repeat(64)});
+    server::released_knowledge_action(
+        &mut response,
+        &[serde_json::json!({
+            "asset":{"title":"Synthetic component", "summary":"Unit fixture"}, "arguments":args
+        })],
+    );
+    assert!(response["no_curated_path"].is_null());
+    assert_eq!(response["suggested_next_tool"], "get_knowledge_asset");
+    assert_eq!(response["suggested_next_arguments"], args);
+    assert_eq!(
+        response["action_required"]["candidates"][0]["install_tool"],
+        "install_knowledge_asset"
+    );
+    let before = response.clone();
+    server::released_knowledge_action(&mut response, &[]);
+    assert_eq!(response, before);
+}

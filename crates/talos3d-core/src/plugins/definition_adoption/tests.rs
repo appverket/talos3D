@@ -226,7 +226,7 @@ fn shared_component_withdrawal_blocks_preview_and_redo_but_preserves_adopted_pro
     let bytes = serde_json::to_vec(&asset).unwrap();
     let revision = hex::encode(Sha256::digest(&bytes));
     let install = |w: &mut World| {
-        cloud::install(
+        let receipt = cloud::install(
             w,
             cloud::admit_revision(
                 &bytes,
@@ -238,6 +238,13 @@ fn shared_component_withdrawal_blocks_preview_and_redo_but_preserves_adopted_pro
             .unwrap(),
         )
         .unwrap();
+        assert_eq!(receipt["runtime_id"], "test-library");
+        assert!(w
+            .resource::<DefinitionLibraryRegistry>()
+            .get(&DefinitionLibraryId(
+                receipt["runtime_id"].as_str().unwrap().into()
+            ))
+            .is_some());
     };
     install(&mut w);
     let mut preview = request("root");

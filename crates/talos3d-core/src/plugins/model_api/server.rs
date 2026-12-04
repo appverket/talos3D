@@ -3125,6 +3125,31 @@ impl ModelApiServer {
 }
 
 #[cfg(feature = "model-api")]
+pub(super) fn released_knowledge_action(value: &mut Value, available: &[Value]) {
+    let Some(first) = available.first() else {
+        return;
+    };
+    value["no_curated_path"] = Value::Null;
+    // Released-but-not-installed data is a usable discovery path, not a gap.
+    // Put the next step before the potentially long local-registry sections.
+    value["action_required"] = json!({
+        "status":"released_assets_available",
+        "instruction":"Inspect the released asset candidates before reporting missing coverage. Install an applicable exact revision, rediscover its runtime IDs, then explicitly adopt it into the project. Installation alone does not change the model.",
+        "candidate_count":available.len(),
+        "all_candidates_field":"released_knowledge_assets",
+        "candidates":available.iter().take(8).map(|entry| json!({
+            "title":entry["asset"]["title"],
+            "summary":entry["asset"]["summary"],
+            "tool":"get_knowledge_asset",
+            "arguments":entry["arguments"],
+            "install_tool":"install_knowledge_asset"
+        })).collect::<Vec<_>>()
+    });
+    value["suggested_next_tool"] = json!("get_knowledge_asset");
+    value["suggested_next_arguments"] = first["arguments"].clone();
+}
+
+#[cfg(feature = "model-api")]
 fn json_tool_result<T: Serialize>(value: T) -> Result<CallToolResult, McpError> {
     let content = Content::json(value)?;
     Ok(CallToolResult::success(vec![content]))
@@ -9973,10 +9998,8 @@ reports the active frame. Returns the updated editing context. Call exit_group w
             value["cloud_knowledge_error"] = json!(error);
             value["coverage_status"] = json!("unknown_remote_corpus_unavailable");
         }
+        released_knowledge_action(&mut value, &available);
         value["released_knowledge_assets"] = json!(available);
-        if !available.is_empty() {
-            value["no_curated_path"] = serde_json::Value::Null;
-        }
         if discovery.no_curated_path.is_some() && available.is_empty() && remote.is_ok() {
             let topic = requested
                 .element_class

@@ -1011,13 +1011,13 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
         InstalledAsset {
             revision: admitted.revision.clone(),
             kind: a.kind.clone(),
-            runtime_id,
+            runtime_id: runtime_id.clone(),
             catalog_contract,
             owned_payload,
         },
     );
     Ok(
-        json!({"asset_id":a.id,"kind":a.kind,"content_hash":admitted.revision,"installed":true,"model_modified":false,"execution":execution,"next_step":"Rediscover the registered path and use its advertised authoring tool. Installation is not a verified model outcome."}),
+        json!({"asset_id":a.id,"runtime_id":runtime_id,"kind":a.kind,"content_hash":admitted.revision,"installed":true,"model_modified":false,"execution":execution,"next_step":"Rediscover the registered path and use its advertised authoring tool. Installation is not a verified model outcome."}),
     )
 }
 

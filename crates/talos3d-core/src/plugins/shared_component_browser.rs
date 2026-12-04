@@ -68,7 +68,7 @@ impl CatalogView {
                         .as_str()
                         .unwrap_or("Component library")
                         .into(),
-                    description: e.asset["description"].as_str().unwrap_or_default().into(),
+                    description: e.asset["summary"].as_str().unwrap_or_default().into(),
                 })
             })
             .collect();
@@ -268,7 +268,7 @@ mod tests {
                 knowledge_cloud::IndexEntry {
                     content_hash: "a".repeat(64),
                     sequence: 1,
-                    asset: json!({"id":"unit.library", "asset_kind":"definition_library.v1", "title":"Synthetic shapes", "description":"Unit fixture"}),
+                    asset: json!({"id":"unit.library", "asset_kind":"definition_library.v1", "title":"Synthetic shapes", "summary":"Unit fixture"}),
                 },
                 knowledge_cloud::IndexEntry {
                     content_hash: "b".repeat(64),
@@ -280,6 +280,9 @@ mod tests {
         view.set_index(&index);
         assert_eq!(view.entries.len(), 1);
         assert_eq!(view.entries[0].request.asset_id, "unit.library");
+        assert_eq!(view.filtered, vec![0]);
+        view.query = "fixture".into();
+        view.filter();
         assert_eq!(view.filtered, vec![0]);
         view.query = "reference".into();
         view.filter();
