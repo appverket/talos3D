@@ -154,6 +154,7 @@ fn highest_available_level_is_explicit_and_never_derived_from_lod_or_name() {
 #[test]
 fn continuation_is_durable_and_local_capture_is_not_curator_intake() {
     let (mut w, id, event) = fixture();
+    w.remove_resource::<HarnessIncidentPolicy>(); // unconfigured/offline host
     let key = deferred(&mut w, id, &event, false);
     let state = continuation::list(&w).unwrap();
     assert_eq!(

@@ -218,16 +218,19 @@ pub fn defer(world: &mut World, request: DeferRequest) -> Result<Value, String> 
     {
         return Err("Supply 1–32 linked occurrences, a real curator event_id, CorpusGap id and bounded rationale".into());
     }
+    // Reporting without a configured host uses the same local-only default as
+    // request_corpus_expansion. A real receipt is still required; this grants no
+    // export consent and does not fabricate curator intake.
+    #[cfg(feature = "model-api")]
+    let reporting_policy = world
+        .get_resource::<crate::plugins::curation::reporting::HarnessIncidentPolicy>()
+        .cloned()
+        .unwrap_or_default();
     #[cfg(feature = "model-api")]
     let receipt = world
         .get_resource::<crate::plugins::curation::reporting::HarnessIncidentStore>()
         .ok_or("Curator reporting is unavailable")?
-        .local_receipt(
-            &request.event_id,
-            world
-                .get_resource::<crate::plugins::curation::reporting::HarnessIncidentPolicy>()
-                .ok_or("Curator reporting policy is unavailable")?,
-        )?;
+        .local_receipt(&request.event_id, &reporting_policy)?;
     #[cfg(not(feature = "model-api"))]
     let receipt = json!({"event_id":request.event_id,"submitted":false});
     if let Some(goal) = &request.refinement_goal_id {
