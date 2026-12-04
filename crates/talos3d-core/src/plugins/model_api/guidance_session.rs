@@ -1120,6 +1120,9 @@ mod tests {
             "parametric.get_type",
             "parametric.list_types",
             "definition.get",
+            "component.continuations",
+            "component.find_fallback",
+            "get_refinement_overview",
             "mcp__talos__parametric.get_type",
         ] {
             assert!(!super::requires_guidance(tool), "{tool}");

@@ -412,8 +412,8 @@ pub(super) const TOOL_CATEGORIES: &[(&str, ToolCategory)] = &[
         "component.replace_provisional",
         ToolCategory::ModelingExtended,
     ),
-    ("component.continuations", ToolCategory::Definitions),
-    ("get_refinement_overview", ToolCategory::Definitions),
+    ("component.continuations", ToolCategory::Inspection),
+    ("get_refinement_overview", ToolCategory::Inspection),
     ("definition.instantiate_hosted", ToolCategory::Definitions),
     ("definition.list", ToolCategory::Definitions),
     // Read-only library discovery is part of ordinary product authoring:
