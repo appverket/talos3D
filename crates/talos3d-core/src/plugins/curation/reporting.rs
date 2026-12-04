@@ -278,6 +278,8 @@ struct PendingRecord {
 struct PendingFeedback {
     report: RetryOutcome,
     submitted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rejection: Option<String>,
 }
 #[derive(Default)]
 struct PendingState {
@@ -637,6 +639,9 @@ impl HarnessIncidentStore {
         let mut result: Value =
             serde_json::from_slice(&bytes).map_err(|_| "Invalid incident status")?;
         result["event_id"] = json!(event_id);
+        result["local_retry_delivery"] = json!(record.feedback.iter().map(|f| {
+            json!({"feedback_id":f.report.feedback_id,"submitted":f.submitted,"rejection":f.rejection})
+        }).collect::<Vec<_>>());
         Ok(result)
     }
 
@@ -799,6 +804,7 @@ impl HarnessIncidentStore {
                 current.feedback.push(PendingFeedback {
                     report: request.clone(),
                     submitted: false,
+                    rejection: None,
                 });
                 persist_active(policy, &mut candidate)?;
                 state.records = candidate;
@@ -810,9 +816,15 @@ impl HarnessIncidentStore {
             .feedback
             .iter()
             .any(|v| v.report.feedback_id == request.feedback_id && v.submitted);
+        let rejection = current
+            .feedback
+            .iter()
+            .find(|v| v.report.feedback_id == request.feedback_id)
+            .and_then(|v| v.rejection.as_deref());
         Ok(
             json!({"recorded_locally":true,"submitted":submitted,"feedback_id":request.feedback_id,
-            "independently_verified":false,"delivery":delivery}),
+            "independently_verified":false,"delivery":delivery,"rejection":rejection,
+            "next_action":rejection.map(|_| "Inspect this event's released remedies. Correct the event/artifact/revision association and use a new feedback_id for corrected evidence. The rejected report is retained locally and will not be resent.")}),
         )
     }
 
@@ -832,8 +844,13 @@ impl HarnessIncidentStore {
             trusted_public_keys: Vec::new(),
         };
         let mut submitted = 0;
+        let mut attempted = 0;
+        let mut rejected = 0;
         for (event_id, record) in records {
-            if !record.feedback.iter().any(|f| !f.submitted)
+            if !record
+                .feedback
+                .iter()
+                .any(|f| !f.submitted && f.rejection.is_none())
                 || self
                     .authorize_feedback(&event_id, policy, connection, corpus)
                     .await
@@ -845,16 +862,23 @@ impl HarnessIncidentStore {
             let Some(ref id) = record.incident_id else {
                 continue;
             };
-            for pending in record.feedback.iter().filter(|v| !v.submitted) {
+            for pending in record
+                .feedback
+                .iter()
+                .filter(|v| !v.submitted && v.rejection.is_none())
+            {
                 // Revoking prose export also fences previously queued residual questions.
                 if !pending.report.residual_knowledge_gaps.is_empty()
                     && !policy.knowledge_export_enabled
                 {
                     continue;
                 }
-                if submitted >= MAX_SUBMIT {
-                    return Ok(json!({"status":"batch_complete","submitted_count":submitted}));
+                if attempted >= MAX_SUBMIT {
+                    return Ok(
+                        json!({"status":"batch_complete","submitted_count":submitted,"rejected_count":rejected}),
+                    );
                 }
+                attempted += 1;
                 let body = serde_json::to_value(&pending.report).map_err(|_| "Invalid outcome")?;
                 let bytes = match agent_skill_cloud::request(
                     &auth,
@@ -864,9 +888,32 @@ impl HarnessIncidentStore {
                 .await
                 {
                     Ok(bytes) => bytes,
+                    Err(error)
+                        if [400, 409, 422].iter().any(|status| {
+                            error.starts_with(&format!("Cloud corpus HTTP {status};"))
+                        }) =>
+                    {
+                        // The cloud transport exposes only its own bounded HTTP
+                        // classification, never response bodies or credentials.
+                        // Retain invalid evidence, but do not let it block later
+                        // reports or resend it on every corpus refresh.
+                        let mut state = self.load(policy)?;
+                        let mut candidate = state.records.clone();
+                        if let Some(current) = candidate.get_mut(&event_id).and_then(|r| {
+                            r.feedback
+                                .iter_mut()
+                                .find(|f| f.report.feedback_id == pending.report.feedback_id)
+                        }) {
+                            current.rejection = Some("retry_report_rejected".into());
+                        }
+                        persist_active(policy, &mut candidate)?;
+                        state.records = candidate;
+                        rejected += 1;
+                        continue;
+                    }
                     Err(_) => {
                         return Ok(
-                            json!({"status":"delivery_unavailable","submitted_count":submitted}),
+                            json!({"status":"delivery_unavailable","submitted_count":submitted,"rejected_count":rejected}),
                         )
                     }
                 };
@@ -890,7 +937,9 @@ impl HarnessIncidentStore {
                 submitted += 1;
             }
         }
-        Ok(json!({"status":"submitted","submitted_count":submitted}))
+        Ok(
+            json!({"status":if rejected > 0 {"completed_with_rejections"} else {"submitted"},"submitted_count":submitted,"rejected_count":rejected}),
+        )
     }
 
     pub async fn submit(
@@ -1108,7 +1157,10 @@ fn read_archive_key(
             .incident_id
             .as_deref()
             .is_none_or(|id| uuid::Uuid::parse_str(id).is_err())
-        || record.feedback.iter().any(|f| !f.submitted)
+        || record
+            .feedback
+            .iter()
+            .any(|f| !f.submitted && f.rejection.is_none())
     {
         return Err("Unacknowledged record in receipt archive".into());
     }
@@ -1232,7 +1284,9 @@ fn persist_active(
                         && r.incident_id
                             .as_deref()
                             .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
-                        && r.feedback.iter().all(|f| f.submitted)
+                        && r.feedback
+                            .iter()
+                            .all(|f| f.submitted || f.rejection.is_some())
                 })
                 .cloned()
                 .collect();
@@ -1508,6 +1562,127 @@ mod tests {
             .await
             .is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 4);
+        server.abort();
+    }
+
+    #[cfg(feature = "model-api")]
+    #[tokio::test]
+    async fn rejected_feedback_is_retained_and_does_not_block_valid_delivery() {
+        use axum::{
+            http::StatusCode,
+            response::IntoResponse,
+            routing::{get, post},
+            Router,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let posts = Arc::new(AtomicUsize::new(0));
+        let seen = posts.clone();
+        let app = Router::new()
+            .route(
+                "/incidents/{id}",
+                get(|| async { axum::Json(json!({"state":"released"})) }),
+            )
+            .route(
+                "/incidents/{id}/feedback",
+                post(move |axum::Json(body): axum::Json<Value>| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, Ordering::SeqCst);
+                        if body["artifact_id"] == "wrong-event-artifact" {
+                            (StatusCode::BAD_REQUEST, "PRIVATE_SERVER_RESPONSE").into_response()
+                        } else {
+                            axum::Json(json!({"recorded":true})).into_response()
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let policy = HarnessIncidentPolicy {
+            export_enabled: true,
+            knowledge_export_enabled: true,
+            pending_path: Some(dir.path().join("pending.json")),
+        };
+        let connection = CurationConnection {
+            base_url: format!("http://{address}"),
+            ..Default::default()
+        };
+        let corpus = AgentCorpusConnection {
+            base_url: connection.base_url.clone(),
+            ..Default::default()
+        };
+        let store = HarnessIncidentStore::default();
+        let receipt = store
+            .report_gap(
+                "test".into(),
+                "test".into(),
+                "passage".into(),
+                &policy,
+                &connection,
+                None,
+            )
+            .unwrap();
+        let event = receipt["event_id"].as_str().unwrap();
+        {
+            let mut state = store.load(&policy).unwrap();
+            let row = state.records.get_mut(event).unwrap();
+            row.submitted = true;
+            row.incident_id = Some(uuid::Uuid::new_v4().to_string());
+            persist(&policy, &state.records).unwrap();
+        }
+        let mut report = RetryOutcome {
+            event_id: event.into(),
+            feedback_id: uuid::Uuid::new_v4().to_string(),
+            artifact_id: "wrong-event-artifact".into(),
+            revision: "a".repeat(64),
+            outcome: "inconclusive".into(),
+            evidence_codes: vec!["synthetic".into()],
+            residual_knowledge_gaps: vec![],
+        };
+        let rejected = store
+            .feedback(report.clone(), &policy, &connection, &corpus)
+            .await
+            .unwrap();
+        assert_eq!(rejected["submitted"], false);
+        assert_eq!(rejected["rejection"], "retry_report_rejected");
+        assert!(!rejected.to_string().contains("PRIVATE"));
+        let restarted = HarnessIncidentStore::default();
+        report.feedback_id = uuid::Uuid::new_v4().to_string();
+        report.artifact_id = "correct-event-artifact".into();
+        let accepted = restarted
+            .feedback(report, &policy, &connection, &corpus)
+            .await
+            .unwrap();
+        assert_eq!(accepted["submitted"], true);
+        assert!(accepted["rejection"].is_null());
+        restarted
+            .submit_feedback(&policy, &connection, &corpus)
+            .await
+            .unwrap();
+        assert_eq!(posts.load(Ordering::SeqCst), 2);
+        let status = restarted
+            .incident_status(event, &policy, &connection, &corpus)
+            .await
+            .unwrap();
+        assert_eq!(
+            status["local_retry_delivery"][0]["rejection"],
+            "retry_report_rejected"
+        );
+        assert_eq!(status["local_retry_delivery"][1]["submitted"], true);
+        assert!(!status.to_string().contains("PRIVATE"));
+        let record = restarted
+            .bound_record(event, &policy, &connection, &corpus)
+            .unwrap();
+        archive_record(&policy, &record).unwrap();
+        let archived = read_archived(&policy, event).unwrap().unwrap();
+        assert_eq!(
+            archived.feedback[0].rejection.as_deref(),
+            Some("retry_report_rejected")
+        );
         server.abort();
     }
 
@@ -2039,6 +2214,7 @@ mod tests {
             .unwrap();
         record.feedback.push(PendingFeedback {
             submitted: false,
+            rejection: None,
             report: RetryOutcome {
                 event_id: acknowledged[1].clone(),
                 feedback_id: uuid::Uuid::new_v4().to_string(),
