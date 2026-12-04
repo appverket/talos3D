@@ -19,6 +19,10 @@ pub struct BrowserMcpPlugin;
 
 impl Plugin for BrowserMcpPlugin {
     fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<super::provisional_refinement::ProvisionalRefinementPlugin>() {
+            app.add_plugins(super::provisional_refinement::ProvisionalRefinementPlugin);
+        }
+
         #[cfg(target_arch = "wasm32")]
         {
             app.add_systems(Startup, install_browser_mcp_executor)

@@ -2246,9 +2246,11 @@ released assets independently of application builds. Cached libraries remain
 separate from project adoption. An authorized continuation uses the same captured
 edit plan as manual `component.replace_provisional`: pin the admitted revision,
 adopt its complete dependency closure, and rebind existing occurrence identities.
-Placement, controls, materials and relationships remain. Changed hosts, user
+Placement, controls, instance material overrides and relationships remain. Changed hosts, user
 edits, changed envelopes, incompatible families and ambiguous releases require
 replanning. No release automatically raises entity or host refinement claims.
+
+The compact authoring profile exposes fallback discovery, continuation status and the overview. Select `full` with `set_session_profile` for defer, explicit replacement and authorization controls, or invoke their discovered registered commands. The focused profile keeps fallback discovery and reaches the remaining workflow through the same explicit profile switch.
 
 `component.continuations` exposes current outcomes. `component.set_automatic`
 pauses or resumes authorization; resuming refuses intervening edits. Manual

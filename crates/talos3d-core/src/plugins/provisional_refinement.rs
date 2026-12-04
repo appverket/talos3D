@@ -1,7 +1,7 @@
 //! Component maturity and deferred curation are independent of render detail.
 //! All project changes use captured edit plans. Discovery never changes a project.
 use crate::plugins::{
-    command_registry::{CommandCategory, CommandDescriptor, CommandResult},
+    command_registry::{CommandCategory, CommandDescriptor, CommandRegistryAppExt, CommandResult},
     history::{History, ModelRevision},
     identity::ElementId,
     modeling::{
@@ -19,6 +19,62 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+
+/// Generic runtime shared by native and browser MCP, independent of GUI composition.
+pub struct ProvisionalRefinementPlugin;
+impl Plugin for ProvisionalRefinementPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<RefinementOverview>()
+            .register_command(
+                descriptor(
+                    "component.set_automatic",
+                    "Pause or authorize compatible provisional replacement",
+                ),
+                continuation::automatic_command,
+            )
+            .register_command(
+                descriptor(
+                    "component.defer",
+                    "Keep provisional components while awaiting curation",
+                ),
+                continuation::defer_command,
+            )
+            .register_command(
+                descriptor(
+                    "component.replace_provisional",
+                    "Plan a compatible curated replacement",
+                ),
+                continuation::replace_command,
+            )
+            .register_command(
+                descriptor(
+                    "component.continuations",
+                    "Inspect provisional components and curator continuation",
+                ),
+                continuation::list_command,
+            )
+            .register_command(
+                descriptor(
+                    "component.find_fallback",
+                    "Find the highest compatible available component refinement",
+                ),
+                find_command,
+            )
+            .register_command(
+                descriptor(
+                    "refinement.overview",
+                    "Inspect actual refinement coverage and requested goals",
+                ),
+                overview_command,
+            )
+            .add_systems(
+                Update,
+                (delivery::update, continuation::advance, update_overview)
+                    .chain()
+                    .before(super::egui_chrome::EguiChromeSystems),
+            );
+    }
+}
 
 /// A curator's component-level declaration, not a promotion of its host/model.
 /// The compatibility key identifies one interchangeable design family; matching
@@ -162,6 +218,7 @@ pub struct RefinementOverview {
     pub headline: String,
     pub detail: String,
     pub value: Value,
+    pub recompute_count: u64,
     revision: Option<ModelRevision>,
     goal_generation: u64,
     notice_generation: u64,
@@ -185,6 +242,10 @@ pub fn update_overview(world: &mut World) {
     }) {
         return;
     }
+    let started = bevy::platform::time::Instant::now();
+    let recompute_count = world
+        .get_resource::<RefinementOverview>()
+        .map_or(1, |v| v.recompute_count.wrapping_add(1));
     let mut counts = BTreeMap::<String, usize>::new();
     let mut undeclared = 0;
     let mut entity_count = 0;
@@ -223,6 +284,7 @@ pub fn update_overview(world: &mut World) {
         }
     }
     let mut root_counts = BTreeMap::<String, usize>::new();
+    let mut definition_states = BTreeMap::new();
     for entity in world.iter_entities() {
         let Some(id) = entity.get::<ElementId>() else {
             continue;
@@ -231,10 +293,27 @@ pub fn update_overview(world: &mut World) {
             continue;
         }
         entity_count += 1;
-        if let Some(state) = entity.get::<RefinementStateComponent>() {
-            *counts.entry(state.state.as_str().into()).or_default() += 1;
+        let state = entity
+            .get::<RefinementStateComponent>()
+            .map(|s| s.state)
+            .or_else(|| {
+                let occurrence = entity.get::<super::modeling::occurrence::OccurrenceIdentity>()?;
+                *definition_states
+                    .entry(occurrence.definition_id.clone())
+                    .or_insert_with(|| {
+                        world
+                            .try_definitions()?
+                            .effective_definition(&occurrence.definition_id)
+                            .ok()?
+                            .interface
+                            .refinement
+                            .map(|r| r.resolved_state)
+                    })
+            });
+        if let Some(state) = state {
+            *counts.entry(state.as_str().into()).or_default() += 1;
             if !parents.contains_key(&id.0) && !members.contains(&id.0) {
-                *root_counts.entry(state.state.as_str().into()).or_default() += 1;
+                *root_counts.entry(state.as_str().into()).or_default() += 1;
             }
         } else {
             undeclared += 1;
@@ -249,7 +328,12 @@ pub fn update_overview(world: &mut World) {
         .filter_map(|c| c["target_state"].as_str().map(str::to_string))
         .collect();
     let actual = if root_counts.len() == 1 {
-        root_counts.keys().next().unwrap().clone()
+        let level = root_counts.keys().next().unwrap();
+        if undeclared > 0 {
+            format!("{level} + undeclared")
+        } else {
+            level.clone()
+        }
     } else if root_counts.is_empty() {
         "Undeclared".into()
     } else {
@@ -276,7 +360,7 @@ pub fn update_overview(world: &mut World) {
         bar.refinement_text = headline.clone();
         bar.refinement_detail = detail.clone();
     }
-    world.insert_resource(RefinementOverview { headline,detail,goal_generation,notice_generation,value:json!({"active_coverage":counts,"root_coverage":root_counts,"undeclared_count":undeclared,"entity_count":entity_count,"goals":goals,"provisional_components":continuations,"requested_target":target,"actual_summary":actual}),revision });
+    world.insert_resource(RefinementOverview { headline,detail,goal_generation,notice_generation,recompute_count,value:json!({"diagnostics":{"overview_recompute_count":recompute_count,"overview_recompute_ms":started.elapsed().as_secs_f64()*1000.0},"active_coverage":counts,"root_coverage":root_counts,"undeclared_count":undeclared,"entity_count":entity_count,"goals":goals,"provisional_components":continuations,"requested_target":target,"actual_summary":actual}),revision });
 }
 
 pub fn find_command(world: &mut World, args: &Value) -> Result<CommandResult, String> {
@@ -318,6 +402,7 @@ pub mod continuation;
 pub mod delivery;
 #[cfg(not(feature = "model-api"))]
 mod delivery {
+    pub fn update(_: &mut bevy::prelude::World) {}
     pub fn status(_: &bevy::prelude::World) -> Option<&str> {
         None
     }

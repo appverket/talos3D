@@ -8,9 +8,10 @@ use crate::plugins::authoring_guidance::{
     AuthoringGuidance, DiscoveryAliases, GuidanceCardInfo, GuidanceCardRegistry,
 };
 
-const SUBSTRATE: [&str; 5] = [
+const SUBSTRATE: [&str; 6] = [
     "dkg.snapshot.start",
     "dkg.curator.notification",
+    "dkg.provisional.components",
     "dkg.authoring_run_contract",
     "dkg.trajectory_eval",
     "dkg.no_curated_path",
@@ -305,7 +306,7 @@ async fn budget_keeps_the_most_relevant_cards_and_lists_the_overflow() {
         "base budget is 12 including mandatory substrate cards"
     );
     let overflow = optional(&welcome);
-    assert_eq!(overflow.len(), 4);
+    assert_eq!(overflow.len(), 5);
     assert!(overflow
         .iter()
         .all(|(kind, _, reason)| kind == "guidance_card"

@@ -639,7 +639,7 @@ pub fn summary(world: &World) -> (usize, Vec<Value>) {
         return (0, vec![]);
     };
     let pending = values.values().filter(|r| r.state == "waiting").count();
-    let rows=values.values().map(|r|json!({"id":r.id,"occurrence_ids":r.intent.occurrence_ids,
+    let rows=values.values().map(|r|json!({"id":r.id,"occurrence_ids":r.intent.occurrence_ids,"element_class":r.component.element_class,
         "actual_component_state":r.replacement.as_ref().and_then(|v|v.get("component_refinement")).and_then(|v|v.get("resolved_state")).cloned().unwrap_or(json!(r.component.resolved_state)),"requested_state":r.intent.requested_state,
         "state":r.state,"event_id":r.intent.event_id,"curator_submitted":r.delivery_receipt["submitted"],
         "auto_replace":r.intent.auto_replace,"replacement":r.replacement,"notice":world.get_resource::<ContinuationRuntime>().and_then(|runtime|runtime.notices.get(&r.id))})).collect();

@@ -54,7 +54,7 @@ pub fn draw(
             if rows.is_none_or(|r|r.is_empty()){ui.label("No provisional components. Your agent can retain a lower-level Definition and request missing knowledge from the curator.");}
             if let Some(rows)=rows{egui::ScrollArea::vertical().show(ui,|ui|{for row in rows{
                 ui.separator();
-                ui.label(format!("Components {} — {} → {}",row["occurrence_ids"],row["actual_component_state"].as_str().unwrap_or("Undeclared"),row["requested_state"].as_str().unwrap_or("Not set")));
+                ui.label(format!("{} · {} occurrences · {} → {}",row["element_class"].as_str().unwrap_or("Component"),row["occurrence_ids"].as_array().map_or(0,Vec::len),row["actual_component_state"].as_str().unwrap_or("Undeclared"),row["requested_state"].as_str().unwrap_or("Not set")));
                 if row["state"]=="replaced"{ui.label("Curated component applied. Model refinement still requires validation.");continue;}
                 ui.label(if row["curator_submitted"]==true{"Curator notified. Research or independent review may still be in progress."}else{"Gap recorded locally. Delivery to the curator is not yet confirmed."});
                 if let Some(notice)=row["notice"].as_str(){ui.label(notice);}

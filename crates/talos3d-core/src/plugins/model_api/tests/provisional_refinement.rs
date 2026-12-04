@@ -284,10 +284,18 @@ fn overview_cache_and_requested_goal_are_not_promotion() {
         .clone();
     assert_eq!(v["requested_target"], "Schematic");
     assert_ne!(v["actual_summary"], "Schematic");
+    let recomputations = w
+        .resource::<provisional::RefinementOverview>()
+        .recompute_count;
     for _ in 0..1000 {
         provisional::update_overview(&mut w);
     }
     assert_eq!(w.resource::<provisional::RefinementOverview>().value, v);
+    assert_eq!(
+        w.resource::<provisional::RefinementOverview>()
+            .recompute_count,
+        recomputations
+    );
 }
 
 #[test]
@@ -396,4 +404,28 @@ fn resolved_semantic_content_can_increase_without_changing_geometry() {
         w.resource::<provisional::RefinementOverview>().value["actual_summary"],
         "Schematic"
     );
+}
+
+#[test]
+fn browser_mcp_installs_generic_continuation_commands_without_architecture_ui() {
+    let mut app = App::new();
+    app.add_plugins(crate::plugins::browser_mcp::BrowserMcpPlugin);
+    let registry = app
+        .world()
+        .resource::<crate::plugins::command_registry::CommandRegistry>();
+    for command in [
+        "component.find_fallback",
+        "component.defer",
+        "component.continuations",
+        "component.replace_provisional",
+        "component.set_automatic",
+        "refinement.overview",
+    ] {
+        assert!(
+            registry.get(command).is_some(),
+            "missing generic command {command}"
+        );
+    }
+    assert!(registry.duplicate_ids().is_empty());
+    assert!(!app.is_plugin_added::<crate::plugins::refinement_controls::RefinementControlsPlugin>());
 }
