@@ -17877,6 +17877,7 @@ fn definition_mcp_schema_exposes_canonical_nested_values() {
     assert!(place["properties"]["offset"].to_string().contains("array"));
 }
 
+#[cfg(feature = "model-api")]
 #[test]
 fn released_asset_discovery_replaces_stale_local_execution_advice() {
     let mut response = serde_json::json!({"suggested_next_tool":"definition.instantiate_hosted", "no_curated_path":{"reason":"not installed"}});
