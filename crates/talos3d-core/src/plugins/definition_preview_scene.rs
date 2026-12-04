@@ -752,6 +752,7 @@ pub fn draw_definition_3d_preview(
             ui.set_max_size(egui::vec2(width, height));
 
             ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Preview").small());
                 if ui
                     .small_button("Fit")
                     .on_hover_text("Reset preview zoom")
@@ -834,17 +835,6 @@ pub fn draw_definition_3d_preview(
                 }
             }
         });
-
-    // Overlay label drawn after the frame so it is not clipped.
-    let painter = ui.painter();
-    let rect = ui.min_rect();
-    painter.text(
-        rect.left_top() + egui::vec2(10.0, 8.0),
-        egui::Align2::LEFT_TOP,
-        "Occurrence preview",
-        egui::TextStyle::Small.resolve(ui.style()),
-        egui::Color32::from_rgb(205, 214, 220),
-    );
 }
 
 // ---------------------------------------------------------------------------

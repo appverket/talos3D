@@ -258,6 +258,19 @@ pub fn adopt(world: &mut World, request: AdoptionRequest) -> Result<Value, Strin
 }
 
 pub fn execute(world: &mut World, parameters: &Value) -> Result<CommandResult, String> {
+    // The human command palette has no component arguments. Open the picker;
+    // only its explicit Add action supplies the selected identity to this command.
+    if parameters.is_null() || parameters.as_object().is_some_and(|p| p.is_empty()) {
+        world.init_resource::<crate::plugins::definition_browser::DefinitionsWindowState>();
+        world
+            .resource_mut::<crate::plugins::definition_browser::DefinitionsWindowState>()
+            .visible = true;
+        return Ok(CommandResult {
+            output: Some(json!({"state":"select_component",
+            "next_step":"Choose a library component, then Add to project"})),
+            ..Default::default()
+        });
+    }
     let request = serde_json::from_value(parameters.clone())
         .map_err(|e| format!("Invalid adoption request: {e}"))?;
     let receipt = adopt(world, request)?;

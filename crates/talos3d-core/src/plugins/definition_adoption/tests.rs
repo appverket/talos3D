@@ -287,3 +287,50 @@ fn shared_component_withdrawal_blocks_preview_and_redo_but_preserves_adopted_pro
     drain(&mut w);
     assert!(w.definitions().get(&id).is_none());
 }
+
+#[test]
+fn grouped_adoptions_redo_in_order_and_failed_transactions_remove_provenance() {
+    use crate::plugins::history::HistoryTransaction;
+    let mut w = world();
+    library(
+        &mut w,
+        vec![
+            definition("part", None),
+            definition("one", Some("part")),
+            definition("two", Some("part")),
+        ],
+    );
+    let transaction = HistoryTransaction::begin(&mut w).unwrap();
+    adopt(&mut w, request("one")).unwrap();
+    adopt(&mut w, request("two")).unwrap();
+    transaction.finish(&mut w, false);
+    assert!(metadata(&w).is_none());
+    assert!(w.definitions().list().is_empty());
+    let transaction = HistoryTransaction::begin(&mut w).unwrap();
+    adopt(&mut w, request("one")).unwrap();
+    adopt(&mut w, request("two")).unwrap();
+    transaction.finish(&mut w, true);
+    let saved = metadata(&w);
+    assert_eq!(w.resource::<History>().undo_stack_len(), 1);
+    w.resource_mut::<PendingCommandQueue>().queue_undo();
+    drain(&mut w);
+    assert!(metadata(&w).is_none());
+    assert!(w.definitions().list().is_empty());
+    w.resource_mut::<PendingCommandQueue>().queue_redo();
+    drain(&mut w);
+    assert_eq!(w.definitions().list().len(), 3);
+    assert_eq!(metadata(&w), saved);
+}
+
+#[test]
+fn component_palette_action_opens_picker_without_mutating_the_project() {
+    let mut w = world();
+    let result = execute(&mut w, &json!({})).unwrap();
+    assert_eq!(result.output.unwrap()["state"], "select_component");
+    assert!(
+        w.resource::<crate::plugins::definition_browser::DefinitionsWindowState>()
+            .visible
+    );
+    assert!(w.definitions().list().is_empty());
+    assert_eq!(w.resource::<History>().undo_stack_len(), 0);
+}

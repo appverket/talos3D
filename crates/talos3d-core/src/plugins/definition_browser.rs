@@ -1988,8 +1988,7 @@ fn draw_selected_definition_workspace(
     });
     ui.label(
         egui::RichText::new(format!(
-            "{} · {} parameters · {} child slots",
-            definition.id,
+            "{} parameters · {} child slots",
             definition.interface.parameters.0.len(),
             definition
                 .body
@@ -2000,7 +1999,8 @@ fn draw_selected_definition_workspace(
         ))
         .small()
         .weak(),
-    );
+    )
+    .on_hover_text(definition.id.as_str());
 
     ui.horizontal(|ui| {
         ui.label("Label");

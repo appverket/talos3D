@@ -709,25 +709,18 @@ impl EditorCommand for CapturedPlanCommand {
         self.0.preflight(world)
     }
     fn redo_preflight(&self, world: &World) -> Option<Refusal> {
+        // A grouped redo checks every member before applying any member. Project
+        // before-state checks belong to initial commit; later members may depend
+        // on earlier members. History owns replay ordering and edit invalidation.
         dependencies::admission(world, &self.0.context.harness_dependencies).or_else(|| {
-            (!definition_state::revisions_match(world, &self.0.library_revisions)
-                || self
-                    .0
-                    .definition_changes
-                    .iter()
-                    .any(|c| !c.matches_before(world))
-                || self
-                    .0
-                    .extension_changes
-                    .iter()
-                    .any(|c| !c.matches_before(world)))
-            .then(|| Refusal {
-                violated: None,
-                reason: "Component redo no longer matches the project or admitted release".into(),
-                observed: "Captured Definition and provenance before-state".into(),
-                repair: "Inspect the current project and library, then add the component again."
-                    .into(),
-                contrasts: vec![],
+            (!definition_state::revisions_match(world, &self.0.library_revisions)).then(|| {
+                Refusal {
+                    violated: None,
+                    reason: "The shared component release changed or was withdrawn.".into(),
+                    observed: "Captured shared Definition revision".into(),
+                    repair: "Rediscover the library and add a currently admitted component.".into(),
+                    contrasts: vec![],
+                }
             })
         })
     }
