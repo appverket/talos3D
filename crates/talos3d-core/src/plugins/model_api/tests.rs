@@ -4533,14 +4533,17 @@ fn definition_library_workflow_exports_imports_and_instantiates() {
     )
     .expect("definition should instantiate from library");
 
-    assert_eq!(instantiated.definition_id, definition.definition_id);
+    assert_ne!(instantiated.definition_id, definition.definition_id);
     assert_eq!(instantiated.imported_definition_ids.len(), 2);
     assert!(instantiated
         .imported_definition_ids
-        .contains(&definition.definition_id));
-    assert!(instantiated
-        .imported_definition_ids
-        .contains(&base_definition.definition_id));
+        .contains(&instantiated.definition_id));
+    assert!(target_world
+        .definitions()
+        .get(&crate::plugins::modeling::definition::DefinitionId(
+            definition.definition_id.clone()
+        ))
+        .is_none());
 
     let resolved = handle_resolve_occurrence(&target_world, instantiated.element_id)
         .expect("instantiated occurrence should resolve");
@@ -4548,6 +4551,21 @@ fn definition_library_workflow_exports_imports_and_instantiates() {
     assert_eq!(resolved["height"]["value"], json!(4.5));
     assert_eq!(resolved["finish_color"]["value"], json!("greyline"));
 
+    // Actual document capture/load, including inline adoption provenance and geometry.
+    let saved = crate::plugins::persistence::capture_project_file_bytes(&mut target_world).unwrap();
+    let mut reopened = init_model_api_test_world();
+    crate::plugins::persistence::open_project_bytes(&mut reopened, &saved).unwrap();
+    let reopened_result = handle_resolve_occurrence(&reopened, instantiated.element_id).unwrap();
+    assert_eq!(reopened_result["width"]["value"], json!(4.2));
+    assert_eq!(reopened_result["height"]["value"], json!(4.5));
+    assert_eq!(
+        reopened
+            .resource::<crate::plugins::persistence::ProjectExtensions>()
+            .0,
+        target_world
+            .resource::<crate::plugins::persistence::ProjectExtensions>()
+            .0
+    );
     let _ = fs::remove_file(export_path);
 }
 

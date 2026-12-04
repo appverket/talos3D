@@ -23,6 +23,7 @@ pub mod corpus_gap;
 #[cfg(feature = "model-api")]
 pub mod curation;
 pub mod cursor;
+pub mod definition_adoption;
 pub mod definition_authoring;
 pub mod definition_browser;
 pub mod definition_preview_scene;
@@ -123,3 +124,6 @@ pub mod workspace_library_root;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod native_dialog;
+
+#[cfg(feature = "model-api")]
+pub mod shared_component_browser;

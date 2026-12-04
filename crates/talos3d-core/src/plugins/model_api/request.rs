@@ -2132,15 +2132,17 @@ pub(super) fn handle_model_api_request(world: &mut World, request: ModelApiReque
         ModelApiRequest::InstantiateDefinition { request, response } => {
             let args = request.clone();
             let result = handle_instantiate_definition(world, request);
-            if let (Some(id), Ok(value)) = (args.get("library_id").and_then(Value::as_str), &result)
-            {
-                // Existing document definitions may differ from the library. Only
-                // newly imported roots prove this call consumed the released asset.
-                if value.imported_definition_ids.contains(&value.definition_id) {
+            if let Ok(value) = &result {
+                if let Some(id) =
+                    crate::plugins::definition_adoption::released_library_for_execution(
+                        world,
+                        &value.definition_id,
+                    )
+                {
                     crate::plugins::knowledge_cloud::evaluation::asset_execution(
                         world,
                         "definition_library.v1",
-                        id,
+                        &id,
                         "definition.instantiate",
                         &args,
                         &serde_json::to_value(value).unwrap_or_default(),
@@ -2150,7 +2152,26 @@ pub(super) fn handle_model_api_request(world: &mut World, request: ModelApiReque
             let _ = response.send(result);
         }
         ModelApiRequest::InstantiateHostedDefinition { request, response } => {
-            let _ = response.send(handle_instantiate_hosted_definition(world, request));
+            let args = request.clone();
+            let result = handle_instantiate_hosted_definition(world, request);
+            if let Ok(value) = &result {
+                if let Some(id) =
+                    crate::plugins::definition_adoption::released_library_for_execution(
+                        world,
+                        &value.definition_id,
+                    )
+                {
+                    crate::plugins::knowledge_cloud::evaluation::asset_execution(
+                        world,
+                        "definition_library.v1",
+                        &id,
+                        "definition.instantiate_hosted",
+                        &args,
+                        &serde_json::to_value(value).unwrap_or_default(),
+                    );
+                }
+            }
+            let _ = response.send(result);
         }
         ModelApiRequest::PlaceOccurrence { request, response } => {
             let _ = response.send(handle_place_occurrence(world, request));

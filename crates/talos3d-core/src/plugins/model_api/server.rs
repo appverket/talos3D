@@ -11307,7 +11307,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "definition.library.list",
-        description = "List reusable definition libraries available to the current document."
+        description = "List locally cached reusable definition libraries. For newly released shared libraries use list_knowledge_assets, inspect get_knowledge_asset, then install_knowledge_asset. Inspect definitions with definition.library.get and explicitly add a selected component with definition.adopt; discovery and caching never change project components."
     )]
     pub(super) async fn definition_library_list_tool(&self) -> Result<CallToolResult, McpError> {
         let libraries = self
@@ -11315,6 +11315,24 @@ reports the active frame. Returns the updated editing context. Call exit_group w
             .await
             .map_err(|error| McpError::internal_error(error, None))?;
         json_tool_result(libraries)
+    }
+
+    #[tool(
+        name = "definition.adopt",
+        description = "Explicitly add a library component and its complete Definition dependency closure to this project without placing geometry. This is the human Add to project operation: one undo step, pinned provenance, no silent replacement by future releases. Discover a library first; shared releases must be installed via install_knowledge_asset before adoption. Pass expected_revision to reject a changed corpus revision. Returns the project definition_id to use in definition.instantiate/instantiate_hosted. preview=true returns an unapplied captured plan for inspect_edit_plan/apply_edit_plan."
+    )]
+    pub(super) async fn definition_adopt_tool(
+        &self,
+        Parameters(params): Parameters<crate::plugins::definition_adoption::AdoptionRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self
+            .request_invoke_command(
+                "modeling.adopt_definition".into(),
+                serde_json::to_value(params).unwrap(),
+            )
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        json_tool_result(result.get("output").cloned().unwrap_or(result))
     }
 
     #[tool(

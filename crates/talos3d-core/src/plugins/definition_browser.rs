@@ -19,7 +19,7 @@ use crate::{
         command_registry::{
             queue_command_invocation_resource, CommandResult, PendingCommandInvocations,
         },
-        commands::{enqueue_create_boxed_entity, enqueue_create_definition},
+        commands::enqueue_create_boxed_entity,
         cursor::CursorWorldPos,
         definition_authoring::{
             apply_patch_to_draft, blank_definition, preview_registry_for_draft, validate_draft,
@@ -37,8 +37,9 @@ use crate::{
             assembly::{RelationSnapshot, SemanticRelation},
             definition::{
                 Definition, DefinitionId, DefinitionKind, DefinitionLibrary, DefinitionLibraryId,
-                DefinitionLibraryRegistry, DefinitionSnapshot, DefinitionVisibility, OverrideMap,
-                ResolvedParam, SlotMultiplicity, ValueProvenance,
+                DefinitionLibraryRegistry, DefinitionLibraryScope, DefinitionSnapshot,
+                DefinitionVisibility, OverrideMap, ResolvedParam, SlotMultiplicity,
+                ValueProvenance,
             },
             occurrence::{
                 resolve_compound_slot_occurrence_context,
@@ -357,6 +358,8 @@ pub enum DefinitionEditorNode {
 
 #[derive(Resource, Default, Debug, Clone)]
 pub struct DefinitionsWindowState {
+    #[cfg(feature = "model-api")]
+    pub shared_catalog: super::shared_component_browser::CatalogView,
     pub visible: bool,
     pub search: String,
     pub selected_library_id: Option<String>,
@@ -470,8 +473,12 @@ pub fn execute_instantiate_definition(
     let label = optional_string(object, "label");
     let host_mode = optional_string(object, "host_mode").unwrap_or_else(|| "auto".to_string());
 
-    let imported_definition_ids =
-        ensure_definition_available(world, &definition_id, library_id.as_deref())?;
+    let (definition_id, imported_definition_ids) =
+        crate::plugins::definition_adoption::resolve_for_placement(
+            world,
+            &definition_id,
+            library_id.as_deref(),
+        )?;
 
     let selection = capture_definition_selection_context(world);
     let hosted = match host_mode.as_str() {
@@ -1515,6 +1522,10 @@ pub fn draw_definitions_window(
                 .ok()
         };
         ui.horizontal_wrapped(|ui| {
+            #[cfg(feature = "model-api")]
+            if ui.button("Shared library").clicked() {
+                state.shared_catalog.open();
+            }
             if ui.button("New").clicked() {
                 queue_command_invocation_resource(
                     pending,
@@ -1600,6 +1611,16 @@ pub fn draw_definitions_window(
                             selected_preview_registry.as_ref(),
                             &source_definition_ids,
                             selected_library_id.as_deref(),
+                            selected_library_id
+                                .as_ref()
+                                .and_then(|id| libraries.get(&DefinitionLibraryId(id.clone())))
+                                .filter(|lib| lib.scope == DefinitionLibraryScope::SharedRelease)
+                                .and_then(|lib| {
+                                    lib.source_path
+                                        .as_deref()?
+                                        .rsplit_once('@')
+                                        .map(|(_, revision)| revision)
+                                }),
                             definition,
                         );
                     } else {
@@ -1610,6 +1631,8 @@ pub fn draw_definitions_window(
             );
         });
     });
+    #[cfg(feature = "model-api")]
+    super::shared_component_browser::draw(ctx, &mut state.shared_catalog);
     draw_definition_editor(
         ctx,
         contexts,
@@ -1923,6 +1946,7 @@ fn draw_selected_definition_workspace(
     registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     source_definition_ids: &[DefinitionId],
     selected_library_id: Option<&str>,
+    expected_revision: Option<&str>,
     definition: &Definition,
 ) {
     let requires_opening_host = definition_requires_opening_host_definition(definition);
@@ -1940,6 +1964,12 @@ fn draw_selected_definition_workspace(
             draw_definition_action_menu(ui, pending, definition.id.as_str(), selected_library_id);
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(library_id) = selected_library_id {
+                if ui.button("Add to project").on_hover_text("Add this version and its dependencies without placing geometry. Undoable; future library updates do not replace it.").clicked() {
+                    queue_command_invocation_resource(pending, "modeling.adopt_definition",
+                        json!({"library_id":library_id,"definition_id":definition.id.0,"expected_revision":expected_revision}));
+                }
+            }
             if ui.button("Edit").clicked() {
                 queue_open_definition_draft_from_browser(
                     pending,
@@ -5214,63 +5244,6 @@ fn definition_requires_opening_host(world: &World, definition_id: &str) -> Resul
         .definitions()
         .effective_definition(&DefinitionId(definition_id.to_string()))?;
     Ok(definition_requires_opening_host_definition(&definition))
-}
-
-fn ensure_definition_available(
-    world: &mut World,
-    definition_id: &str,
-    library_id: Option<&str>,
-) -> Result<Vec<String>, String> {
-    let def_id = DefinitionId(definition_id.to_string());
-    if world.definitions().get(&def_id).is_some() {
-        return Ok(Vec::new());
-    }
-
-    let library_id = library_id.ok_or_else(|| {
-        format!(
-            "Definition '{}' is not present in the document; provide a library_id",
-            definition_id
-        )
-    })?;
-    let library_id = DefinitionLibraryId(library_id.to_string());
-    let library = world
-        .resource::<DefinitionLibraryRegistry>()
-        .get(&library_id)
-        .cloned()
-        .ok_or_else(|| format!("Definition library '{}' not found", library_id))?;
-    let root_definition = library.get(&def_id).cloned().ok_or_else(|| {
-        format!(
-            "Definition '{}' not found in library '{}'",
-            definition_id, library_id
-        )
-    })?;
-
-    let mut to_import = vec![root_definition];
-    let mut imported = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    while let Some(definition) = to_import.pop() {
-        if !seen.insert(definition.id.clone()) {
-            continue;
-        }
-        if let Some(base_definition_id) = &definition.base_definition_id {
-            if let Some(base_definition) = library.get(base_definition_id).cloned() {
-                to_import.push(base_definition);
-            }
-        }
-        if let Some(compound) = &definition.body.compound {
-            for slot in &compound.child_slots {
-                if let Some(child) = library.get(&slot.definition_id).cloned() {
-                    to_import.push(child);
-                }
-            }
-        }
-        if world.definitions().get(&definition.id).is_none() {
-            imported.push(definition.id.to_string());
-            enqueue_create_definition(world, definition);
-        }
-    }
-    apply_pending_history_commands(world);
-    Ok(imported)
 }
 
 fn build_hosted_occurrence_context(

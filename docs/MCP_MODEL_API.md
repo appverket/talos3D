@@ -2169,3 +2169,35 @@ instances (`TALOS3D_EVALUATION_KNOWLEDGE_CONNECTION`) never use it.
 `assets_installed`, `cache_problems`) and `cache` (`asset_epoch`, `asset_count`,
 `skill_epoch`, `skill_count`, `size_bytes`, `max_bytes`). Any state other than
 `synced` means backend freshness is unverified, not current.
+
+
+### Explicit component adoption
+
+Shared component discovery is independent of the incident that requested a component.
+Use `list_knowledge_assets`, inspect an exact revision with `get_knowledge_asset`,
+and cache it with `install_knowledge_asset`. These operations do not add project
+Definitions or place geometry. `definition.library.list` lists cached libraries;
+`definition.library.get` exposes their content and the admitted shared revision.
+
+Call `definition.adopt` with `library_id`, `definition_id`, and, for shared releases,
+`expected_revision` from discovery. It adds the complete Definition dependency
+closure and provenance as one undoable captured edit plan. The response supplies
+project-local `definition_id` and placement arguments for `definition.instantiate`
+or `definition.instantiate_hosted`. `preview: true` returns an unapplied plan for
+`inspect_edit_plan` and `apply_edit_plan`. Humans use **Definitions → Shared library
+→ Browse components → Add to project**, backed by the same command and plan in
+native and browser builds.
+
+An agent asks for a choice when adopting a component changes unresolved design
+intent; existing task authorization covers necessary matching components. Merely
+finding a release never silently changes a project. Candidates are not releases;
+installation is a runtime cache, adoption is project content, and placement creates
+an occurrence. Existing project copies survive cache updates or withdrawals.
+Pending adoption and redo require their shared revision to remain admitted. A new
+release is an explicit new adoption, never an automatic replacement.
+
+Project-local snapshot identities avoid same-ID collisions and preserve shared
+child Definitions within the adopted revision. Inline project provenance and the
+Definition closure survive save/load; this is snapshot pinning, not a new native
+package format or a substitute for the PDI identity contract. Locally modified
+pins are not silently reused; derive a project variant when changing a component.

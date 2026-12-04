@@ -1,0 +1,289 @@
+use super::*;
+use crate::plugins::{
+    definition_authoring::blank_definition,
+    history::{
+        apply_pending_history_commands_for_test as drain, PendingCommandQueue, SemanticEnforcement,
+    },
+    modeling::definition::{DefinitionDraftStatus, DefinitionLookup, DefinitionSnapshot},
+};
+
+fn world() -> World {
+    let mut world = World::new();
+    world.init_definitions();
+    world.init_resource::<History>();
+    world.init_resource::<PendingCommandQueue>();
+    world.init_resource::<SemanticEnforcement>();
+    world.init_resource::<DefinitionLibraryRegistry>();
+    world
+}
+fn definition(id: &str, base: Option<&str>) -> Definition {
+    let mut d = blank_definition(id);
+    d.id = DefinitionId(id.into());
+    d.base_definition_id = base.map(|v| DefinitionId(v.into()));
+    d
+}
+fn library(world: &mut World, definitions: Vec<Definition>) {
+    world
+        .resource_mut::<DefinitionLibraryRegistry>()
+        .insert(DefinitionLibrary {
+            id: DefinitionLibraryId("test-library".into()),
+            name: "Components".into(),
+            scope: DefinitionLibraryScope::ExternalFile,
+            source_path: None,
+            tags: vec![],
+            definitions: definitions.into_iter().map(|d| (d.id.clone(), d)).collect(),
+            draft_status: DefinitionDraftStatus::Active,
+        });
+}
+fn request(id: &str) -> AdoptionRequest {
+    AdoptionRequest {
+        library_id: "test-library".into(),
+        definition_id: id.into(),
+        expected_revision: None,
+        preview: false,
+    }
+}
+fn metadata(world: &World) -> Option<Value> {
+    world
+        .get_resource::<ProjectExtensions>()
+        .and_then(|e| e.0.get(LOCK_KEY))
+        .cloned()
+}
+
+#[test]
+fn adoption_is_dependency_complete_dry_collision_safe_and_one_undo_step() {
+    let mut w = world();
+    let mut old = definition("root", None);
+    old.name = "Existing project design".into();
+    w.insert_definition(old.clone());
+    library(
+        &mut w,
+        vec![
+            definition("part", None),
+            definition("root", Some("part")),
+            definition("variant", Some("part")),
+        ],
+    );
+    let first = adopt(&mut w, request("root")).unwrap();
+    let id = DefinitionId(first["definition_id"].as_str().unwrap().into());
+    assert_ne!(id.0, "root");
+    assert_eq!(w.definitions().get(&old.id).unwrap().name, old.name);
+    let base = w
+        .definitions()
+        .get(&id)
+        .unwrap()
+        .base_definition_id
+        .clone()
+        .unwrap();
+    assert!(w.definitions().get(&base).is_some());
+    assert_eq!(w.resource::<History>().undo_stack_len(), 1);
+    let saved = metadata(&w);
+    w.resource_mut::<PendingCommandQueue>().queue_undo();
+    drain(&mut w);
+    assert!(w.definitions().get(&id).is_none());
+    assert!(w.definitions().get(&base).is_none());
+    assert!(metadata(&w).is_none());
+    assert_eq!(w.definitions().get(&old.id).unwrap().name, old.name);
+    w.resource_mut::<PendingCommandQueue>().queue_redo();
+    drain(&mut w);
+    assert_eq!(metadata(&w), saved);
+    let second = adopt(&mut w, request("variant")).unwrap();
+    assert_eq!(
+        second["imported_definition_ids"].as_array().unwrap().len(),
+        1
+    );
+    let variant = DefinitionId(second["definition_id"].as_str().unwrap().into());
+    assert_eq!(
+        w.definitions()
+            .get(&variant)
+            .unwrap()
+            .base_definition_id
+            .as_ref(),
+        Some(&base)
+    );
+    let steps = w.resource::<History>().undo_stack_len();
+    assert_eq!(
+        adopt(&mut w, request("root")).unwrap()["state"],
+        "already_added"
+    );
+    assert_eq!(w.resource::<History>().undo_stack_len(), steps);
+    // The pinned closure and inline project metadata survive their persistence encoding.
+    let snapshot: DefinitionSnapshot =
+        serde_json::from_slice(&serde_json::to_vec(&w.definitions().snapshot()).unwrap()).unwrap();
+    assert_eq!(
+        snapshot.get(&variant).unwrap().base_definition_id.as_ref(),
+        Some(&base)
+    );
+}
+
+#[test]
+fn failed_closure_and_forged_release_leave_no_partial_import() {
+    let mut w = world();
+    library(&mut w, vec![definition("root", Some("missing"))]);
+    assert!(adopt(&mut w, request("root")).is_err());
+    assert_eq!(w.definitions().list().len(), 0);
+    assert_eq!(w.resource::<History>().undo_stack_len(), 0);
+    library(
+        &mut w,
+        vec![
+            definition("root", Some("other")),
+            definition("other", Some("root")),
+        ],
+    );
+    assert!(adopt(&mut w, request("root"))
+        .unwrap_err()
+        .contains("Cyclic"));
+    assert_eq!(w.definitions().list().len(), 0);
+    let mut lib = w
+        .resource::<DefinitionLibraryRegistry>()
+        .get(&DefinitionLibraryId("test-library".into()))
+        .unwrap()
+        .clone();
+    lib.scope = DefinitionLibraryScope::SharedRelease;
+    w.resource_mut::<DefinitionLibraryRegistry>().insert(lib);
+    assert!(adopt(&mut w, request("root"))
+        .unwrap_err()
+        .contains("admitted revision"));
+}
+
+#[test]
+fn new_library_content_never_replaces_adopted_definitions_and_preview_is_stale_safe() {
+    let mut w = world();
+    library(&mut w, vec![definition("root", None)]);
+    let first = adopt(&mut w, request("root")).unwrap();
+    let old_id = DefinitionId(first["definition_id"].as_str().unwrap().into());
+    let mut changed = definition("root", None);
+    changed.name = "New release".into();
+    library(&mut w, vec![changed]);
+    let mut preview = request("root");
+    preview.preview = true;
+    let result = adopt(&mut w, preview).unwrap();
+    assert_eq!(result["state"], "preview_only");
+    assert_eq!(w.definitions().list().len(), 1);
+    let plan = authored_edit_plan::PlanId(result["plan_id"].as_str().unwrap().into());
+    // Even a legacy metadata writer without history must invalidate the captured before-state.
+    w.resource_mut::<ProjectExtensions>()
+        .0
+        .insert(LOCK_KEY.into(), json!({"unexpected":{}}));
+    assert!(authored_edit_plan::queue_captured_plan(&mut w, &plan).is_err());
+    assert_eq!(w.definitions().get(&old_id).unwrap().name, "root");
+    let mut exact = request("root");
+    exact.expected_revision = Some("not-admitted".into());
+    assert!(adopt(&mut w, exact)
+        .unwrap_err()
+        .contains("revision changed"));
+}
+
+#[test]
+fn locally_modified_pin_is_not_silently_reused() {
+    let mut w = world();
+    library(&mut w, vec![definition("root", None)]);
+    let first = adopt(&mut w, request("root")).unwrap();
+    let id = DefinitionId(first["definition_id"].as_str().unwrap().into());
+    let mut edited = w.definitions().get(&id).unwrap().clone();
+    edited.name = "Local edit".into();
+    w.insert_definition(edited);
+    assert!(adopt(&mut w, request("root"))
+        .unwrap_err()
+        .contains("edited locally"));
+    assert_eq!(w.definitions().get(&id).unwrap().name, "Local edit");
+}
+
+#[cfg(feature = "model-api")]
+#[test]
+fn shared_component_withdrawal_blocks_preview_and_redo_but_preserves_adopted_project() {
+    use crate::plugins::knowledge_cloud as cloud;
+    use sha2::{Digest, Sha256};
+    let mut w = world();
+    library(
+        &mut w,
+        vec![definition("part", None), definition("root", Some("part"))],
+    );
+    let lib = w
+        .resource::<DefinitionLibraryRegistry>()
+        .get(&DefinitionLibraryId("test-library".into()))
+        .unwrap()
+        .clone();
+    w.resource_mut::<DefinitionLibraryRegistry>()
+        .remove(&lib.id);
+    // Synthetic decoder fixture only, not a publication or functional acceptance.
+    let asset = cloud::Asset {
+        schema: cloud::SCHEMA.into(),
+        id: "test-library".into(),
+        kind: "definition_library.v1".into(),
+        title: "Synthetic unit fixture".into(),
+        description: "Lifecycle regression fixture".into(),
+        element_classes: vec![],
+        path_kind: "definition".into(),
+        required_tool_ids: vec![],
+        payload: serde_json::to_value(lib).unwrap(),
+        applicability: "Unit test only".into(),
+        limitations: vec![],
+        evidence: vec!["Synthetic unit fixture".into()],
+        redistribution_rights: "Original unit fixture".into(),
+        contains_private_context: false,
+    };
+    let bytes = serde_json::to_vec(&asset).unwrap();
+    let revision = hex::encode(Sha256::digest(&bytes));
+    let install = |w: &mut World| {
+        cloud::install(
+            w,
+            cloud::admit_revision(
+                &bytes,
+                "test-library",
+                &revision,
+                &json!("definition_library.v1"),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    install(&mut w);
+    let mut preview = request("root");
+    preview.preview = true;
+    preview.expected_revision = Some(revision.clone());
+    let result = adopt(&mut w, preview).unwrap();
+    let empty = cloud::Index {
+        schema: cloud::SCHEMA.into(),
+        epoch: 2,
+        assets: vec![],
+        withdrawn_asset_ids: vec!["test-library".into()],
+        evaluation_scope: None,
+        released: Some(true),
+    };
+    cloud::reconcile(&mut w, &empty);
+    assert!(authored_edit_plan::queue_captured_plan(
+        &mut w,
+        &authored_edit_plan::PlanId(result["plan_id"].as_str().unwrap().into())
+    )
+    .is_err());
+    install(&mut w);
+    let added = adopt(&mut w, request("root")).unwrap();
+    let id = DefinitionId(added["definition_id"].as_str().unwrap().into());
+    assert_eq!(
+        released_library_for_execution(&w, &id.0).as_deref(),
+        Some("test-library")
+    );
+    let base = w
+        .definitions()
+        .get(&id)
+        .unwrap()
+        .base_definition_id
+        .clone()
+        .unwrap();
+    let original = w.definitions().get(&base).unwrap().clone();
+    let mut edited = original.clone();
+    edited.name = "Project change".into();
+    w.insert_definition(edited);
+    assert!(released_library_for_execution(&w, &id.0).is_none());
+    w.insert_definition(original);
+    cloud::reconcile(&mut w, &empty);
+    assert!(w.definitions().get(&id).is_some());
+    w.resource_mut::<PendingCommandQueue>().queue_undo();
+    drain(&mut w);
+    assert!(w.definitions().get(&id).is_none());
+    w.resource_mut::<PendingCommandQueue>().queue_redo();
+    drain(&mut w);
+    assert!(w.definitions().get(&id).is_none());
+}

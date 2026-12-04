@@ -404,6 +404,7 @@ pub(super) const TOOL_CATEGORIES: &[(&str, ToolCategory)] = &[
     ("definition.explain", ToolCategory::Inspection),
     ("definition.get", ToolCategory::Definitions),
     ("definition.instantiate", ToolCategory::Definitions),
+    ("definition.adopt", ToolCategory::Definitions),
     ("definition.instantiate_hosted", ToolCategory::Definitions),
     ("definition.list", ToolCategory::Definitions),
     // Read-only library discovery is part of ordinary product authoring:
@@ -625,6 +626,7 @@ pub(super) const FOCUSED_AUTHORING_TOOLS: &[&str] = &[
     "definition.get",
     "definition.explain",
     "definition.instantiate",
+    "definition.adopt",
     "definition.instantiate_hosted",
     "definition.library.list",
     "definition.library.get",

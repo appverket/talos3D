@@ -904,6 +904,11 @@ impl Plugin for EguiChromePlugin {
             )
                 .chain(),
         );
+        #[cfg(feature = "model-api")]
+        app.add_systems(
+            Update,
+            crate::plugins::shared_component_browser::update.before(EguiChromeSystems),
+        );
         install_primary_egui_pass(app);
         register_chrome_window_commands(app);
         app.register_viewport_context_command_if(

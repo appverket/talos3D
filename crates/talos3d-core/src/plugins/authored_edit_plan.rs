@@ -1,5 +1,6 @@
 //! ADR-065's transient, immutable mutation carrier. AuthoringScript remains the
 //! durable IR. Presentation borrows captured snapshots; apply never replans.
+pub mod definition_state;
 pub mod dependencies;
 pub mod modifiers;
 pub mod requests;
@@ -66,6 +67,9 @@ pub struct AuthoredEditPlan {
     semantic_intents: SemanticPlan,
     semantic_changes: Vec<semantic_state::Change>,
     source_artifacts: Vec<super::foreign_source::SourceArtifactChange>,
+    definition_changes: Vec<definition_state::DefinitionChange>,
+    extension_changes: Vec<definition_state::ExtensionChange>,
+    library_revisions: Vec<super::refinement::KnowledgeRevisionRef>,
     semantic_refusals: Vec<Value>,
     can_commit: bool,
     /// Content fingerprint, independent of the immutable candidate identity.
@@ -197,6 +201,9 @@ impl AuthoredEditPlan {
             semantic_intents,
             semantic_changes: Vec::new(),
             source_artifacts: Vec::new(),
+            definition_changes: Vec::new(),
+            extension_changes: Vec::new(),
+            library_revisions: Vec::new(),
             semantic_refusals: Vec::new(),
             can_commit,
             digest: String::new(),
@@ -252,6 +259,22 @@ impl AuthoredEditPlan {
         Ok(self)
     }
 
+    /// Capture reusable content and its pinned project provenance atomically.
+    pub fn with_definition_changes(
+        mut self,
+        world: &World,
+        definitions: Vec<definition_state::DefinitionChange>,
+        extensions: Vec<definition_state::ExtensionChange>,
+        library_revisions: Vec<super::refinement::KnowledgeRevisionRef>,
+    ) -> Result<Self, PlanError> {
+        definition_state::validate(world, &definitions, &extensions)?;
+        self.definition_changes = definitions;
+        self.extension_changes = extensions;
+        self.library_revisions = library_revisions;
+        self.refresh_fingerprint()?;
+        Ok(self)
+    }
+
     fn refresh_fingerprint(&mut self) -> Result<(), PlanError> {
         let mut hash = blake3::Hasher::new();
         let metadata = serde_json::to_vec(&json!({
@@ -259,6 +282,8 @@ impl AuthoredEditPlan {
             "context":self.context, "intents":self.semantic_intents,
             "changes":self.semantic_changes, "refusals":self.semantic_refusals,
             "can_commit":self.can_commit,
+            "definitions":self.definition_changes,"project_metadata":self.extension_changes,
+            "library_revisions":self.library_revisions,
             "assets":self.source_artifacts.iter().map(|c|c.manifest()).collect::<Vec<_>>()
         }))
         .map_err(|e| PlanError::InvalidSnapshots(e.to_string()))?;
@@ -300,6 +325,8 @@ impl AuthoredEditPlan {
             "context":self.context,"before":self.before_snapshots.iter().map(BoxedEntity::to_json).collect::<Vec<_>>(),
             "after":self.after_snapshots.iter().map(BoxedEntity::to_json).collect::<Vec<_>>(),
             "semantic_intents":self.semantic_intents,"semantic_changes":self.semantic_changes,
+            "definition_changes":self.definition_changes,"project_metadata_changes":self.extension_changes,
+            "library_revisions":self.library_revisions,
             "source_artifact_changes":self.source_artifacts.iter().map(|c|c.manifest()).collect::<Vec<_>>(),
             "semantic_refusals":self.semantic_refusals,"can_commit":self.can_commit})
     }
@@ -325,6 +352,22 @@ impl AuthoredEditPlan {
         }
         if !self.can_commit {
             return Some(refusal("The captured plan has unresolved refusals."));
+        }
+        if !definition_state::revisions_match(world, &self.library_revisions) {
+            return Some(refusal("The shared component release changed or was withdrawn. Rediscover before adding it."));
+        }
+        if self
+            .definition_changes
+            .iter()
+            .any(|c| !c.matches_before(world))
+            || self
+                .extension_changes
+                .iter()
+                .any(|c| !c.matches_before(world))
+        {
+            return Some(refusal(
+                "The captured reusable content no longer matches the project.",
+            ));
         }
         // Also catch authored changes made by a legacy writer that did not yet
         // advance history. Presentation must restore its transient state first.
@@ -666,12 +709,38 @@ impl EditorCommand for CapturedPlanCommand {
         self.0.preflight(world)
     }
     fn redo_preflight(&self, world: &World) -> Option<Refusal> {
-        dependencies::admission(world, &self.0.context.harness_dependencies)
+        dependencies::admission(world, &self.0.context.harness_dependencies).or_else(|| {
+            (!definition_state::revisions_match(world, &self.0.library_revisions)
+                || self
+                    .0
+                    .definition_changes
+                    .iter()
+                    .any(|c| !c.matches_before(world))
+                || self
+                    .0
+                    .extension_changes
+                    .iter()
+                    .any(|c| !c.matches_before(world)))
+            .then(|| Refusal {
+                violated: None,
+                reason: "Component redo no longer matches the project or admitted release".into(),
+                observed: "Captured Definition and provenance before-state".into(),
+                repair: "Inspect the current project and library, then add the component again."
+                    .into(),
+                contrasts: vec![],
+            })
+        })
     }
     fn semantic_plan(&self, _world: &World) -> SemanticPlan {
         self.0.semantic_intents.clone()
     }
     fn apply(&mut self, world: &mut World) {
+        for change in &self.0.definition_changes {
+            change.apply(world, false);
+        }
+        for change in &self.0.extension_changes {
+            change.apply(world, false);
+        }
         for change in &self.0.source_artifacts {
             change.apply(world, false);
         }
@@ -686,6 +755,12 @@ impl EditorCommand for CapturedPlanCommand {
             change.apply(world, true);
         }
         for change in &self.0.source_artifacts {
+            change.apply(world, true);
+        }
+        for change in self.0.definition_changes.iter().rev() {
+            change.apply(world, true);
+        }
+        for change in self.0.extension_changes.iter().rev() {
             change.apply(world, true);
         }
     }

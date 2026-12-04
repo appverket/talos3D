@@ -7149,7 +7149,17 @@ pub fn handle_get_definition_library(world: &World, library_id: String) -> ApiRe
         .get(&id)
         .ok_or_else(|| format!("Definition library '{library_id}' not found"))?;
 
-    serde_json::to_value(library).map_err(|error| error.to_string())
+    let mut value = serde_json::to_value(library).map_err(|error| error.to_string())?;
+    value["shared_revision"] =
+        serde_json::to_value(crate::plugins::knowledge_cloud::installed_revision(
+            world,
+            "definition_library.v1",
+            &library_id,
+        ))
+        .map_err(|e| e.to_string())?;
+    value["project_adoption"] = json!({"next_tool":"definition.adopt", "library_id":library_id,
+        "notice":"Inspect the component, then add its definition_id explicitly. Adoption pins a project copy and its dependencies in one undo step; placement is separate. Future library releases never silently update project components."});
+    Ok(value)
 }
 
 #[cfg(feature = "model-api")]
@@ -8194,81 +8204,15 @@ fn ensure_definition_available_for_request(
     world: &mut World,
     object: &serde_json::Map<String, Value>,
 ) -> ApiResult<(String, Vec<String>)> {
-    use crate::plugins::commands::enqueue_create_definition;
-    use crate::plugins::modeling::definition::{
-        DefinitionId, DefinitionLibraryId, DefinitionLibraryRegistry,
-    };
-
     let definition_id = object
         .get("definition_id")
-        .and_then(|value| value.as_str())
-        .ok_or_else(|| "Missing 'definition_id'".to_string())?
-        .to_string();
-
-    let mut imported_definition_ids = Vec::new();
-    let needs_import = {
-        let registry = world.definitions();
-        registry.get(&DefinitionId(definition_id.clone())).is_none()
-    };
-
-    if needs_import {
-        let library_id = object
-            .get("library_id")
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| {
-                format!(
-                    "Definition '{}' is not present in the document; provide 'library_id' to import it first",
-                    definition_id
-                )
-            })?;
-        let library_id = DefinitionLibraryId(library_id.to_string());
-        let library = world
-            .resource::<DefinitionLibraryRegistry>()
-            .get(&library_id)
-            .cloned()
-            .ok_or_else(|| format!("Definition library '{}' not found", library_id))?;
-        let root_definition = library
-            .get(&DefinitionId(definition_id.clone()))
-            .cloned()
-            .ok_or_else(|| {
-                format!(
-                    "Definition '{}' not found in library '{}'",
-                    definition_id, library_id
-                )
-            })?;
-
-        let mut to_import = vec![root_definition];
-        let mut seen = std::collections::HashSet::new();
-        while let Some(definition) = to_import.pop() {
-            if !seen.insert(definition.id.clone()) {
-                continue;
-            }
-            if let Some(base_definition_id) = &definition.base_definition_id {
-                if let Some(base_definition) = library.get(base_definition_id).cloned() {
-                    to_import.push(base_definition);
-                }
-            }
-            if let Some(compound) = &definition.body.compound {
-                for slot in &compound.child_slots {
-                    if let Some(child) = library.get(&slot.definition_id).cloned() {
-                        to_import.push(child);
-                    }
-                }
-            }
-
-            let already_present = {
-                let registry = world.definitions();
-                registry.get(&definition.id).is_some()
-            };
-            if !already_present {
-                imported_definition_ids.push(definition.id.to_string());
-                enqueue_create_definition(world, definition);
-            }
-        }
-        flush_model_api_write_pipeline(world);
-    }
-
-    Ok((definition_id, imported_definition_ids))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Missing definition_id".to_string())?;
+    crate::plugins::definition_adoption::resolve_for_placement(
+        world,
+        definition_id,
+        object.get("library_id").and_then(Value::as_str),
+    )
 }
 
 #[cfg(feature = "model-api")]
@@ -8282,6 +8226,8 @@ pub fn handle_instantiate_definition(
     let (definition_id, imported_definition_ids) =
         ensure_definition_available_for_request(world, object)?;
 
+    let mut request = request;
+    request["definition_id"] = json!(definition_id);
     let element_id = handle_place_occurrence(world, request)?;
     Ok(InstantiateDefinitionResult {
         element_id,
@@ -9246,8 +9192,10 @@ pub fn handle_instantiate_hosted_definition(
         .ok_or_else(|| "definition.instantiate_hosted expects a JSON object".to_string())?;
     let (definition_id, imported_definition_ids) =
         ensure_definition_available_for_request(world, object)?;
+    let mut resolved = object.clone();
+    resolved.insert("definition_id".into(), json!(definition_id));
     let (hosted_request, relation_type, host_element_id, relation_parameters) =
-        prepare_hosted_occurrence_request(world, object)?;
+        prepare_hosted_occurrence_request(world, &resolved)?;
 
     let hosted_context: HostedOccurrenceContext = hosted_request
         .get("hosting")
