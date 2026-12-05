@@ -5051,12 +5051,12 @@ fn handle_invoke_command(
     command_id: &str,
     parameters: Value,
 ) -> Result<Value, String> {
-    use crate::plugins::command_registry::{execute_command, CommandResult};
+    use crate::plugins::command_registry::{execute_command_non_interactive, CommandResult};
 
     // Route through the same canonical executor the UI uses, so an MCP
     // `invoke_command` is equivalent to triggering the command from a menu,
-    // toolbar or shortcut.
-    let result: CommandResult = execute_command(world, command_id, &parameters)?;
+    // toolbar or shortcut. No user is present, so choosers are refused.
+    let result: CommandResult = execute_command_non_interactive(world, command_id, &parameters)?;
     flush_model_api_write_pipeline(world);
     serde_json::to_value(result).map_err(|e| e.to_string())
 }

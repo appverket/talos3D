@@ -77,7 +77,7 @@ impl Plugin for DrawingExportPlugin {
                         "Export the current drawing viewport as PNG, or as PDF/SVG/DXF in drafting mode."
                             .to_string(),
                     category: CommandCategory::File,
-                    parameters: None,
+                    parameters: Some(export_path_schema(None)),
                     version: 1,
                     default_shortcut: Some("Ctrl/Cmd+Shift+E".to_string()),
                     icon: Some("icon.export".to_string()),
@@ -98,7 +98,7 @@ impl Plugin for DrawingExportPlugin {
                     label: "Export Drawing as PNG...".to_string(),
                     description: "Export the current drawing viewport as a PNG image.".to_string(),
                     category: CommandCategory::File,
-                    parameters: None,
+                    parameters: Some(export_path_schema(Some(ViewportExportFormat::Raster(image::ImageFormat::Png)))),
                     version: 1,
                     default_shortcut: None,
                     icon: Some("icon.export".to_string()),
@@ -120,7 +120,7 @@ impl Plugin for DrawingExportPlugin {
                         "Export a black-and-white architectural drafting sheet as a PDF document."
                             .to_string(),
                     category: CommandCategory::File,
-                    parameters: None,
+                    parameters: Some(export_path_schema(Some(ViewportExportFormat::Pdf))),
                     version: 1,
                     default_shortcut: None,
                     icon: Some("icon.export".to_string()),
@@ -141,7 +141,7 @@ impl Plugin for DrawingExportPlugin {
                     description: "Export the current drawing viewport as an SVG document."
                         .to_string(),
                     category: CommandCategory::File,
-                    parameters: None,
+                    parameters: Some(export_path_schema(Some(ViewportExportFormat::Svg))),
                     version: 1,
                     default_shortcut: None,
                     icon: Some("icon.export".to_string()),
@@ -160,7 +160,7 @@ impl Plugin for DrawingExportPlugin {
                     description: "Export the current drawing viewport as a DXF file (AC1027)."
                         .to_string(),
                     category: CommandCategory::File,
-                    parameters: None,
+                    parameters: Some(export_path_schema(Some(ViewportExportFormat::Dxf))),
                     version: 1,
                     default_shortcut: None,
                     icon: Some("icon.export".to_string()),
@@ -181,6 +181,19 @@ pub(crate) enum ViewportExportFormat {
     Pdf,
     Svg,
     Dxf,
+}
+
+impl ViewportExportFormat {
+    /// Canonical file extension for this format.
+    pub(crate) fn default_extension(self) -> &'static str {
+        match self {
+            Self::Raster(image::ImageFormat::Png) => "png",
+            Self::Pdf => "pdf",
+            Self::Svg => "svg",
+            Self::Dxf => "dxf",
+            Self::Raster(other) => other.extensions_str().first().copied().unwrap_or("png"),
+        }
+    }
 }
 
 pub(crate) fn pdf_export_available_for_drafting(state: &DraftingWorkspaceState) -> bool {
@@ -1213,61 +1226,113 @@ fn default_export_file_name(
 ) -> String {
     let stem = default_export_file_stem(current_path);
     match preferred_format {
-        Some(ViewportExportFormat::Raster(image::ImageFormat::Png)) => format!("{stem}.png"),
-        Some(ViewportExportFormat::Pdf) => format!("{stem}.pdf"),
-        Some(ViewportExportFormat::Svg) => format!("{stem}.svg"),
-        Some(ViewportExportFormat::Dxf) => format!("{stem}.dxf"),
-        Some(ViewportExportFormat::Raster(other)) => {
-            let extension = other.extensions_str().first().copied().unwrap_or("png");
-            format!("{stem}.{extension}")
-        }
+        Some(format) => format!("{stem}.{}", format.default_extension()),
         None => stem,
     }
 }
 
-fn execute_export_drawing(world: &mut World, _: &Value) -> Result<CommandResult, String> {
-    let Some(path) = export_drawing_now(world)? else {
-        return Ok(CommandResult::empty());
-    };
-    set_export_feedback(world, &path);
-    Ok(CommandResult::empty())
+fn execute_export_drawing(world: &mut World, params: &Value) -> Result<CommandResult, String> {
+    run_export_command(world, params, None)
 }
 
-fn execute_export_drawing_png(world: &mut World, _: &Value) -> Result<CommandResult, String> {
-    let Some(path) = export_drawing_now_with_format(
+fn execute_export_drawing_png(world: &mut World, params: &Value) -> Result<CommandResult, String> {
+    run_export_command(
         world,
+        params,
         Some(ViewportExportFormat::Raster(image::ImageFormat::Png)),
-    )?
-    else {
-        return Ok(CommandResult::empty());
-    };
-    set_export_feedback(world, &path);
-    Ok(CommandResult::empty())
+    )
 }
 
-fn execute_export_drawing_pdf(world: &mut World, _: &Value) -> Result<CommandResult, String> {
-    require_pdf_export_available(world)?;
-    let Some(path) = export_drawing_now_with_format(world, Some(ViewportExportFormat::Pdf))? else {
-        return Ok(CommandResult::empty());
-    };
-    set_export_feedback(world, &path);
-    Ok(CommandResult::empty())
+fn execute_export_drawing_pdf(world: &mut World, params: &Value) -> Result<CommandResult, String> {
+    run_export_command(world, params, Some(ViewportExportFormat::Pdf))
 }
 
-fn execute_export_drawing_svg(world: &mut World, _: &Value) -> Result<CommandResult, String> {
-    let Some(path) = export_drawing_now_with_format(world, Some(ViewportExportFormat::Svg))? else {
-        return Ok(CommandResult::empty());
-    };
-    set_export_feedback(world, &path);
-    Ok(CommandResult::empty())
+fn execute_export_drawing_svg(world: &mut World, params: &Value) -> Result<CommandResult, String> {
+    run_export_command(world, params, Some(ViewportExportFormat::Svg))
 }
 
-fn execute_export_drawing_dxf(world: &mut World, _: &Value) -> Result<CommandResult, String> {
-    let Some(path) = export_drawing_now_with_format(world, Some(ViewportExportFormat::Dxf))? else {
-        return Ok(CommandResult::empty());
+fn execute_export_drawing_dxf(world: &mut World, params: &Value) -> Result<CommandResult, String> {
+    run_export_command(world, params, Some(ViewportExportFormat::Dxf))
+}
+
+/// Error code returned when a non-interactive caller omits the destination.
+pub const EXPORT_PATH_REQUIRED: &str = "path_required";
+
+/// JSON schema shared by every export command: an optional explicit `path`.
+///
+/// The UI omits it and gets a chooser; agents must supply it.
+fn export_path_schema(format: Option<ViewportExportFormat>) -> Value {
+    let description = match format {
+        Some(format) => format!(
+            "Destination file path (.{}). Required when invoked through MCP/model API; \
+             interactive UI invocations omit it and choose in a dialog.",
+            format.default_extension()
+        ),
+        None => "Destination file path; the extension (png, pdf, svg, dxf) selects the format. \
+                 Required when invoked through MCP/model API; interactive UI invocations omit it \
+                 and choose in a dialog."
+            .to_string(),
+    };
+    serde_json::json!({
+        "type": "object",
+        "properties": { "path": { "type": "string", "description": description } }
+    })
+}
+
+/// Shared body of every drawing-export command.
+///
+/// With an explicit `path` the export is written directly (no dialog). Without
+/// one, interactive callers get the native chooser and non-interactive callers
+/// get a structured `path_required` error.
+fn run_export_command(
+    world: &mut World,
+    params: &Value,
+    format: Option<ViewportExportFormat>,
+) -> Result<CommandResult, String> {
+    if matches!(format, Some(ViewportExportFormat::Pdf)) {
+        require_pdf_export_available(world)?;
+    }
+    let explicit = params
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty());
+    let path = match explicit {
+        Some(raw) => {
+            let path = PathBuf::from(raw);
+            let path = match format {
+                Some(format) if path.extension().is_none() => {
+                    path.with_extension(format.default_extension())
+                }
+                _ => path,
+            };
+            if let Some(expected) = format {
+                let actual = viewport_export_format_from_path(&path)?;
+                if actual != expected {
+                    return Err(format!(
+                        "Path '{}' does not match this command's format (.{}).",
+                        path.display(),
+                        expected.default_extension()
+                    ));
+                }
+            }
+            export_drawing_to_path(world, path)?
+        }
+        None if crate::plugins::native_dialog::is_non_interactive(world) => {
+            return Err(format!(
+                "{EXPORT_PATH_REQUIRED}: this export needs an explicit `path` parameter when \
+                 invoked through MCP; no file chooser can be shown"
+            ));
+        }
+        None => match export_drawing_now_with_format(world, format)? {
+            Some(path) => path,
+            None => return Ok(CommandResult::empty()),
+        },
     };
     set_export_feedback(world, &path);
-    Ok(CommandResult::empty())
+    Ok(CommandResult {
+        output: Some(serde_json::json!({ "path": path.to_string_lossy() })),
+        ..CommandResult::empty()
+    })
 }
 
 fn set_export_feedback(world: &mut World, path: &Path) {

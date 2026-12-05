@@ -992,6 +992,26 @@ pub fn execute_command(
     handler(world, preset.as_ref().unwrap_or(parameters))
 }
 
+/// Execute a command for a caller with no user present (MCP/model API).
+///
+/// Identical to [`execute_command`], except that anything that would open a
+/// native dialog fails with a structured error rather than blocking.
+pub fn execute_command_non_interactive(
+    world: &mut World,
+    id: &str,
+    parameters: &Value,
+) -> Result<CommandResult, String> {
+    let already_marked = crate::plugins::native_dialog::is_non_interactive(world);
+    if !already_marked {
+        world.insert_resource(crate::plugins::native_dialog::NonInteractiveInvocation);
+    }
+    let result = execute_command(world, id, parameters);
+    if !already_marked {
+        world.remove_resource::<crate::plugins::native_dialog::NonInteractiveInvocation>();
+    }
+    result
+}
+
 fn execute_pending_commands(world: &mut World) {
     let invocations = std::mem::take(
         &mut world

@@ -17903,3 +17903,187 @@ fn released_asset_discovery_replaces_stale_local_execution_advice() {
 
 #[cfg(feature = "model-api")]
 mod provisional_refinement;
+
+// ---------------------------------------------------------------------------
+// Generic export commands must be agent-invocable without a native chooser.
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "model-api")]
+mod export_command_agent_invocation {
+    use super::*;
+    use crate::{
+        capability_registry::CapabilityRegistry,
+        plugins::{
+            camera::{CameraProjectionMode, OrbitCamera},
+            definition_preview_scene::PreviewOnly,
+            drawing_export::DrawingExportPlugin,
+            identity::ElementId,
+            native_dialog::{has_pending_dialog, is_non_interactive},
+        },
+    };
+    use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology};
+
+    const EXPORT_COMMANDS: [&str; 5] = [
+        "core.export_drawing",
+        "core.export_drawing_png",
+        "core.export_drawing_pdf",
+        "core.export_drawing_svg",
+        "core.export_drawing_dxf",
+    ];
+
+    fn export_world() -> App {
+        let mut app = App::new();
+        let mut registry = CapabilityRegistry::default();
+        registry.register_factory(PrimitiveFactory::<BoxPrimitive>::new());
+        app.insert_resource(registry)
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<DocumentState>()
+            .init_resource::<crate::plugins::drafting::workspace::DraftingWorkspaceState>()
+            .init_resource::<crate::plugins::command_registry::CommandRegistry>()
+            .init_resource::<History>()
+            .init_resource::<PendingCommandQueue>()
+            .init_resource::<ElementIdAllocator>()
+            .add_plugins((crate::plugins::commands::CommandPlugin, DrawingExportPlugin));
+        let world = app.world_mut();
+        world.register_component::<PreviewOnly>();
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[-1.0f32, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
+        );
+        let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        world.spawn((
+            ElementId(1),
+            BoxPrimitive {
+                centre: Vec3::ZERO,
+                half_extents: Vec3::splat(1.0),
+            },
+            ShapeRotation::default(),
+            Mesh3d(handle),
+            GlobalTransform::IDENTITY,
+            Visibility::Visible,
+        ));
+        let orbit = OrbitCamera {
+            projection_mode: CameraProjectionMode::Isometric,
+            radius: 10.0,
+            ..default()
+        };
+        world.spawn((
+            orbit,
+            GlobalTransform::from(Transform::from_xyz(0.0, 0.0, 10.0)),
+            Projection::Orthographic(OrthographicProjection {
+                area: Rect::new(-2.0, -2.0, 2.0, 2.0),
+                ..OrthographicProjection::default_3d()
+            }),
+        ));
+        app
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "talos3d-export-cmd-{}-{}",
+            std::process::id(),
+            name
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    #[test]
+    fn export_commands_declare_path_parameter() {
+        let app = export_world();
+        let schema = app
+            .world()
+            .resource::<crate::plugins::command_registry::CommandRegistry>()
+            .export_schema();
+        let text = serde_json::to_string(&schema).expect("schema serializes");
+        for id in EXPORT_COMMANDS {
+            let entry = schema
+                .as_array()
+                .and_then(|all| all.iter().find(|c| c["id"] == id))
+                .unwrap_or_else(|| panic!("{id} missing from schema: {text}"));
+            assert_eq!(
+                entry["parameters"]["properties"]["path"]["type"], "string",
+                "{id} must declare a string `path` parameter"
+            );
+        }
+    }
+
+    #[test]
+    fn invoke_without_path_returns_structured_error_and_opens_no_dialog() {
+        let mut app = export_world();
+        let world = app.world_mut();
+        for id in EXPORT_COMMANDS {
+            let err = handle_invoke_command(world, id, json!({}))
+                .expect_err("agent invocation without a path must fail");
+            assert!(
+                err.starts_with("path_required") || err.contains("Drafting"),
+                "{id}: unexpected error {err}"
+            );
+            assert!(!has_pending_dialog(world), "{id} opened a chooser");
+            assert!(!is_non_interactive(world), "marker leaked after {id}");
+        }
+        // The generic and non-gated commands must specifically report path_required.
+        for id in ["core.export_drawing", "core.export_drawing_svg"] {
+            let err = handle_invoke_command(world, id, json!({})).expect_err("error");
+            assert!(err.starts_with("path_required"), "{id}: {err}");
+        }
+    }
+
+    #[test]
+    fn invoke_with_path_writes_file_without_dialog() {
+        let mut app = export_world();
+        let world = app.world_mut();
+        let dir = scratch("write");
+        for (id, ext, magic) in [
+            ("core.export_drawing_svg", "svg", "<svg"),
+            ("core.export_drawing_dxf", "dxf", "SECTION"),
+            ("core.export_drawing", "svg", "<svg"),
+        ] {
+            let path = dir.join(format!("{id}.{ext}"));
+            let value = handle_invoke_command(world, id, json!({ "path": path }))
+                .unwrap_or_else(|e| panic!("{id} failed: {e}"));
+            assert_eq!(
+                value["output"]["path"],
+                path.to_string_lossy().as_ref(),
+                "{id} must report the written path"
+            );
+            let body = fs::read_to_string(&path).expect("export file written");
+            assert!(body.contains(magic), "{id}: unexpected content");
+            assert!(!has_pending_dialog(world));
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn explicit_path_must_match_command_format() {
+        let mut app = export_world();
+        let world = app.world_mut();
+        let dir = scratch("mismatch");
+        let path = dir.join("wrong.dxf");
+        let err = handle_invoke_command(world, "core.export_drawing_svg", json!({ "path": path }))
+            .expect_err("format mismatch must be rejected");
+        assert!(err.contains("does not match"), "{err}");
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pdf_path_export_is_still_gated_on_drafting_workspace() {
+        let mut app = export_world();
+        let world = app.world_mut();
+        let dir = scratch("pdf");
+        let err = handle_invoke_command(
+            world,
+            "core.export_drawing_pdf",
+            json!({ "path": dir.join("a.pdf") }),
+        )
+        .expect_err("pdf requires Drafting");
+        assert!(err.contains("Drafting"), "{err}");
+        let _ = fs::remove_dir_all(dir);
+    }
+}

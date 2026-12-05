@@ -14,11 +14,39 @@ type Completion = Box<dyn FnOnce(&mut World, Option<PathBuf>) + Send>;
 #[derive(Resource)]
 struct PendingDialog(Mutex<(DialogFuture, Option<Completion>)>);
 
+/// Marker present while a command is executed on behalf of a non-interactive
+/// caller (MCP/model API). Such callers have no user to answer a chooser, so
+/// anything that would open one must fail fast with a structured error
+/// instead of blocking the request queue.
+#[derive(Resource, Debug, Default)]
+pub struct NonInteractiveInvocation;
+
+/// Error code prefix returned when a non-interactive caller reaches a chooser.
+pub const INTERACTIVE_DIALOG_UNAVAILABLE: &str = "interactive_dialog_unavailable";
+
+/// Whether the current command invocation has no user to answer a dialog.
+#[must_use]
+pub fn is_non_interactive(world: &World) -> bool {
+    world.contains_resource::<NonInteractiveInvocation>()
+}
+
+/// Whether a native chooser is currently pending.
+#[must_use]
+pub fn has_pending_dialog(world: &World) -> bool {
+    world.contains_resource::<PendingDialog>()
+}
+
 pub(crate) fn request(
     world: &mut World,
     future: impl Future<Output = Option<PathBuf>> + Send + 'static,
     completion: impl FnOnce(&mut World, Option<PathBuf>) + Send + 'static,
 ) -> Result<(), String> {
+    if is_non_interactive(world) {
+        return Err(format!(
+            "{INTERACTIVE_DIALOG_UNAVAILABLE}: this command would open a native file chooser; \
+             invoke it with an explicit `path` parameter instead"
+        ));
+    }
     if world.contains_resource::<PendingDialog>() {
         return Err("A file dialog is already open".into());
     }
