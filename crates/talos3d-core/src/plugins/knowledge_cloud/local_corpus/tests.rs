@@ -101,7 +101,9 @@ impl Release {
             .enumerate()
             .map(|(i, a)| {
                 json!({"content_hash":sha(&serde_json::to_vec(a).unwrap()),
-                    "asset":{"id":a.id,"asset_kind":a.kind,"path_kind":a.path_kind},
+                    "asset":{"id":a.id,"artifact_id":format!("knowledge:{}",sha(&serde_json::to_vec(a).unwrap())),
+                        "asset_kind":a.kind,"path_kind":a.path_kind,"title":a.title,
+                        "element_classes":a.element_classes},
                     "sequence":i})
             })
             .collect();
@@ -607,4 +609,174 @@ fn partial_native_release_batch_stays_unavailable_until_reconciled() {
         }),
     );
     assert!(!applying_release(&world));
+}
+
+mod curator_libraries {
+    use super::*;
+    use crate::plugins::{
+        curator_library::{CuratorLibraryLedger, ReleaseLifecycle},
+        definition_authoring::blank_definition,
+        modeling::definition::{
+            DefinitionDraftStatus, DefinitionId, DefinitionLibrary, DefinitionLibraryId,
+            DefinitionLibraryRegistry, DefinitionLibraryScope,
+        },
+    };
+
+    fn library_asset(id: &str, class: &str, name: &str) -> Asset {
+        let mut definition = blank_definition("curated.part");
+        definition.id = DefinitionId("curated.part".into());
+        definition.name = name.into();
+        let library = DefinitionLibrary {
+            id: DefinitionLibraryId(id.into()),
+            name: name.into(),
+            scope: DefinitionLibraryScope::ExternalFile,
+            source_path: None,
+            tags: vec![],
+            definitions: [(definition.id.clone(), definition)].into_iter().collect(),
+            draft_status: DefinitionDraftStatus::Active,
+        };
+        let mut asset = asset(
+            id,
+            "definition_library.v1",
+            "definition",
+            serde_json::to_value(library).unwrap(),
+        );
+        asset.element_classes = vec![class.into()];
+        asset
+    }
+    fn lib_release(epoch: i64, assets: Vec<Asset>) -> Release {
+        Release {
+            epoch,
+            assets,
+            skills: vec![],
+        }
+    }
+    fn info(
+        world: &World,
+        id: &str,
+    ) -> Option<crate::plugins::modeling::definition::CuratorReleaseInfo> {
+        world
+            .resource::<DefinitionLibraryRegistry>()
+            .curator_release(&DefinitionLibraryId(id.into()))
+            .cloned()
+    }
+    fn listed(world: &World, id: &str) -> bool {
+        world
+            .resource::<DefinitionLibraryRegistry>()
+            .get(&DefinitionLibraryId(id.into()))
+            .is_some()
+    }
+
+    #[test]
+    fn released_library_is_listed_with_provenance_and_survives_restart_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let signer = key(1);
+        let conn = connection("http://127.0.0.1:9", &signer);
+        let rel = lib_release(
+            1,
+            vec![library_asset("curated.lib", "window", "Curated windows")],
+        );
+        seed_cache(root.path(), &conn, &signer, &rel);
+
+        let mut app = start_app(root.path(), conn.clone());
+        app.update();
+        let first = info(app.world(), "curated.lib").expect("projected provenance");
+        assert_eq!(first.element_classes, vec!["window".to_string()]);
+        assert_eq!(first.title.as_deref(), Some("Synthetic"));
+        assert!(first
+            .artifact_id
+            .as_deref()
+            .is_some_and(|a| a.starts_with("knowledge:")));
+        assert_eq!(
+            first.revision,
+            sha(&serde_json::to_vec(&rel.assets[0]).unwrap())
+        );
+        // The ledger reached disk beside the verified cache.
+        app.update();
+        drop(app);
+
+        // Restart, later: same revision keeps its first-seen time.
+        std::thread::sleep(Duration::from_millis(1100));
+        let mut app = start_app(root.path(), conn);
+        app.update();
+        let again = info(app.world(), "curated.lib").unwrap();
+        assert_eq!(again.first_seen_unix, first.first_seen_unix);
+        assert!(listed(app.world(), "curated.lib"));
+    }
+
+    #[test]
+    fn redelivery_is_idempotent_and_new_revision_restarts_lineage() {
+        let root = tempfile::tempdir().unwrap();
+        let signer = key(1);
+        let (url, routes) = serve();
+        let conn = connection(&url, &signer);
+        let one = lib_release(1, vec![library_asset("curated.lib", "window", "v1")]);
+        publish(&routes, &signer, &one);
+        let mut h = harness(root.path(), &conn);
+        let mut world = World::new();
+        block_on(h.worker.sync_once()).unwrap();
+        let update = h.updates.try_recv().expect("a sync update");
+        apply_update(
+            &mut world,
+            &h.corpus,
+            update.changed.clone(),
+            Some(update.index.clone()),
+        );
+        crate::plugins::curator_library::project(&mut world);
+        let first = info(&world, "curated.lib").unwrap();
+        let gen_before = world.resource::<CuratorLibraryLedger>().generation();
+
+        // The same release delivered again changes nothing.
+        apply_update(&mut world, &h.corpus, update.changed, Some(update.index));
+        crate::plugins::curator_library::project(&mut world);
+        assert_eq!(info(&world, "curated.lib").unwrap(), first);
+        assert_eq!(
+            world.resource::<CuratorLibraryLedger>().generation(),
+            gen_before
+        );
+
+        // A newer revision replaces it and gets its own lineage.
+        let two = lib_release(2, vec![library_asset("curated.lib", "window", "v2")]);
+        publish(&routes, &signer, &two);
+        block_on(h.worker.sync_once()).unwrap();
+        apply(&mut world, &h);
+        crate::plugins::curator_library::project(&mut world);
+        let second = info(&world, "curated.lib").unwrap();
+        assert_ne!(second.revision, first.revision);
+        assert_eq!(
+            world.resource::<DefinitionLibraryRegistry>().list().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn withdrawn_release_leaves_the_library_and_is_recorded_withdrawn() {
+        let root = tempfile::tempdir().unwrap();
+        let signer = key(1);
+        let (url, routes) = serve();
+        let conn = connection(&url, &signer);
+        publish(
+            &routes,
+            &signer,
+            &lib_release(1, vec![library_asset("curated.lib", "window", "v1")]),
+        );
+        let mut h = harness(root.path(), &conn);
+        let mut world = World::new();
+        block_on(h.worker.sync_once()).unwrap();
+        apply(&mut world, &h);
+        assert!(listed(&world, "curated.lib"));
+
+        publish(&routes, &signer, &lib_release(2, vec![]));
+        block_on(h.worker.sync_once()).unwrap();
+        apply(&mut world, &h);
+        crate::plugins::curator_library::project(&mut world);
+        assert!(!listed(&world, "curated.lib"));
+        assert!(info(&world, "curated.lib").is_none());
+        assert_eq!(
+            world
+                .resource::<CuratorLibraryLedger>()
+                .lifecycle("curated.lib"),
+            Some(ReleaseLifecycle::Withdrawn)
+        );
+    }
 }

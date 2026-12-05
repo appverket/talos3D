@@ -6866,6 +6866,7 @@ fn definition_library_to_entry(
         scope: summary.scope,
         definition_count: summary.definition_count,
         source_path: summary.source_path,
+        curator_release: None,
     }
 }
 
@@ -7163,11 +7164,14 @@ pub fn handle_get_definition(world: &World, definition_id: String) -> ApiResult<
 pub fn handle_list_definition_libraries(world: &World) -> Vec<DefinitionLibraryEntry> {
     use crate::plugins::modeling::definition::DefinitionLibraryRegistry;
 
-    world
-        .resource::<DefinitionLibraryRegistry>()
+    let registry = world.resource::<DefinitionLibraryRegistry>();
+    registry
         .list()
         .into_iter()
-        .map(definition_library_to_entry)
+        .map(|library| DefinitionLibraryEntry {
+            curator_release: registry.curator_release(&library.id).cloned(),
+            ..definition_library_to_entry(library)
+        })
         .collect()
 }
 
@@ -7189,6 +7193,12 @@ pub fn handle_get_definition_library(world: &World, library_id: String) -> ApiRe
             &library_id,
         ))
         .map_err(|e| e.to_string())?;
+    value["curator_release"] = serde_json::to_value(
+        world
+            .resource::<DefinitionLibraryRegistry>()
+            .curator_release(&id),
+    )
+    .map_err(|e| e.to_string())?;
     value["project_adoption"] = json!({"next_tool":"definition.adopt", "library_id":library_id,
         "notice":"Inspect the component, then add its definition_id explicitly. Adoption pins a project copy and its dependencies in one undo step; placement is separate. Future library releases never silently update project components."});
     Ok(value)
@@ -15579,23 +15589,33 @@ pub fn handle_discover_curated_paths(
                             resolver.insert(definition.clone());
                         }
 
+                        let curator_release = registry.curator_release(&library.id);
+                        // A release declares the element classes it serves; those
+                        // are part of what discovery matches, like names and ids.
+                        let declared: Vec<&str> = curator_release
+                            .map(|info| {
+                                info.element_classes
+                                    .iter()
+                                    .map(String::as_str)
+                                    .chain(info.title.as_deref())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
                         for definition in library.definitions.values() {
                             if !definition.visibility.is_public() {
                                 continue;
                             }
                             let definition_kind = format!("{:?}", definition.definition_kind);
                             if !request.element_class.as_deref().is_none_or(|needle| {
-                                curated_path_text_matches(
-            world,
-                                    needle,
-                                    &[
-                                        library.id.0.as_str(),
-                                        &library.name,
-                                        definition.id.as_str(),
-                                        &definition.name,
-                                        &definition_kind,
-                                    ],
-                                )
+                                let mut texts = vec![
+                                    library.id.0.as_str(),
+                                    library.name.as_str(),
+                                    definition.id.as_str(),
+                                    definition.name.as_str(),
+                                    definition_kind.as_str(),
+                                ];
+                                texts.extend(declared.iter().copied());
+                                curated_path_text_matches(world, needle, &texts)
                             }) {
                                 continue;
                             }
@@ -15631,6 +15651,7 @@ pub fn handle_discover_curated_paths(
                                 instantiate_tool,
                                 required_profile: None,
                                 how_to_instantiate,
+                                curator_release: curator_release.cloned(),
                             });
                         }
                     }

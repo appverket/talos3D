@@ -46,6 +46,13 @@ pub struct AdmittedAsset {
     revision: String,
     scope_sha256: Option<String>,
 }
+impl AdmittedAsset {
+    /// Content hash of the admitted revision.
+    #[must_use]
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+}
 #[derive(Resource, Default)]
 pub struct InstalledAssets(BTreeMap<String, InstalledAsset>);
 #[derive(Clone)]
@@ -970,12 +977,41 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
                 definition
                     .validate_with(|dependency| library.definitions.contains_key(dependency))?;
             }
+            {
+                use super::curator_library::{
+                    admission, ReleaseAdmission, ReleasedLibraryCandidate,
+                };
+                let definition_ids: Vec<&str> =
+                    library.definitions.keys().map(|d| d.0.as_str()).collect();
+                match admission(
+                    world,
+                    &ReleasedLibraryCandidate {
+                        library_id: &a.id,
+                        revision: &admitted.revision,
+                        definition_ids: &definition_ids,
+                    },
+                ) {
+                    ReleaseAdmission::Admit => {}
+                    ReleaseAdmission::HoldForApproval => {
+                        return Err("Release is held until the user approves it".into())
+                    }
+                    ReleaseAdmission::Reject(reason) => return Err(reason),
+                }
+            }
             library.scope = DefinitionLibraryScope::SharedRelease;
             library.source_path = Some(format!("corpus:{}@{}", a.id, admitted.revision));
             world.init_resource::<DefinitionLibraryRegistry>();
             world
                 .resource_mut::<DefinitionLibraryRegistry>()
                 .insert(library);
+            world.init_resource::<super::curator_library::CuratorLibraryLedger>();
+            world
+                .resource_mut::<super::curator_library::CuratorLibraryLedger>()
+                .record_installed(
+                    &a.id,
+                    &admitted.revision,
+                    super::curator_library::now_unix(),
+                );
             a.id.clone()
         }
         "recipe.v1" => {
@@ -1175,7 +1211,59 @@ pub fn retain_session_libraries(
             && target.get(&library.id).is_none()
         {
             target.insert(library.clone());
+            target
+                .set_curator_release(&library.id, libraries.curator_release(&library.id).cloned());
         }
+    }
+}
+
+/// Record the public metadata a signed index declares for each released
+/// Definition library (artifact id, title, element classes). Hosts call this
+/// for every verified index, including the cached one at startup.
+pub fn note_release_index(world: &mut World, index: &Index) {
+    use super::curator_library::{CuratorLibraryLedger, IndexMeta};
+    let metas = index
+        .assets
+        .iter()
+        .filter(|e| e.asset["asset_kind"] == "definition_library.v1")
+        .filter_map(|e| {
+            let id = e.asset["id"].as_str()?;
+            Some((
+                id.to_owned(),
+                IndexMeta {
+                    revision: e.content_hash.clone(),
+                    artifact_id: e.asset["artifact_id"].as_str().map(str::to_owned),
+                    title: e.asset["title"].as_str().map(str::to_owned),
+                    element_classes: e.asset["element_classes"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|c| c.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                },
+            ))
+        })
+        .collect();
+    world.init_resource::<CuratorLibraryLedger>();
+    world
+        .resource_mut::<CuratorLibraryLedger>()
+        .note_index(metas);
+}
+
+/// Remove an installed released library whose exact revision the signed
+/// manifest withdrew. The next verified index keeps it from returning.
+pub(crate) fn withdraw_library(world: &mut World, library_id: &str) {
+    if let Some(mut registry) =
+        world.get_resource_mut::<super::modeling::definition::DefinitionLibraryRegistry>()
+    {
+        registry.remove(&super::modeling::definition::DefinitionLibraryId(
+            library_id.to_owned(),
+        ));
+    }
+    if let Some(mut installed) = world.get_resource_mut::<InstalledAssets>() {
+        installed.0.remove(library_id);
     }
 }
 
@@ -1194,7 +1282,21 @@ pub fn reconcile(world: &mut World, index: &Index) -> Value {
                 .collect()
         })
         .unwrap_or_default();
+    note_release_index(world, index);
     for (id, a) in &removed {
+        if a.kind == "definition_library.v1" {
+            world.init_resource::<super::curator_library::CuratorLibraryLedger>();
+            world
+                .resource_mut::<super::curator_library::CuratorLibraryLedger>()
+                .record_removed(
+                    id,
+                    &a.revision,
+                    // Gone without a replacement revision is a withdrawal.
+                    index.withdrawn_asset_ids.iter().any(|w| w == id)
+                        || !index.assets.iter().any(|e| e.asset["id"] == id.as_str()),
+                    super::curator_library::now_unix(),
+                );
+        }
         match a.kind.as_str() {
             "parametric_type.v1" => {
                 if let Some(mut r) =

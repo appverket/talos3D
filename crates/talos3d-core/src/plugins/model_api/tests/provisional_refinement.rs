@@ -922,3 +922,103 @@ fn a_higher_state_revision_is_accepted_and_a_changed_hosting_interface_is_not() 
     let error = continuation::upgrade(&mut w, upgrade_request(&key, &r2, false)).unwrap_err();
     assert!(error.contains("Hosting interface changed"), "{error}");
 }
+
+mod curator_released_libraries {
+    use super::*;
+    use crate::plugins::{
+        curation::{CurationReleaseStore, ReleaseArtifact, ReleaseManifest, RELEASE_SCHEMA},
+        curator_library,
+    };
+
+    fn index(revision: &str) -> cloud::Index {
+        cloud::Index {
+            schema: cloud::SCHEMA.into(),
+            epoch: 1,
+            assets: vec![cloud::IndexEntry {
+                content_hash: revision.into(),
+                asset: json!({"id":"unit-library","artifact_id":"knowledge:unit",
+                    "asset_kind":"definition_library.v1","title":"Curated windows",
+                    "element_classes":["curated_window_zz"]}),
+                sequence: 1,
+            }],
+            withdrawn_asset_ids: vec![],
+            evaluation_scope: None,
+            released: None,
+        }
+    }
+    fn manifest(sequence: u64, revision: &str, withdrawn: bool) -> ReleaseManifest {
+        ReleaseManifest {
+            schema: RELEASE_SCHEMA.into(),
+            sequence,
+            releases: vec![ReleaseArtifact {
+                runtime_required: false,
+                artifact_id: "knowledge:unit".into(),
+                revision: revision.into(),
+                remedy_keys: vec![serde_json::from_value(
+                    json!({"element_class":"curated_window_zz","gap_kind":"missing_knowledge"}),
+                )
+                .unwrap()],
+                required_tool_ids: vec![],
+                withdrawn,
+                refresh_required: withdrawn,
+            }],
+        }
+    }
+    fn discover(w: &World) -> Vec<DefinitionPathInfo> {
+        handle_discover_curated_paths(
+            w,
+            serde_json::from_value(
+                json!({"path_kind":"definition","element_class":"curated_window_zz"}),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .definition_assets
+    }
+
+    #[test]
+    fn released_library_is_discoverable_by_declared_class_with_lineage_and_withdrawal_removes_it() {
+        let mut w = init_model_api_test_world();
+        let revision = release_library(&mut w, "unit-library", "", false, |_| {});
+        w.init_resource::<CurationReleaseStore>();
+        // Before the library is known to be a curator release nothing marks it.
+        assert!(discover(&w).is_empty());
+
+        cloud::note_release_index(&mut w, &index(&revision));
+        w.resource::<CurationReleaseStore>()
+            .accept(manifest(7, &revision, false))
+            .unwrap();
+        curator_library::project(&mut w);
+
+        let listed = handle_list_definition_libraries(&w)
+            .into_iter()
+            .find(|l| l.library_id == "unit-library")
+            .unwrap();
+        let release = listed.curator_release.expect("MCP marks the release");
+        assert_eq!(release.revision, revision);
+        assert_eq!(release.release_sequence, Some(7));
+        assert_eq!(release.remedies.len(), 1);
+
+        let found = discover(&w);
+        assert!(!found.is_empty(), "declared element class drives discovery");
+        assert!(found.iter().all(|p| p.library_id == "unit-library"
+            && p.curator_release
+                .as_ref()
+                .is_some_and(|r| r.revision == revision)));
+        assert_eq!(
+            handle_get_definition_library(&w, "unit-library".into()).unwrap()["curator_release"]
+                ["revision"],
+            json!(revision)
+        );
+
+        // A signed withdrawal of exactly this revision removes it everywhere.
+        w.resource::<CurationReleaseStore>()
+            .accept(manifest(8, &revision, true))
+            .unwrap();
+        curator_library::project(&mut w);
+        assert!(handle_list_definition_libraries(&w)
+            .iter()
+            .all(|l| l.library_id != "unit-library"));
+        assert!(discover(&w).is_empty());
+    }
+}

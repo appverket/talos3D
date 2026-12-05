@@ -10,6 +10,8 @@ pub struct BundledDefinitionLibrariesPlugin;
 
 impl Plugin for BundledDefinitionLibrariesPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(feature = "model-api")]
+        super::curator_library::ensure_plugin(app);
         app.init_resource::<BundledDefinitionLibraryProviderRegistry>()
             .add_systems(Startup, seed_bundled_definition_libraries);
     }

@@ -5754,6 +5754,9 @@ pub struct DefinitionPathInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_profile: Option<String>,
     pub how_to_instantiate: String,
+    /// Present when this Definition came from a curator release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curator_release: Option<crate::plugins::modeling::definition::CuratorReleaseInfo>,
 }
 
 #[cfg(feature = "model-api")]
