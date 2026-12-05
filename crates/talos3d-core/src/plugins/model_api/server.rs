@@ -8868,7 +8868,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "ux_press_key",
-        description = "Queue a key press and release through the live Bevy input path. Supports letters, digits, KeyG/Digit1-style names, period, minus, Tab, Escape, Delete, Backspace, Enter, ShiftLeft, and ShiftRight."
+        description = "Queue a key press and release through the live Bevy input path. Supports letters (case is preserved; uppercase and shifted symbols are sent with Shift held), digits, KeyG/Digit1-style names, period, minus, space, Tab, Escape, Delete, Backspace, Enter, ShiftLeft, and ShiftRight."
     )]
     pub(super) async fn ux_press_key_tool(
         &self,

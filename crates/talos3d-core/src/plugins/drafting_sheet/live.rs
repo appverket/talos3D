@@ -268,7 +268,13 @@ impl Plugin for DrawingSceneLivePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DrawingSceneLiveCache>()
             .init_gizmo_group::<DrawingSceneGizmos>()
-            .add_systems(Startup, configure_drawing_scene_gizmos)
+            .add_systems(
+                Startup,
+                (
+                    configure_drawing_scene_gizmos,
+                    super::font::install_drafting_text_font,
+                ),
+            )
             .add_systems(
                 PostUpdate,
                 (
@@ -592,6 +598,11 @@ fn sync_live_text_entities(world: &mut World, scene: Option<&DrawingScene>) -> u
         std::mem::take(&mut cache.text_entities)
     };
 
+    // Resolved once at startup; attached only on scene rebuild, never per frame.
+    let text_font_source = world
+        .get_resource::<super::font::DraftingTextFont>()
+        .map(|font| font.0.clone())
+        .unwrap_or_default();
     let mut next_entities = Vec::with_capacity(specs.len());
     for spec in specs {
         let entity = existing_entities
@@ -608,6 +619,7 @@ fn sync_live_text_entities(world: &mut World, scene: Option<&DrawingScene>) -> u
             Text::new(spec.content),
             TextLayout::default().with_no_wrap(),
             TextFont {
+                font: text_font_source.clone(),
                 font_size: FontSize::Px(spec.font_size_px),
                 ..default()
             },

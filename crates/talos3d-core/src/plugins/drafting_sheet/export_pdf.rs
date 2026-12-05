@@ -106,7 +106,7 @@ pub fn sheet_to_pdf(sheet: &DraftingSheet) -> Vec<u8> {
         &mut out,
         &mut offsets,
         4,
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
     );
     let stream_hdr = format!("<< /Length {} >>\nstream\n", content.len());
     offsets.push(out.len());
@@ -284,11 +284,27 @@ fn pdf_escape_text(s: &str) -> String {
             '(' => out.push_str("\\("),
             ')' => out.push_str("\\)"),
             '\\' => out.push_str("\\\\"),
-            c if c.is_ascii() => out.push(c),
-            c => out.push_str(&format!("\\{:03o}", c as u32 & 0xff)),
+            c if c.is_ascii() && !c.is_ascii_control() => out.push(c),
+            c => out.push_str(&format!("\\{:03o}", winansi_byte(c))),
         }
     }
     out
+}
+
+/// Map a character to its WinAnsi (CP1252) code for the standard Helvetica
+/// font. Latin-1 characters (`²`, `³`, `°`, `±`, `×`, `µ`) share their code
+/// points. `∅` has no WinAnsi glyph, so it uses `Ø` (the conventional
+/// drafting diameter stand-in); anything else becomes `?` instead of being
+/// truncated to an unrelated byte.
+fn winansi_byte(c: char) -> u8 {
+    match c {
+        '\u{2205}' | '\u{2300}' => 0xD8,
+        '\u{20AC}' => 0x80,
+        '\u{2013}' => 0x96,
+        '\u{2014}' => 0x97,
+        c if (c as u32) < 0x100 && !c.is_control() => c as u32 as u8,
+        _ => b'?',
+    }
 }
 
 #[cfg(test)]
@@ -370,5 +386,26 @@ mod tests {
         assert!(text.contains("0.000 0.000 0.000 RG"));
         assert!(text.contains("0.000 0.000 0.000 rg"));
         assert!(!text.contains("0.290 0.290 0.290"));
+    }
+
+    #[test]
+    fn pdf_encodes_drafting_glyphs_in_winansi() {
+        let sheet = crate::plugins::drafting_sheet::font::drafting_glyph_sheet();
+        let bytes = sheet_to_pdf(&sheet);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            text.contains("/Encoding /WinAnsiEncoding"),
+            "font must declare WinAnsi"
+        );
+        // m + U+00B2 -> octal 262; then 2,3 superscripts, degree, plus-minus,
+        // multiplication, diameter stand-in (O-slash 0xD8), micro.
+        assert!(
+            text.contains("m\\262"),
+            "superscript two must be code 0xB2: {text}"
+        );
+        assert!(
+            text.contains("\\262\\263\\260\\261\\327\\330\\265"),
+            "{text}"
+        );
     }
 }

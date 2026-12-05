@@ -391,21 +391,61 @@ pub fn enqueue_press_key(
     request: UxPressKeyRequest,
 ) -> Result<UxInputResult, String> {
     let (key_code, logical_key) = parse_key_code(&request.key_code)?;
-    enqueue_steps(
-        world,
-        vec![
-            UxStepAction::Key {
-                key_code,
-                logical_key: logical_key.clone(),
-                state: ButtonState::Pressed,
-            },
-            UxStepAction::Key {
-                key_code,
-                logical_key,
-                state: ButtonState::Released,
-            },
-        ],
-    )
+    let press = |state| UxStepAction::Key {
+        key_code,
+        logical_key: logical_key.clone(),
+        state,
+    };
+    let mut actions = vec![press(ButtonState::Pressed), press(ButtonState::Released)];
+    if requires_shift(&logical_key) {
+        // A shifted character reaches the app the way a real keyboard delivers
+        // it: Shift down, the character (already carrying its case in
+        // `logical_key`/`text`), Shift up. Modifier consumers such as the
+        // egui modifier state therefore agree with the typed text.
+        let shift = |state| UxStepAction::Key {
+            key_code: KeyCode::ShiftLeft,
+            logical_key: Key::Shift,
+            state,
+        };
+        actions.insert(0, shift(ButtonState::Pressed));
+        actions.push(shift(ButtonState::Released));
+    }
+    enqueue_steps(world, actions)
+}
+
+/// Whether typing this logical key on a US layout needs Shift held.
+fn requires_shift(key: &Key) -> bool {
+    let Key::Character(value) = key else {
+        return false;
+    };
+    let mut chars = value.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) => ch.is_ascii_uppercase() || shifted_symbol_base(ch).is_some(),
+        _ => false,
+    }
+}
+
+/// US-layout shifted symbols and the unshifted physical key that produces them.
+fn shifted_symbol_base(ch: char) -> Option<char> {
+    Some(match ch {
+        '!' => '1',
+        '@' => '2',
+        '#' => '3',
+        '$' => '4',
+        '%' => '5',
+        '^' => '6',
+        '&' => '7',
+        '(' => '9',
+        ')' => '0',
+        '_' => '-',
+        '+' => '=',
+        ':' => ';',
+        '"' => '\'',
+        '<' => ',',
+        '>' => '.',
+        '?' => '/',
+        _ => return None,
+    })
 }
 
 pub fn observe_ux(world: &mut World) -> Result<UxHarnessSnapshot, String> {
@@ -693,18 +733,19 @@ fn parse_mouse_button(value: Option<&str>) -> Result<MouseButton, String> {
 }
 
 fn parse_key_code(value: &str) -> Result<(KeyCode, Key), String> {
-    let normalized = value.trim();
+    let normalized = if value == " " { value } else { value.trim() };
+    if normalized == " " {
+        return Ok((KeyCode::Space, Key::Space));
+    }
     if normalized.len() == 1 {
         let ch = normalized
             .chars()
             .next()
             .expect("one-character key string has a char");
-        return key_code_for_character(ch).map(|key_code| {
-            (
-                key_code,
-                Key::Character(ch.to_ascii_lowercase().to_string().into()),
-            )
-        });
+        // The logical key keeps the requested case: egui builds typed text from
+        // it, so lowercasing here made capitals and shifted symbols unreachable.
+        return key_code_for_character(ch)
+            .map(|key_code| (key_code, Key::Character(ch.to_string().into())));
     }
     match normalized.to_ascii_lowercase().as_str() {
         value if value.starts_with("digit") && value.len() == 6 => {
@@ -757,7 +798,15 @@ fn key_code_for_character(ch: char) -> Result<KeyCode, String> {
         '/' => Ok(KeyCode::Slash),
         '.' => Ok(KeyCode::Period),
         '-' => Ok(KeyCode::Minus),
-        _ => key_code_for_letter(ch),
+        ',' => Ok(KeyCode::Comma),
+        '=' => Ok(KeyCode::Equal),
+        ';' => Ok(KeyCode::Semicolon),
+        '\'' => Ok(KeyCode::Quote),
+        '\\' => Ok(KeyCode::Backslash),
+        _ => match shifted_symbol_base(ch) {
+            Some(base) => key_code_for_character(base),
+            None => key_code_for_letter(ch),
+        },
     }
 }
 
@@ -1020,5 +1069,64 @@ mod tests {
             app.world().resource::<ModalPhaseReleaseObserved>().0,
             "the one-frame release edge must be visible to modal confirmation"
         );
+    }
+
+    /// Text exactly as egui derives it from keyboard messages: `bevy_egui`
+    /// emits `Event::Text(logical_key)` for each pressed `Key::Character`.
+    fn egui_text(events: &[KeyboardInput]) -> String {
+        events
+            .iter()
+            .filter(|event| event.state.is_pressed())
+            .filter_map(|event| match &event.logical_key {
+                Key::Character(value) => Some(value.to_string()),
+                Key::Space => Some(" ".into()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn typed_characters_keep_case_and_shifted_symbols() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Messages<KeyboardInput>>()
+            .add_plugins(UxHarnessPlugin);
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        let mut typed = String::new();
+        let mut cursor = app
+            .world()
+            .resource::<Messages<KeyboardInput>>()
+            .get_cursor();
+        for ch in "Studio A_1 (B)".chars() {
+            enqueue_press_key(
+                app.world_mut(),
+                UxPressKeyRequest {
+                    key_code: ch.to_string(),
+                },
+            )
+            .expect("character key should enqueue");
+            let mut frames = 0;
+            while !app.world().resource::<UxHarnessState>().steps.is_empty() && frames < 16 {
+                app.update();
+                let messages = app.world().resource::<Messages<KeyboardInput>>();
+                let frame: Vec<KeyboardInput> = cursor.read(messages).cloned().collect();
+                typed.push_str(&egui_text(&frame));
+                frames += 1;
+            }
+        }
+        assert_eq!(typed, "Studio A_1 (B)");
+    }
+
+    #[test]
+    fn shifted_characters_are_resolved_to_physical_keys() {
+        assert!(requires_shift(&Key::Character("S".into())));
+        assert!(requires_shift(&Key::Character("(".into())));
+        assert!(!requires_shift(&Key::Character("s".into())));
+        assert!(!requires_shift(&Key::Character("1".into())));
+        let (code, key) = parse_key_code("S").expect("parses");
+        assert_eq!(code, KeyCode::KeyS);
+        assert_eq!(key, Key::Character("S".into()));
+        let (code, _) = parse_key_code("(").expect("parses");
+        assert_eq!(code, KeyCode::Digit9);
     }
 }

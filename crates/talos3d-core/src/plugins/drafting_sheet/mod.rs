@@ -28,6 +28,7 @@ pub mod export_pdf;
 pub mod export_png;
 pub mod export_receipt;
 pub mod export_svg;
+pub mod font;
 pub mod live;
 pub mod preview;
 pub mod scene;

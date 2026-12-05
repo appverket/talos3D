@@ -376,6 +376,19 @@ mod tests {
     }
 
     #[test]
+    fn svg_keeps_drafting_glyphs_as_utf8() {
+        let sheet = crate::plugins::drafting_sheet::font::drafting_glyph_sheet();
+        let svg = String::from_utf8(sheet_to_svg(&sheet)).expect("SVG is valid UTF-8");
+        assert!(
+            svg.contains("m\u{b2}"),
+            "superscript two must survive: {svg}"
+        );
+        for ch in crate::plugins::drafting_sheet::font::DRAFTING_GLYPHS.chars() {
+            assert!(svg.contains(ch), "SVG lost U+{:04X}", ch as u32);
+        }
+    }
+
+    #[test]
     fn scale_appears_in_title() {
         let svg = String::from_utf8(sheet_to_svg(&tiny_sheet())).unwrap();
         assert!(svg.contains("1:50"));

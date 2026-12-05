@@ -66,4 +66,15 @@ mod tests {
         // Coordinates must appear in millimetres, not some scaled value.
         assert!(text.contains("100.0"));
     }
+
+    #[test]
+    fn dxf_escapes_drafting_glyphs_as_unicode_codes() {
+        let dxf = sheet_to_dxf(&crate::plugins::drafting_sheet::font::drafting_glyph_sheet());
+        assert!(
+            dxf.contains("m\\U+00B2"),
+            "superscript two must be \\U+00B2: {dxf}"
+        );
+        assert!(dxf.contains("\\U+2205"), "diameter sign must be \\U+2205");
+        assert!(dxf.is_ascii(), "DXF text must stay ASCII-safe");
+    }
 }

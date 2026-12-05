@@ -319,9 +319,23 @@ fn dxf_num(n: f32) -> String {
 }
 
 fn dxf_escape_text(s: &str) -> String {
-    // DXF TEXT (group code 1) disallows line breaks. Keep special chars as-is
-    // except newlines, which we strip.
-    s.replace(['\n', '\r'], " ")
+    // DXF TEXT (group code 1) disallows line breaks, which we strip. Non-ASCII
+    // characters use the `\U+XXXX` escape every DXF reader understands, so
+    // `m²` survives regardless of the reader's text codepage assumptions.
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\n' | '\r' => out.push(' '),
+            c if c.is_ascii() => out.push(c),
+            c => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\U+{unit:04X}"));
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
