@@ -220,6 +220,7 @@ pub(crate) fn supports_tool(tool: &ActiveTool) -> bool {
             | ActiveTool::PlaceDraftRectangle
             | ActiveTool::PlaceDraftCircle
             | ActiveTool::PlaceDraftText
+            | ActiveTool::PlaceDraftModelRequest
     )
 }
 fn tool_origin(world: &World, tool: &ActiveTool) -> Option<Vec3> {
@@ -236,6 +237,9 @@ fn tool_origin(world: &World, tool: &ActiveTool) -> Option<Vec3> {
         | ActiveTool::PlaceDraftPolyline
         | ActiveTool::PlaceDraftRectangle => {
             crate::plugins::drafting::primitive_tool::inference_origin(world)
+        }
+        ActiveTool::PlaceDraftModelRequest => {
+            crate::plugins::drafting::model_tool::inference_origin(world)
         }
         _ => None,
     }

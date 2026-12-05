@@ -81,6 +81,7 @@ pub enum ActiveTool {
     PlaceDraftRectangle,
     PlaceDraftCircle,
     PlaceDraftText,
+    PlaceDraftModelRequest,
     PlaceTerrainElevationCurve,
     PlaceTerrainSpotElevation,
 }

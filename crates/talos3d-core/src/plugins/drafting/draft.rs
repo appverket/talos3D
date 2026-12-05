@@ -106,6 +106,10 @@ pub struct DraftNode {
     /// Sorted, duplicate-free references. The referenced entities retain their
     /// own lifecycle and persistence; the Draft owns no snapshots or geometry.
     pub members: Vec<ElementId>,
+    /// Optional domain policy giving model-bearing strokes in this Draft a
+    /// meaning. `None` means every stroke is an annotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<super::policy::DraftPolicyBinding>,
 }
 
 impl DraftNode {
@@ -125,6 +129,7 @@ impl DraftNode {
             layout: DraftLayout::default(),
             defaults: DraftDefaults::default(),
             members: Vec::new(),
+            policy: None,
         }
     }
 
@@ -142,6 +147,13 @@ impl DraftNode {
         }
         self.members.sort_by_key(|member| member.0);
         self.members.dedup();
+        if self
+            .policy
+            .as_ref()
+            .is_some_and(|p| p.policy_id.trim().is_empty())
+        {
+            return Err("draft policy_id must not be empty".to_string());
+        }
         Ok(())
     }
 
@@ -329,6 +341,7 @@ impl AuthoredEntity for DraftSnapshot {
             "layout": self.node.layout,
             "defaults": self.node.defaults,
             "members": self.node.members.iter().map(|id| id.0).collect::<Vec<_>>(),
+            "policy": self.node.policy,
         })
     }
 
@@ -483,9 +496,29 @@ fn draft_snapshot_from_json(
         layout,
         defaults,
         members,
+        policy: draft_policy_from_json(data)?,
     };
     node.normalize_and_validate()?;
     Ok(DraftSnapshot { element_id, node })
+}
+
+/// Accepts the persisted `policy` object or the create-request fields
+/// `policy_id` / `policy_scope`.
+fn draft_policy_from_json(
+    data: &Value,
+) -> Result<Option<super::policy::DraftPolicyBinding>, String> {
+    if let Some(value) = data.get("policy").filter(|v| !v.is_null()) {
+        return serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|e| format!("invalid draft policy: {e}"));
+    }
+    Ok(data
+        .get("policy_id")
+        .and_then(Value::as_str)
+        .map(|id| super::policy::DraftPolicyBinding {
+            policy_id: id.trim().to_string(),
+            scope: data.get("policy_scope").cloned().unwrap_or(Value::Null),
+        }))
 }
 
 fn number_at(data: &Value, direct: &str, pointer: &str) -> Option<f32> {
@@ -710,6 +743,33 @@ fn validate_member(world: &World, draft_id: ElementId, member: ElementId) -> Res
     Ok(())
 }
 
+/// Validate a new Draft's policy scope with its policy and adopt the plane the
+/// scope dictates. A policy-bound plane is derived, never supplied.
+fn bind_policy(world: &World, request: &Value, node: &mut DraftNode) -> Result<(), String> {
+    let Some(binding) = node.policy.as_mut() else {
+        return Ok(());
+    };
+    let policy = world
+        .get_resource::<super::policy::DraftPolicyRegistry>()
+        .and_then(|r| r.get(&binding.policy_id))
+        .ok_or_else(|| format!("draft policy '{}' is not registered", binding.policy_id))?;
+    let bound = policy.bind(world, &binding.scope)?;
+    binding.scope = bound.scope;
+    if let Some(plane) = bound.plane {
+        if ["origin", "normal", "tangent", "plane"]
+            .iter()
+            .any(|k| request.get(k).is_some())
+        {
+            return Err(format!(
+                "the plane of a '{}' Draft is derived from its policy scope; omit origin/normal/tangent",
+                binding.policy_id
+            ));
+        }
+        node.plane = plane;
+    }
+    node.normalize_and_validate()
+}
+
 pub(crate) fn execute_create_draft(
     world: &mut World,
     parameters: &Value,
@@ -718,7 +778,8 @@ pub(crate) fn execute_create_draft(
         .get_resource::<ElementIdAllocator>()
         .ok_or_else(|| "ElementIdAllocator not available".to_string())?
         .next_id();
-    let snapshot = draft_snapshot_from_json(parameters, Some(element_id))?;
+    let mut snapshot = draft_snapshot_from_json(parameters, Some(element_id))?;
+    bind_policy(world, parameters, &mut snapshot.node)?;
     for member in &snapshot.node.members {
         validate_member(world, element_id, *member)?;
     }
@@ -914,6 +975,7 @@ fn inspect_snapshot(world: &World, snapshot: &DraftSnapshot) -> Value {
         "members": members,
         "member_count": snapshot.node.members.len(),
         "stale_member_count": stale_count,
+        "policy": snapshot.node.policy,
     })
 }
 

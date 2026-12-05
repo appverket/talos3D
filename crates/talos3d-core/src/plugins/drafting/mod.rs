@@ -36,7 +36,9 @@ pub mod export_dxf;
 pub mod export_svg;
 pub mod format;
 pub mod kind;
+pub mod model_tool;
 pub mod plugin;
+pub mod policy;
 pub mod primitive;
 pub(crate) mod primitive_tool;
 pub mod render;
@@ -64,6 +66,12 @@ pub use format::NumberFormat;
 pub use kind::{DimensionKind, DimensionKindTag};
 pub use plugin::{
     visible_annotations, DraftingPlugin, DRAFTING_ANNOTATIONS_KEY, DRAFTING_CAPABILITY_ID,
+};
+pub use policy::{
+    active_policy_binding, active_policy_intents, describe_model_plan, plan_model_request,
+    register_draft_policy, BoundScope, CorpusGapHint, DraftGesture, DraftIntentDescriptor,
+    DraftPolicy, DraftPolicyBinding, DraftPolicyContext, DraftPolicyRegistry, DraftShape,
+    DraftShapeKind, ModelPlan, PolicyRefusal, PolicyResolution, ResolvedRequest,
 };
 pub use primitive::{
     DraftCircle, DraftLine, DraftPolyline, DraftPrimitiveGeometry, DraftPrimitiveKind,

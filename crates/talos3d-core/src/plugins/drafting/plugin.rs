@@ -59,6 +59,7 @@ impl Plugin for DraftingPlugin {
             .init_resource::<super::workspace::DraftingWorkspaceState>()
             .init_resource::<DraftingAnnotationSyncState>()
             .init_resource::<DraftSyncState>()
+            .init_resource::<super::policy::DraftPolicyRegistry>()
             .register_authored_entity_factory(DimensionAnnotationFactory)
             .register_authored_entity_factory(DraftFactory)
             // The "drafting" capability descriptor is owned by
@@ -132,7 +133,9 @@ impl Plugin for DraftingPlugin {
                             "margin_mm": {"type": "number", "minimum": 0, "default": 10},
                             "default_layer": {"type": "string", "default": "Default"},
                             "default_dimension_style": {"type": "string", "default": "architectural_metric"},
-                            "members": {"type": "array", "items": {"type": "integer", "minimum": 0}, "default": []}
+                            "members": {"type": "array", "items": {"type": "integer", "minimum": 0}, "default": []},
+                            "policy_id": {"type": "string", "description": "Registered Draft policy giving model-bearing strokes meaning (see drafting.list_model_intents). The plane is then derived from policy_scope."},
+                            "policy_scope": {"description": "Policy-defined scope, e.g. the referenced level."}
                         },
                         "additionalProperties": false
                     })),
@@ -196,6 +199,52 @@ impl Plugin for DraftingPlugin {
                     capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
                 },
                 super::draft::execute_update_membership,
+            )
+            .register_command(
+                CommandDescriptor {
+                    id: "drafting.preview_model_request".to_string(),
+                    label: "Preview Model Request".to_string(),
+                    description: "Resolve a typed model-bearing gesture through the Draft's policy into one exact AuthoredEditPlan, or refuse with assumptions/CorpusGap. Never mutates; apply the returned plan_id with apply_edit_plan. The pointer tool consumes the same planner.".to_string(),
+                    category: CommandCategory::Edit,
+                    parameters: Some(serde_json::json!({
+                        "type": "object",
+                        "required": ["intent", "shape"],
+                        "properties": {
+                            "draft_id": {"type": "integer", "minimum": 0, "description": "Omit to use the active Draft"},
+                            "intent": {"type": "string", "description": "Intent id from drafting.list_model_intents"},
+                            "shape": {"type": "object", "description": "{kind:point,at:[u,v]} | {kind:line,a,b} | {kind:rectangle,a,b} | {kind:polyline,points,closed?} in Draft-plane coordinates"},
+                            "parameters": {"type": "object", "description": "Values required by the intent's parameter_schema"}
+                        },
+                        "additionalProperties": false
+                    })),
+                    default_shortcut: None,
+                    icon: None,
+                    hint: None,
+                    requires_selection: false,
+                    show_in_menu: false,
+                    version: 1,
+                    activates_tool: None,
+                    capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
+                },
+                super::policy::execute_preview_model_request,
+            )
+            .register_command(
+                CommandDescriptor {
+                    id: "drafting.list_model_intents".to_string(),
+                    label: "List Model Intents".to_string(),
+                    description: "List the typed model intents the active Draft's policy admits, with parameter schemas, and every registered Draft policy.".to_string(),
+                    category: CommandCategory::View,
+                    parameters: None,
+                    default_shortcut: None,
+                    icon: None,
+                    hint: None,
+                    requires_selection: false,
+                    show_in_menu: false,
+                    version: 1,
+                    activates_tool: None,
+                    capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
+                },
+                super::policy::execute_list_model_intents,
             )
             .register_command(
                 CommandDescriptor {
@@ -312,6 +361,7 @@ impl Plugin for DraftingPlugin {
         );
         super::primitive::register_draft_primitive_support(app);
         app.add_plugins(super::primitive_tool::DraftPrimitiveToolPlugin);
+        app.add_plugins(super::model_tool::DraftModelToolPlugin);
     }
 }
 

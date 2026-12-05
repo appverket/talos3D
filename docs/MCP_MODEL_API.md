@@ -270,6 +270,19 @@ while `DrawingScene` projections and export bytes remain derived. The Draft's
 plane reuses the same `DrawingPlane` consumed by interactive tools, so agent and
 UI creation share one coordinate-frame contract.
 
+A Draft may be bound to a registered domain *Draft policy* with
+`drafting.create_draft` `policy_id` and `policy_scope` (the policy validates the
+scope and derives the plane, so an explicit plane is rejected). In a bound Draft,
+ordinary `drafting.create_*` strokes remain annotations. Model-bearing intent is
+a typed request: `drafting.list_model_intents` lists the policy's intents and
+parameter schemas, `drafting.preview_model_request` (`intent`, `shape` in
+Draft-plane coordinates, `parameters`) resolves it to exactly one
+`AuthoredEditPlan` or refuses with assumptions, unresolved decisions and, where
+no governed path exists, a `corpus_gap`. It never mutates; apply the returned
+`plan_id` with `apply_edit_plan`. The `drafting.place_model_request` pointer tool
+calls the same planner, previews the candidate from the plan's own snapshots and
+applies the reviewed plan through the same path.
+
 Linked documents use the same registered command surface. Discover and invoke
 `modeling.place_linked_model` to insert an external Talos3D document as a live
 instance. Pass `path` for any existing `.talos3d` project (optionally `name`);
