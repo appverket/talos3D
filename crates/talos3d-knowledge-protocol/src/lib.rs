@@ -7,7 +7,7 @@ pub const MAX_ASSET_BYTES: usize = 1_048_576;
 /// Portable kinds and their path kinds. All but the first five are registry kinds: the
 /// payload is serialisable registry data (descriptors or graph records) that the
 /// runtime installs into the registry compiled plugins also fill.
-pub const KINDS: [(&str, &str); 20] = [
+pub const KINDS: [(&str, &str); 21] = [
     ("parametric_type.v1", "parametric"),
     ("definition_library.v1", "definition"),
     ("recipe.v1", "recipe"),
@@ -28,6 +28,7 @@ pub const KINDS: [(&str, &str); 20] = [
     ("component_family.v1", "component_family"),
     ("jurisdiction_policy.v1", "jurisdiction_policy"),
     ("source_registry_entry.v1", "source_registry_entry"),
+    ("vocabulary_snapshot.v1", "vocabulary_snapshot"),
 ];
 pub fn portable_path_kind(kind: &str) -> Option<&'static str> {
     KINDS
@@ -336,6 +337,7 @@ mod tests {
             ("relation_type.v1", "relation_type"),
             ("assembly_pattern.v1", "assembly_pattern"),
             ("concept_graph.v1", "concept_graph"),
+            ("vocabulary_snapshot.v1", "vocabulary_snapshot"),
         ] {
             assert_eq!(portable_path_kind(kind), Some(path));
         }
