@@ -223,6 +223,64 @@ fn automatic_replacement_ignores_incompatible_sibling_releases() {
         "unit-library"
     );
 }
+/// The fixture occurrence filling a stand-in host feature: a 4 m box around
+/// it, so only the hosting relation and the feature's bounds matter.
+fn hosted_fixture() -> (World, u64, String) {
+    let (mut w, id, event) = fixture();
+    let [host, opening] = [[2., 9., 3.], [2., 0., 3.]].map(|centre| {
+        handle_create_entity(
+            &mut w,
+            json!({"type":"box","centre":centre,"half_extents":[2.,2.,2.]}),
+        )
+        .unwrap()
+    });
+    let mut q = w.query::<(
+        &ElementId,
+        &mut crate::plugins::modeling::occurrence::OccurrenceIdentity,
+    )>();
+    for (eid, mut identity) in q.iter_mut(&mut w) {
+        if eid.0 == id {
+            identity.hosting = Some(
+                serde_json::from_value(
+                    json!({"host_element_id":host,"opening_element_id":opening,"anchors":[]}),
+                )
+                .unwrap(),
+            );
+        }
+    }
+    (w, id, event)
+}
+/// Moves the resolved detail part 0.3 m off the component's own envelope.
+fn projecting_part(root: &mut Definition) {
+    root.body.compound=Some(serde_json::from_value(json!({"child_slots":[{"slot_id":"resolved_part","role":"detail","definition_id":"part",
+        "transform_binding":{"translation":[{"expr":{"op":"lit","q":{"unit":"m","value":0.6}},"expr_kind":"scalar"},{"expr":{"op":"lit","q":{"unit":"m","value":0.6}},"expr_kind":"scalar"},{"expr":{"op":"lit","q":{"unit":"m","value":0.6}},"expr_kind":"scalar"}],"translation_unit":"m"}}]})).unwrap());
+}
+#[test]
+fn successor_may_grow_only_into_the_host_feature_void() {
+    let (mut w, id, event) = fixture();
+    deferred(&mut w, id, &event, true);
+    release_library(&mut w, "unit-library", "", false, projecting_part);
+    continuation::advance(&mut w);
+    let state = continuation::list(&w).unwrap();
+    assert_eq!(state["continuations"][0]["state"], "waiting", "{state}");
+    let notice = state["notices"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert!(
+        notice.as_str().unwrap().contains("reserved envelope"),
+        "{notice}"
+    );
+
+    let (mut w, id, event) = hosted_fixture();
+    deferred(&mut w, id, &event, true);
+    release_library(&mut w, "unit-library", "", false, projecting_part);
+    continuation::advance(&mut w);
+    let state = continuation::list(&w).unwrap();
+    assert_eq!(state["continuations"][0]["state"], "replaced", "{state}");
+}
 fn through_opening(root: &mut Definition) {
     root.interface.hosted_requirements = vec![serde_json::from_value(json!({"requirement_id":"through_opening","interaction_kinds":["through_penetration"],"penetration":{"feature_role":"opening","requires_void_declaration":true,"clearance_parameters":["width","height"]}})).unwrap()];
 }
@@ -242,29 +300,7 @@ fn declared_hosted_requirement_needs_a_satisfying_current_placement() {
         .unwrap();
     assert!(notice.as_str().unwrap().contains("not hosted"), "{notice}");
 
-    let (mut w, id, event) = fixture();
-    // Stand-in host and host feature; only the existing hosting relation matters.
-    let [host, opening] = [0., 5.].map(|x| {
-        handle_place_occurrence(
-            &mut w,
-            json!({"definition_id":"interim","offset":[x,9.,0.]}),
-        )
-        .unwrap()
-    });
-    let mut q = w.query::<(
-        &ElementId,
-        &mut crate::plugins::modeling::occurrence::OccurrenceIdentity,
-    )>();
-    for (eid, mut identity) in q.iter_mut(&mut w) {
-        if eid.0 == id {
-            identity.hosting = Some(
-                serde_json::from_value(
-                    json!({"host_element_id":host,"opening_element_id":opening,"anchors":[]}),
-                )
-                .unwrap(),
-            );
-        }
-    }
+    let (mut w, id, event) = hosted_fixture();
     deferred(&mut w, id, &event, true);
     release_library(&mut w, "unit-library", "", true, through_opening);
     continuation::advance(&mut w);

@@ -3,7 +3,7 @@
 //! only an unchanged, explicitly authorized interim scope; promotion stays gated.
 use super::*;
 use crate::{
-    authored_entity::{snapshot_fingerprint, BoxedEntity},
+    authored_entity::{snapshot_fingerprint, BoxedEntity, EntityBounds},
     plugins::{
         authored_edit_plan::{
             self, definition_state::ExtensionChange, AuthoredEditPlan, AuthoredEditPlanRegistry,
@@ -396,6 +396,58 @@ fn hosted_requirements_met(
     Ok(())
 }
 
+const ENVELOPE_TOLERANCE: f32 = 0.0001;
+
+/// The host feature void (for example a through-wall opening) the occurrence
+/// currently fills, in the occurrence's local frame. None when unhosted or when
+/// the feature does not report oriented bounds.
+fn host_feature_void(world: &World, o: &OccurrenceSnapshot) -> Option<EntityBounds> {
+    let h = o.identity.hosting.as_ref()?;
+    let feature = h
+        .opening_element_id
+        .or(h.binding.as_ref().and_then(|b| b.host_feature_element_id))?;
+    let to_local = o.rotation.inverse();
+    let frame = authored_edit_plan::capture_snapshot(world, feature)?
+        .0
+        .bounds_in_frame(to_local)?;
+    let shift = to_local * o.offset;
+    let (a, b) = ((frame.min - shift) / o.scale, (frame.max - shift) / o.scale);
+    Some(EntityBounds {
+        min: a.min(b),
+        max: a.max(b),
+    })
+}
+
+/// A successor must still fill the interim's reserved envelope. It may grow
+/// only into the host feature void that placement already reserves; anything
+/// smaller or outside that space needs a coordinated placement plan.
+fn envelope_preserved(
+    old: &EntityBounds,
+    new: &EntityBounds,
+    void: Option<&EntityBounds>,
+) -> Result<(), String> {
+    let t = Vec3::splat(ENVELOPE_TOLERANCE);
+    let reserved = void.map_or(*old, |v| EntityBounds {
+        min: old.min.min(v.min),
+        max: old.max.max(v.max),
+    });
+    let fills = new.min.cmple(old.min + t).all() && new.max.cmpge(old.max - t).all();
+    let within = new.min.cmpge(reserved.min - t).all() && new.max.cmple(reserved.max + t).all();
+    if fills && within {
+        return Ok(());
+    }
+    let mm = |v: Vec3| (v * 1000.0).round().to_array();
+    Err(format!(
+        "Replacement changes the reserved envelope (interim {:?}..{:?} mm, release {:?}..{:?} mm, reserved {:?}..{:?} mm); a coordinated placement plan is required",
+        mm(old.min),
+        mm(old.max),
+        mm(new.min),
+        mm(new.max),
+        mm(reserved.min),
+        mm(reserved.max)
+    ))
+}
+
 fn compatible_controls(
     old: &Definition,
     new: &Definition,
@@ -544,12 +596,19 @@ fn prepare_replacement(
         if old_geometry == new_geometry && new.domain_data == old.domain_data {
             return Err("Higher refinement must resolve additional content; identical geometry and semantic content cannot complete this replacement".into());
         }
-        if (old_bounds.min - new_bounds.min).abs().max_element() > 0.0001
-            || (old_bounds.max - new_bounds.max).abs().max_element() > 0.0001
-        {
-            return Err("Replacement changes the reserved envelope; a coordinated placement plan is required".into());
+        let unchanged = (old_bounds.min - new_bounds.min).abs().max_element() <= ENVELOPE_TOLERANCE
+            && (old_bounds.max - new_bounds.max).abs().max_element() <= ENVELOPE_TOLERANCE;
+        if !unchanged {
+            envelope_preserved(
+                &old_bounds,
+                &new_bounds,
+                host_feature_void(world, old_occurrence).as_ref(),
+            )?;
         }
-        next.generated_bounds = old_occurrence.generated_bounds;
+        // Capture-time bounds are refreshed from the world when they changed.
+        next.generated_bounds = unchanged
+            .then_some(old_occurrence.generated_bounds)
+            .flatten();
         after.push(BoxedEntity(Box::new(next)));
     }
     Ok(PreparedReplacement {
