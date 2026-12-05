@@ -613,7 +613,6 @@ pub(super) const FOCUSED_AUTHORING_TOOLS: &[&str] = &[
     "set_selection",
     "entity_dependencies",
     "query_relations",
-    "list_levels",
     "explain_design",
     "get_foreign_sources",
     "get_authoring_provenance",
