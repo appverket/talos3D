@@ -36,6 +36,11 @@
 use serde_json::{json, Value};
 use thiserror::Error;
 
+pub use release::{
+    DefinitionRelease, ReleaseError, ReleaseFinding, ReleaseNameError, ReleaseSegment,
+    ReleaseStore, ReleasedDefinitionRef, ReleasedDependency,
+};
+
 use super::definition::{Definition, DefinitionId};
 use crate::canonical_json::to_canonical_bytes;
 use crate::curation::identity::ContentHash;
@@ -45,6 +50,14 @@ pub const DEFINITION_CANONICAL_SCHEMA: &str = "talos3d.definition.canonical/1";
 
 /// Fields of the Definition wire form that are local or mutable, not semantic.
 const NON_SEMANTIC_FIELDS: [&str; 2] = ["id", "definition_version"];
+
+/// JSON pointer of the base-Definition reference in the wire form.
+pub(super) const BASE_DEPENDENCY_PATH: &str = "/base_definition_id";
+
+/// JSON pointer of compound child slot `index`'s Definition reference.
+pub(super) fn child_slot_dependency_path(index: usize) -> String {
+    format!("/body/compound/child_slots/{index}/definition_id")
+}
 
 /// Why a canonical encoding or identity could not be produced.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -90,7 +103,7 @@ impl Definition {
             .base_definition_id
             .iter()
             .map(|id| DefinitionDependency {
-                path: "/base_definition_id".to_owned(),
+                path: BASE_DEPENDENCY_PATH.to_owned(),
                 definition_id: id.clone(),
             });
         let children = self
@@ -99,7 +112,7 @@ impl Definition {
             .iter()
             .flat_map(|compound| compound.child_slots.iter().enumerate())
             .map(|(index, slot)| DefinitionDependency {
-                path: format!("/body/compound/child_slots/{index}/definition_id"),
+                path: child_slot_dependency_path(index),
                 definition_id: slot.definition_id.clone(),
             });
         base.chain(children).collect()
@@ -184,5 +197,9 @@ pub fn no_dependencies(_: &DefinitionId) -> Option<ContentHash> {
     None
 }
 
+mod release;
+
+#[cfg(test)]
+mod release_tests;
 #[cfg(test)]
 mod tests;
