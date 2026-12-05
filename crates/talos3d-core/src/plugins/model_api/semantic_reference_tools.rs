@@ -132,6 +132,13 @@ pub struct SetSemanticReferencesRequest {
     /// With `definition_id`: target this parameter descriptor instead of the Definition.
     #[serde(default)]
     pub parameter_name: Option<String>,
+    /// With `definition_id` and `property_name`: target this property-set
+    /// descriptor instead of the Definition.
+    #[serde(default)]
+    pub property_set: Option<String>,
+    /// With `definition_id` and `property_set`: the property descriptor.
+    #[serde(default)]
+    pub property_name: Option<String>,
     /// References to apply.
     pub references: Vec<SemanticReference>,
     /// Combination mode; default `replace`.
@@ -369,6 +376,11 @@ pub fn handle_set_semantic_references(
         (Some(element_id), None) if request.parameter_name.is_none() => {
             set_entity(world, ElementId(element_id), &request)
         }
+        (None, Some(definition_id))
+            if request.property_set.is_some() || request.property_name.is_some() =>
+        {
+            set_property(world, &definition_id, &request)
+        }
         (None, Some(definition_id)) => set_definition(world, &definition_id, &request),
         _ => Err(
             "Supply either element_id, or definition_id (optionally with parameter_name)"
@@ -403,6 +415,58 @@ fn set_entity(
     Ok(SetSemanticReferencesResult {
         holder: SemanticReferenceHolder::Entity {
             element_id: element_id.0,
+        },
+        references: next,
+        changed,
+    })
+}
+
+fn set_property(
+    world: &mut World,
+    definition_id: &str,
+    request: &SetSemanticReferencesRequest,
+) -> Result<SetSemanticReferencesResult, String> {
+    use crate::plugins::modeling::property_sets::{
+        PropertyDescriptorKey, SetPropertyReferencesCommand,
+    };
+    let (Some(property_set), Some(property_name), None) = (
+        request.property_set.clone(),
+        request.property_name.clone(),
+        &request.parameter_name,
+    ) else {
+        return Err(
+            "A property descriptor needs definition_id, property_set and property_name, and no parameter_name"
+                .to_string(),
+        );
+    };
+    let key = PropertyDescriptorKey {
+        definition_id: DefinitionId(definition_id.to_string()),
+        property_set: property_set.clone(),
+        property_name: property_name.clone(),
+    };
+    let current = world
+        .get_resource::<crate::plugins::modeling::property_sets::PropertySetSchemaRegistry>()
+        .and_then(|registry| registry.descriptor(&key))
+        .map(|property| property.semantic_references.clone())
+        .ok_or_else(|| {
+            format!(
+                "Definition '{definition_id}' has no property '{property_name}' in property set '{property_set}'"
+            )
+        })?;
+    let next = combine(&current, request);
+    let changed = next != current;
+    if changed {
+        let command = SetPropertyReferencesCommand::capture(world, key, next.clone())?;
+        world
+            .resource_mut::<crate::plugins::history::PendingCommandQueue>()
+            .push_command(Box::new(command));
+        super::flush_model_api_write_pipeline(world);
+    }
+    Ok(SetSemanticReferencesResult {
+        holder: SemanticReferenceHolder::Property {
+            definition_id: definition_id.to_string(),
+            property_set,
+            property_name,
         },
         references: next,
         changed,

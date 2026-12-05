@@ -280,6 +280,202 @@ impl PropertySetSchemaRegistry {
 }
 
 // ---------------------------------------------------------------------------
+// Authored semantic-reference overrides for property descriptors
+// ---------------------------------------------------------------------------
+
+/// Address of one property descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PropertyDescriptorKey {
+    /// Owning Definition.
+    pub definition_id: DefinitionId,
+    /// Property set name.
+    pub property_set: String,
+    /// Property name.
+    pub property_name: String,
+}
+
+/// One authored override of a descriptor's semantic references.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PropertyReferenceOverride {
+    /// The descriptor.
+    #[serde(flatten)]
+    pub key: PropertyDescriptorKey,
+    /// Complete reference set; an empty set deliberately clears references
+    /// that a registered schema declares.
+    pub references: SemanticReferenceSet,
+}
+
+/// Authored semantic references for property descriptors.
+///
+/// Property-set schemas are registered at runtime and are not part of the
+/// project file, so edits to their semantic references are kept as this
+/// persisted overlay and re-applied to the registry on load. Entries are kept
+/// sorted by key so the serialized form is stable.
+#[derive(Resource, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PropertyReferenceOverrides {
+    entries: Vec<PropertyReferenceOverride>,
+}
+
+impl PropertyReferenceOverrides {
+    /// Whether nothing has been authored.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Every override in key order.
+    pub fn iter(&self) -> impl Iterator<Item = &PropertyReferenceOverride> {
+        self.entries.iter()
+    }
+
+    /// The override for `key`, if any.
+    #[must_use]
+    pub fn get(&self, key: &PropertyDescriptorKey) -> Option<&SemanticReferenceSet> {
+        self.entries
+            .binary_search_by(|entry| entry.key.cmp(key))
+            .ok()
+            .map(|index| &self.entries[index].references)
+    }
+
+    /// Set (`Some`) or drop (`None`) the override for `key`.
+    pub fn restore(
+        &mut self,
+        key: &PropertyDescriptorKey,
+        references: Option<SemanticReferenceSet>,
+    ) {
+        match (
+            self.entries.binary_search_by(|entry| entry.key.cmp(key)),
+            references,
+        ) {
+            (Ok(index), Some(references)) => self.entries[index].references = references,
+            (Ok(index), None) => {
+                self.entries.remove(index);
+            }
+            (Err(index), Some(references)) => self.entries.insert(
+                index,
+                PropertyReferenceOverride {
+                    key: key.clone(),
+                    references,
+                },
+            ),
+            (Err(_), None) => {}
+        }
+    }
+
+    /// Re-apply every override to `registry`. Overrides whose descriptor no
+    /// longer exists are kept but inert.
+    pub fn apply_to(&self, registry: &mut PropertySetSchemaRegistry) {
+        for entry in &self.entries {
+            registry.set_property_references(&entry.key, entry.references.clone());
+        }
+    }
+}
+
+impl PropertySetSchemaRegistry {
+    /// The descriptor addressed by `key`.
+    #[must_use]
+    pub fn descriptor(&self, key: &PropertyDescriptorKey) -> Option<&PropertyDef> {
+        self.schema_property(&key.definition_id, &key.property_set, &key.property_name)
+    }
+
+    /// Replace the semantic references of a descriptor. Returns whether the
+    /// descriptor exists.
+    pub fn set_property_references(
+        &mut self,
+        key: &PropertyDescriptorKey,
+        references: SemanticReferenceSet,
+    ) -> bool {
+        let property = self
+            .by_definition
+            .get_mut(&key.definition_id)
+            .and_then(|sets| sets.iter_mut().find(|set| set.name == key.property_set))
+            .and_then(|set| {
+                set.properties
+                    .iter_mut()
+                    .find(|property| property.name == key.property_name)
+            });
+        property
+            .map(|property| property.semantic_references = references)
+            .is_some()
+    }
+}
+
+/// Undoable edit of one descriptor's semantic references.
+#[derive(Debug)]
+pub struct SetPropertyReferencesCommand {
+    key: PropertyDescriptorKey,
+    before_override: Option<SemanticReferenceSet>,
+    before_effective: SemanticReferenceSet,
+    after: SemanticReferenceSet,
+}
+
+impl SetPropertyReferencesCommand {
+    /// Capture the current state of `key` and the desired `after` set.
+    ///
+    /// # Errors
+    /// When the descriptor is not declared.
+    pub fn capture(
+        world: &World,
+        key: PropertyDescriptorKey,
+        after: SemanticReferenceSet,
+    ) -> Result<Self, String> {
+        let before_effective = world
+            .get_resource::<PropertySetSchemaRegistry>()
+            .and_then(|registry| registry.descriptor(&key))
+            .map(|property| property.semantic_references.clone())
+            .ok_or_else(|| {
+                format!(
+                    "Definition '{}' has no property '{}' in property set '{}'",
+                    key.definition_id.0, key.property_name, key.property_set
+                )
+            })?;
+        let before_override = world
+            .get_resource::<PropertyReferenceOverrides>()
+            .and_then(|overrides| overrides.get(&key).cloned());
+        Ok(Self {
+            key,
+            before_override,
+            before_effective,
+            after,
+        })
+    }
+
+    fn write(
+        &self,
+        world: &mut World,
+        overridden: Option<SemanticReferenceSet>,
+        effective: SemanticReferenceSet,
+    ) {
+        world.init_resource::<PropertyReferenceOverrides>();
+        world
+            .resource_mut::<PropertyReferenceOverrides>()
+            .restore(&self.key, overridden);
+        world.init_resource::<PropertySetSchemaRegistry>();
+        world
+            .resource_mut::<PropertySetSchemaRegistry>()
+            .set_property_references(&self.key, effective);
+    }
+}
+
+impl crate::plugins::history::EditorCommand for SetPropertyReferencesCommand {
+    fn label(&self) -> &'static str {
+        "Set property semantic references"
+    }
+
+    fn apply(&mut self, world: &mut World) {
+        self.write(world, Some(self.after.clone()), self.after.clone());
+    }
+
+    fn undo(&mut self, world: &mut World) {
+        self.write(
+            world,
+            self.before_override.clone(),
+            self.before_effective.clone(),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Per-occurrence map
 // ---------------------------------------------------------------------------
 
@@ -448,6 +644,7 @@ impl Plugin for PropertySetsPlugin {
         if !app.world().contains_resource::<PropertySetSchemaRegistry>() {
             app.init_resource::<PropertySetSchemaRegistry>();
         }
+        app.init_resource::<PropertyReferenceOverrides>();
         app.add_message::<PropertySetChanged>();
     }
 }
