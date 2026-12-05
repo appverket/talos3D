@@ -990,7 +990,7 @@ pub fn snapshot_dependency_order_by_name(type_name: &str) -> u8 {
     match type_name {
         "face_profile_feature" | "csg" => 3,
         "semantic_assembly" => 4,
-        "semantic_relation" => 5,
+        "semantic_relation" | "level_membership" => 5,
         _ => 2,
     }
 }

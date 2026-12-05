@@ -507,6 +507,11 @@ pub(super) enum ModelApiRequest {
         response: oneshot::Sender<ApiResult<AssemblyDetails>>,
     },
     ListAssemblies(oneshot::Sender<Vec<AssemblyEntry>>),
+    ListLevels {
+        datum: Option<u64>,
+        member: Option<u64>,
+        response: oneshot::Sender<Value>,
+    },
     QueryRelations {
         source: Option<u64>,
         target: Option<u64>,
@@ -2014,6 +2019,16 @@ pub(super) fn handle_model_api_request(world: &mut World, request: ModelApiReque
             response,
         } => {
             let _ = response.send(handle_get_assembly(world, element_id));
+        }
+        ModelApiRequest::ListLevels {
+            datum,
+            member,
+            response,
+        } => {
+            let _ = response.send(crate::plugins::modeling::level_datum::describe_levels(
+                world,
+                &crate::plugins::modeling::level_datum::LevelQuery { datum, member },
+            ));
         }
         ModelApiRequest::ListAssemblies(response) => {
             let _ = response.send(handle_list_assemblies(world));

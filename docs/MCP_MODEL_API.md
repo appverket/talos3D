@@ -207,6 +207,36 @@ The modeling layer also exposes authored edge features such as `fillet` and
 `create_entity`, edit them with `set_property`, or invoke the matching command
 entries through `invoke_command`.
 
+### Level datums and level membership
+
+`level_datum` is a domain-neutral, gravity-aligned horizontal reference plane
+(`label`, free-form `kind` tag, world `elevation` on Y, explicit `ordering`,
+optional `cut_offset` / `view_depth` plan-cut metadata, optional bounded
+`extent` `{min:[x,z], max:[x,z]}`). Domains project their own meaning (storey,
+deck, mezzanine) on it. `level_membership` is an explicit authored relation
+entity with its own id: `member`, `datum`, `scope` (`resident` = home level, at
+most one per member; `spanning`; `exceptional`, which requires `rationale`),
+`provenance` (`derived`, `authored`, `authored_override`), optional `role`, and
+the analysis `derivation` evidence.
+
+- Create, read, update and delete both with `create_entity`, `get_entity`,
+  `get_entity_details`, `set_property`, `list_entities` and `delete_entities`;
+  `get_entity_creation_schema` returns each payload schema. Datum properties:
+  `label`, `kind`, `elevation`, `ordering`, `cut_offset`, `view_depth`,
+  `extent`. Membership `role` / `rationale` are editable (editing a derived
+  membership makes it an authored override); `member`, `datum`, `scope`,
+  `provenance` are read-only.
+- `list_levels` returns datums in order with their memberships and any dangling
+  memberships; filter with `datum` or `member`.
+- Semantic edits are edit requests (`list_edit_requests`, `preview_edit_plan`,
+  `apply_edit_plan`): `core.level_membership_assign` (add, update, or move a
+  resident membership keeping its id), `core.level_membership_remove`, and
+  `core.level_membership_propose` (elevation analysis of member bounds against
+  datums; refreshes derived memberships, never overwrites authored ones).
+- Membership is never inferred on read. Deleting a datum or a member removes
+  the memberships that reference it, never the members themselves; undo
+  restores them. Level datums are metadata with no viewport presentation.
+
 Reference annotations are also directly addressable through MCP:
 `place_guide_line` creates construction lines from an anchor plus direction,
 an anchor plus `through` point, or an angular contract
@@ -718,6 +748,7 @@ describe the full surface. Current tool categories include:
 - `get_assembly`
 - `list_assembly_members`
 - `query_relations`
+- `list_levels`
 - `preview_semantic_assembly_from_selection`
 
 `list_vocabulary` now returns:

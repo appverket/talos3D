@@ -4206,6 +4206,87 @@ mod tests {
     }
 
     #[test]
+    fn level_datums_and_memberships_round_trip_through_project() {
+        use crate::plugins::modeling::level_datum::{
+            LevelDatumFactory, LevelDatumSnapshot, LevelIndex, LevelMembershipFactory,
+            LevelMembershipSnapshot, LEVEL_DATUM_TYPE, LEVEL_MEMBERSHIP_TYPE,
+        };
+        fn world_with_factories() -> World {
+            let mut world = World::new();
+            let mut factories = CapabilityRegistry::default();
+            factories.register_factory(LevelDatumFactory);
+            factories.register_factory(LevelMembershipFactory);
+            world.insert_resource(factories);
+            world.insert_resource(DocumentProperties::default());
+            world.insert_resource(LayerRegistry::default());
+            world.insert_resource(MaterialRegistry::default());
+            world.insert_resource(TextureRegistry::default());
+            world.replace_definitions(DefinitionSnapshot::default());
+            world.insert_resource(DefinitionLibraryRegistry::default());
+            world.insert_resource(NamedViewRegistry::default());
+            world.insert_resource(ElementIdAllocator::default());
+            world.insert_resource(OpaquePersistedEntities::default());
+            world
+        }
+        let mut source = world_with_factories();
+        let datum = serde_json::json!({
+            "element_id": 5,
+            "datum": {"label": "Deck", "kind": "deck", "elevation": 2.5, "ordering": 3,
+                "cut_offset": 1.1, "extent": {"min": [0.0, 0.0], "max": [8.0, 4.0]}}
+        });
+        let membership = serde_json::json!({
+            "element_id": 6,
+            "membership": {"member": 42, "datum": 5, "scope": "spanning",
+                "provenance": "authored_override", "role": "enclosure",
+                "derivation": {"analysis": "level_elevation_bounds.v1", "member_base": 0.0,
+                    "member_top": 5.0, "datum_elevation": 2.5, "tolerance": 0.05}}
+        });
+        for (type_name, data) in [
+            (LEVEL_DATUM_TYPE, &datum),
+            (LEVEL_MEMBERSHIP_TYPE, &membership),
+        ] {
+            source
+                .resource::<CapabilityRegistry>()
+                .factory_for(type_name)
+                .unwrap()
+                .from_persisted_json(data)
+                .unwrap()
+                .apply_to(&mut source);
+        }
+        let project = build_project_file(&mut source).expect("project should serialize");
+        assert_eq!(project.entities.len(), 2);
+
+        let mut target = world_with_factories();
+        target.insert_resource(bevy::prelude::Assets::<bevy::prelude::Mesh>::default());
+        target.insert_resource(History::default());
+        target.insert_resource(PendingCommandQueue::default());
+        target.insert_resource(PropertyEditState::default());
+        target.insert_resource(TransformState::default());
+        target.insert_resource(State::new(ActiveTool::Select));
+        target.insert_resource(NextState::<ActiveTool>::default());
+        let encoded = serde_json::to_vec(&project).unwrap();
+        load_project(&mut target, serde_json::from_slice(&encoded).unwrap())
+            .expect("project should load");
+
+        let (a, b) = (
+            LevelIndex::from_world(&source),
+            LevelIndex::from_world(&target),
+        );
+        assert_eq!(a.datums, b.datums);
+        assert_eq!(a.memberships, b.memberships);
+        assert_eq!(b.datums.len(), 1);
+        let again = build_project_file(&mut target).unwrap();
+        assert_eq!(
+            serde_json::to_value(&again.entities).unwrap(),
+            serde_json::to_value(&project.entities).unwrap()
+        );
+        let _ = (
+            LevelDatumSnapshot::from as fn(_) -> _,
+            LevelMembershipSnapshot::from as fn(_) -> _,
+        );
+    }
+
+    #[test]
     fn semantic_assembly_refinement_sidecars_round_trip_through_project() {
         let mut source = World::new();
         let mut source_factories = CapabilityRegistry::default();

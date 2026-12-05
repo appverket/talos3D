@@ -11383,6 +11383,7 @@ fn apply_captured_plan_and_flush(
 pub fn register_model_api_edit_requests(world: &mut World) {
     world.init_resource::<crate::plugins::authored_edit_plan::requests::EditRequestRegistry>();
     crate::plugins::foreign_source::register_requests(world);
+    crate::plugins::modeling::level_datum::register_requests(world);
     world.resource_mut::<crate::plugins::authored_edit_plan::requests::EditRequestRegistry>()
         .register(crate::plugins::authored_edit_plan::requests::EditRequestDescriptor::new(
             "core.occurrence_parameters", 1,
@@ -19950,7 +19951,13 @@ fn merge_element_aabb(a: &ElementAabb, b: &ElementAabb) -> ElementAabb {
 /// the default candidate set of the geometric validators (explicit
 /// `element_ids` still resolve them via `element_world_aabb`).
 #[cfg(feature = "model-api")]
-const NON_SOLID_ENTITY_TYPES: &[&str] = &["scene_light", "guide_line", "dimension_line"];
+const NON_SOLID_ENTITY_TYPES: &[&str] = &[
+    "scene_light",
+    "guide_line",
+    "dimension_line",
+    "level_datum",
+    "level_membership",
+];
 
 #[cfg(feature = "model-api")]
 fn all_entity_aabbs(world: &World) -> Vec<ElementAabb> {

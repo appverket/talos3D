@@ -22,6 +22,7 @@ pub mod ghost_geometry;
 pub mod group;
 mod group_edit;
 pub mod host_chart;
+pub mod level_datum;
 pub mod linked_model;
 pub mod mesh_generation;
 pub mod mirror;
@@ -152,6 +153,8 @@ impl Plugin for ModelingPlugin {
             .register_authored_entity_factory(FaceProfileFeatureFactory)
             .register_authored_entity_factory(assembly::AssemblyFactory)
             .register_authored_entity_factory(assembly::RelationFactory)
+            .register_authored_entity_factory(level_datum::LevelDatumFactory)
+            .register_authored_entity_factory(level_datum::LevelMembershipFactory)
             .register_authored_entity_factory(ClipPlaneFactory)
             .register_authored_entity_factory(foundation::FoundationFactory)
             .register_command(

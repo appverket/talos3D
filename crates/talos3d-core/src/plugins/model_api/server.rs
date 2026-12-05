@@ -1860,6 +1860,19 @@ impl ModelApiServer {
         self.round_trip(ModelApiRequest::ListAssemblies).await
     }
 
+    async fn request_list_levels(
+        &self,
+        datum: Option<u64>,
+        member: Option<u64>,
+    ) -> Result<Value, String> {
+        self.round_trip(|response| ModelApiRequest::ListLevels {
+            datum,
+            member,
+            response,
+        })
+        .await
+    }
+
     async fn request_query_relations(
         &self,
         source: Option<u64>,
@@ -6210,6 +6223,16 @@ pub(super) struct GetAssemblyRequest {
 #[cfg(feature = "model-api")]
 #[cfg_attr(feature = "model-api", derive(JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct ListLevelsRequest {
+    /// Only this level_datum.
+    pub(super) datum: Option<u64>,
+    /// Only levels holding memberships of this member.
+    pub(super) member: Option<u64>,
+}
+
+#[cfg(feature = "model-api")]
+#[cfg_attr(feature = "model-api", derive(JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct QueryRelationsRequest {
     pub(super) source: Option<u64>,
     pub(super) target: Option<u64>,
@@ -9237,6 +9260,21 @@ reports the active frame. Returns the updated editing context. Call exit_group w
             .await
             .map_err(|error| McpError::internal_error(error, None))?;
         json_tool_result(assemblies)
+    }
+
+    #[tool(
+        name = "list_levels",
+        description = "List level_datum entities in order with their provenance-bearing level_membership relations (scope resident/spanning/exceptional; provenance derived/authored/authored_override) and any dangling memberships. Membership is explicit and never inferred on read; propose derived memberships with the core.level_membership_propose edit request (list_edit_requests), edit with core.level_membership_assign / core.level_membership_remove. Create datums and memberships with create_entity (types level_datum, level_membership; see get_entity_creation_schema)."
+    )]
+    pub(super) async fn list_levels_tool(
+        &self,
+        Parameters(params): Parameters<ListLevelsRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let levels = self
+            .request_list_levels(params.datum, params.member)
+            .await
+            .map_err(|error| McpError::internal_error(error, None))?;
+        json_tool_result(levels)
     }
 
     #[tool(

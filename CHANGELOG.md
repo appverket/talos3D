@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Core adds domain-neutral `level_datum` entities and provenance-bearing
+  `level_membership` relations (resident, spanning, exceptional; derived,
+  authored, authored override) with persistence, undo, `list_levels` and
+  `core.level_membership_*` edit requests. Membership is never inferred on read.
 - The public Core app joins the root Cargo workspace and lockfile. Workspace
   checks now include its entrypoint and MCP feature configuration.
 - Architecture's offline app and domain integration tests move to its own repo.

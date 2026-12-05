@@ -871,6 +871,8 @@ fn init_model_api_test_world() -> World {
     registry.register_factory(DimensionLineFactory);
     registry.register_factory(crate::plugins::lighting::SceneLightFactory);
     registry.register_factory(crate::plugins::modeling::occurrence::OccurrenceFactory);
+    registry.register_factory(crate::plugins::modeling::level_datum::LevelDatumFactory);
+    registry.register_factory(crate::plugins::modeling::level_datum::LevelMembershipFactory);
     world.insert_resource(registry);
     world.replace_definitions(crate::plugins::modeling::definition::DefinitionSnapshot::default());
     world.insert_resource(
@@ -18120,6 +18122,23 @@ fn definition_validate_passes_a_body_that_evaluates_with_its_defaults() {
 }
 
 #[cfg(feature = "model-api")]
+use super::request::handle_edit_plan_request;
+
+#[cfg(feature = "model-api")]
+fn apply_edit_request(world: &mut World, kind: &str, parameters: Value) -> Value {
+    let previewed = handle_edit_plan_request(
+        world,
+        "preview",
+        json!({"request_kind": kind, "parameters": parameters}),
+    )
+    .unwrap_or_else(|e| panic!("{kind} preview failed: {e}"));
+    assert_eq!(previewed["can_commit"], json!(true), "{previewed}");
+    handle_edit_plan_request(world, "apply", json!({"plan_id": previewed["plan_id"]}))
+        .unwrap_or_else(|e| panic!("{kind} apply failed: {e}"));
+    previewed
+}
+
+#[cfg(feature = "model-api")]
 #[test]
 fn definition_validate_rejects_a_body_whose_defaults_cannot_evaluate() {
     use super::types::DefaultEvaluation;
@@ -18174,4 +18193,133 @@ fn definition_validate_skips_default_evaluation_when_a_required_parameter_has_no
         validation.default_evaluation,
         Some(DefaultEvaluation::Skipped { .. })
     ));
+}
+
+#[cfg(feature = "model-api")]
+#[test]
+fn level_datum_and_membership_mcp_contract() {
+    use crate::plugins::modeling::level_datum::{describe_levels, LevelQuery};
+    let mut world = init_model_api_test_world();
+    crate::plugins::modeling::level_datum::register_requests(&mut world);
+
+    // Discovery: typed requests with schemas, and creation schemas for both entities.
+    let listed = handle_edit_plan_request(&mut world, "list", Value::Null).unwrap();
+    let kinds: Vec<_> = listed["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["request_kind"].as_str().unwrap().to_string())
+        .collect();
+    for kind in [
+        "core.level_membership_assign",
+        "core.level_membership_remove",
+        "core.level_membership_propose",
+    ] {
+        assert!(
+            kinds.iter().any(|k| k == kind),
+            "{kind} missing from {kinds:?}"
+        );
+    }
+    for entity_type in ["level_datum", "level_membership"] {
+        let schema = handle_entity_creation_schema(&world, entity_type.into()).unwrap();
+        assert_eq!(schema["entity_type"], json!(entity_type));
+        assert!(
+            schema["payload_schema"]["properties"].is_object(),
+            "{schema}"
+        );
+    }
+
+    // create / get / list through the generic entity tools.
+    let ground = handle_create_entity(
+        &mut world,
+        json!({"type": "level_datum", "label": "Ground", "elevation": 0.0, "kind": "storey"}),
+    )
+    .unwrap();
+    let first = handle_create_entity(
+        &mut world,
+        json!({"type": "level_datum", "label": "First", "elevation": 3.0, "ordering": 1}),
+    )
+    .unwrap();
+    let wall = handle_create_entity(
+        &mut world,
+        json!({"type": "box", "centre": [0.0, 1.5, 0.0], "half_extents": [2.0, 1.5, 0.1]}),
+    )
+    .unwrap();
+    let snapshot = get_entity_snapshot(&world, ElementId(ground)).unwrap();
+    assert_eq!(snapshot["datum"]["label"], json!("Ground"));
+    assert_eq!(snapshot["datum"]["kind"], json!("storey"));
+    let details = get_entity_details(&world, ElementId(first)).unwrap();
+    assert_eq!(details.entity_type, "level_datum");
+    assert!(details.properties.iter().any(|p| p.name == "elevation"));
+
+    // update through set_property, validated.
+    handle_set_property(&mut world, first, "elevation", json!(3.25)).unwrap();
+    assert_eq!(
+        get_entity_snapshot(&world, ElementId(first)).unwrap()["datum"]["elevation"],
+        json!(3.25)
+    );
+    assert!(handle_set_property(&mut world, first, "elevation", json!("x")).is_err());
+
+    // Derived proposal -> authored override, all through plans.
+    apply_edit_request(&mut world, "core.level_membership_propose", json!({}));
+    let levels = describe_levels(&world, &LevelQuery::default());
+    assert_eq!(levels["levels"][0]["element_id"], json!(ground));
+    assert_eq!(
+        levels["levels"][0]["memberships"][0]["provenance"],
+        json!("derived")
+    );
+    assert_eq!(levels["levels"][0]["memberships"][0]["member"], json!(wall));
+
+    apply_edit_request(
+        &mut world,
+        "core.level_membership_assign",
+        json!({"assignments": [{"member": wall, "datum": first}]}),
+    );
+    let levels = describe_levels(
+        &world,
+        &LevelQuery {
+            datum: Some(first),
+            member: None,
+        },
+    );
+    assert_eq!(
+        levels["levels"][0]["memberships"][0]["provenance"],
+        json!("authored_override")
+    );
+
+    // list_entities includes both types; membership create via create_entity is refused for a second resident.
+    let types: Vec<_> = list_entities(&world)
+        .into_iter()
+        .map(|e| e.entity_type)
+        .collect();
+    assert!(types.iter().any(|t| t == "level_membership"));
+    assert!(handle_create_entity(
+        &mut world,
+        json!({"type": "level_membership", "member": wall, "datum": ground})
+    )
+    .is_err());
+
+    // Deleting the datum cascades to its membership only; undo restores both.
+    let deleted = handle_delete_entities(&mut world, vec![first]).unwrap();
+    assert_eq!(deleted, 2);
+    assert!(get_entity_snapshot(&world, ElementId(wall)).is_some());
+    assert!(
+        describe_levels(&world, &LevelQuery::default())["dangling_memberships"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    world.resource_mut::<PendingCommandQueue>().queue_undo();
+    crate::plugins::model_api::flush_model_api_write_pipeline(&mut world);
+    let levels = describe_levels(
+        &world,
+        &LevelQuery {
+            datum: Some(first),
+            member: None,
+        },
+    );
+    assert_eq!(
+        levels["levels"][0]["memberships"].as_array().unwrap().len(),
+        1
+    );
 }
