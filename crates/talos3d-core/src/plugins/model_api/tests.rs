@@ -15703,6 +15703,9 @@ fn absent_authoring_record_is_distinct_from_explicit_freeform() {
 mod edit_plans;
 
 #[cfg(feature = "model-api")]
+mod semantic_references;
+
+#[cfg(feature = "model-api")]
 #[test]
 fn polygon_occurrence_controls_share_plan_history_and_native_reload() {
     use crate::plugins::authored_edit_plan::{queue_captured_plan, requests};

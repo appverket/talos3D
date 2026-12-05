@@ -114,6 +114,7 @@ pub fn translate_representation(
             member.profile_xz.clone()
         };
         let child = Definition {
+            semantic_references: Default::default(),
             id: child_id.clone(),
             base_definition_id: None,
             name: member.label.clone().unwrap_or_else(|| slot_id.clone()),
@@ -179,7 +180,7 @@ pub fn translate_representation(
         });
         definitions.push(child);
     }
-    definitions.push(Definition {
+    definitions.push(Definition { semantic_references: Default::default(),
         id: root_id.clone(), base_definition_id: None, name: source.label.clone(),
         definition_kind: DefinitionKind::Solid, definition_version: 1, visibility: DefinitionVisibility::PublicRoot,
         interface, body: DefinitionBody::new(vec![], vec![], Some(CompoundDefinition { child_slots: slots, derived_parameters: derived, ..Default::default() })),

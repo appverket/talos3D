@@ -231,6 +231,235 @@
       },
       "digest": "blake3:d831bf74c2b8b8f835b7003ac16455a3a860132fbb2e0b481c0568fcf38df44e",
       "name": "rich_with_dependencies"
+    },
+    {
+      "canonical": "{\"definition\":{\"base_definition_id\":{\"digest\":\"blake3:2b849f29c0112305dc68c63b3997b4ac3053325657df08676b2527052c35cc3e\"},\"body\":{\"compound\":{\"anchors\":[{\"id\":\"centre\",\"kind\":\"origin\"}],\"child_slots\":[{\"definition_id\":{\"digest\":\"blake3:a4c4ca2b4f798b45e6d053285a7cf1e7e672f854af3f885c88f3bdd5d0fae0fd\"},\"multiplicity\":\"Single\",\"parameter_bindings\":[{\"expr\":{\"expr_kind\":\"reference\",\"path\":\"width\"},\"target_param\":\"width\"}],\"role\":\"operable_leaf\",\"slot_id\":\"sash\",\"transform_binding\":{\"translation\":[{\"expr_kind\":\"literal\",\"value\":0},{\"expr_kind\":\"literal\",\"value\":0.025},{\"expr_kind\":\"literal\",\"value\":1e-7}],\"translation_unit\":\"m\"}},{\"definition_id\":{\"digest\":\"blake3:942adff981ad5204212a24c1b1c1129437abbfc327aeb3cccb2ecb5ab553a81c\"},\"multiplicity\":\"Single\",\"parameter_bindings\":[],\"role\":\"hardware\",\"slot_id\":\"lock\",\"suppression_expr\":{\"expr_kind\":\"reference\",\"path\":\"has_lock\"},\"transform_binding\":{}}],\"constraints\":[{\"dependencies\":[\"width\"],\"expr\":{\"expr_kind\":\"reference\",\"path\":\"width\"},\"id\":\"wide_enough\",\"message\":\"Window is narrow\",\"severity\":\"Warning\"}],\"derived_parameters\":[{\"dependencies\":[\"width\",\"height\"],\"expr\":{\"expr_kind\":\"literal\",\"value\":1.08},\"metadata\":{\"mutability\":\"Input\"},\"name\":\"area\",\"param_type\":\"Numeric\"}]},\"evaluators\":[{\"RectangularExtrusion\":{\"depth_param\":\"height\",\"height_param\":\"height\",\"width_param\":\"width\"}}],\"representations\":[{\"kind\":\"PrimaryGeometry\",\"lod\":\"Detailed\",\"role\":\"Body\",\"update_policy\":\"OnDemand\"},{\"kind\":\"Annotation\",\"role\":{\"Custom\":\"plan_symbol\"}}],\"schema_version\":1},\"definition_kind\":\"Solid\",\"domain_data\":{\"note\":\"café 😀\",\"vendor\":{\"big\":1e+300,\"ratio\":0.30000000000000004,\"sku\":\"W-1\",\"tags\":[\"a\",\"b\"]}},\"interface\":{\"parameters\":[{\"default_value\":0.9,\"metadata\":{\"category\":\"size\",\"max\":3,\"min\":0.3,\"mutability\":\"Input\",\"scale_behavior\":\"scale_with_occurrence\",\"semantic_references\":[{\"authority\":\"dict.example/bsdd\",\"code\":\"overall-width\",\"version\":\"2024-01\"}],\"step\":0.05,\"unit\":{\"dimension\":\"length\",\"unit\":\"m\"}},\"name\":\"width\",\"override_policy\":\"Overridable\",\"param_type\":\"Numeric\"},{\"default_value\":1.2,\"metadata\":{\"mutability\":\"Input\"},\"name\":\"height\",\"override_policy\":\"Locked\",\"param_type\":\"Numeric\"},{\"default_value\":\"white\",\"geometry_affecting\":false,\"metadata\":{\"category\":\"style\",\"mutability\":\"Input\"},\"name\":\"finish\",\"override_policy\":\"Required\",\"param_type\":{\"Enum\":[\"white\",\"oak\"]}},{\"default_value\":true,\"metadata\":{\"mutability\":\"Input\"},\"name\":\"has_lock\",\"override_policy\":\"Overridable\",\"param_type\":\"Boolean\"}],\"void_declaration\":{\"exchange_role\":\"Opening\",\"placement\":{\"translation\":[0,0,0],\"yaw_radians\":0},\"shape\":{\"height_param\":\"height\",\"kind\":\"rectangular\",\"width_param\":\"width\"}}},\"material_assignment\":{\"render\":\"material_def.v1/oak\",\"type\":\"single\"},\"name\":\"Rich window\",\"semantic_references\":[{\"authority\":\"dict.example/bsdd\",\"code\":\"window\",\"version\":\"2024-01\"},{\"authority\":\"dict.example/ifc\",\"code\":\"IfcWindow\",\"version\":\"4.0\"},{\"authority\":\"dict.example/ifc\",\"code\":\"IfcWindow\",\"version\":\"4.3\"}],\"visibility\":\"public_variant\"},\"schema\":\"talos3d.definition.canonical/1\"}",
+      "definition": {
+        "base_definition_id": "frame.casing",
+        "body": {
+          "compound": {
+            "anchors": [
+              {
+                "id": "centre",
+                "kind": "origin"
+              }
+            ],
+            "child_slots": [
+              {
+                "definition_id": "frame.sash",
+                "parameter_bindings": [
+                  {
+                    "expr": {
+                      "expr_kind": "reference",
+                      "path": "width"
+                    },
+                    "target_param": "width"
+                  }
+                ],
+                "role": "operable_leaf",
+                "slot_id": "sash",
+                "transform_binding": {
+                  "translation": [
+                    {
+                      "expr_kind": "literal",
+                      "value": 0.0
+                    },
+                    {
+                      "expr_kind": "literal",
+                      "value": 0.025
+                    },
+                    {
+                      "expr_kind": "literal",
+                      "value": 1e-7
+                    }
+                  ],
+                  "translation_unit": "m"
+                }
+              },
+              {
+                "definition_id": "hardware.lock",
+                "role": "hardware",
+                "slot_id": "lock",
+                "suppression_expr": {
+                  "expr_kind": "reference",
+                  "path": "has_lock"
+                }
+              }
+            ],
+            "constraints": [
+              {
+                "dependencies": [
+                  "width"
+                ],
+                "expr": {
+                  "expr_kind": "reference",
+                  "path": "width"
+                },
+                "id": "wide_enough",
+                "message": "Window is narrow",
+                "severity": "Warning"
+              }
+            ],
+            "derived_parameters": [
+              {
+                "dependencies": [
+                  "width",
+                  "height"
+                ],
+                "expr": {
+                  "expr_kind": "literal",
+                  "value": 1.08
+                },
+                "name": "area",
+                "param_type": "Numeric"
+              }
+            ]
+          },
+          "evaluators": [
+            {
+              "RectangularExtrusion": {
+                "depth_param": "height",
+                "height_param": "height",
+                "width_param": "width"
+              }
+            }
+          ],
+          "representations": [
+            {
+              "kind": "PrimaryGeometry",
+              "lod": "Detailed",
+              "role": "Body",
+              "update_policy": "OnDemand"
+            },
+            {
+              "kind": "Annotation",
+              "role": {
+                "Custom": "plan_symbol"
+              }
+            }
+          ],
+          "schema_version": 1
+        },
+        "definition_kind": "Solid",
+        "definition_version": 7,
+        "domain_data": {
+          "note": "café 😀",
+          "vendor": {
+            "big": 1e+300,
+            "ratio": 0.30000000000000004,
+            "sku": "W-1",
+            "tags": [
+              "a",
+              "b"
+            ]
+          }
+        },
+        "id": "def.rich",
+        "interface": {
+          "parameters": [
+            {
+              "default_value": 0.9,
+              "metadata": {
+                "category": "size",
+                "max": 3.0,
+                "min": 0.3,
+                "scale_behavior": "scale_with_occurrence",
+                "semantic_references": [
+                  {
+                    "authority": "dict.example/bsdd",
+                    "code": "overall-width",
+                    "version": "2024-01"
+                  }
+                ],
+                "step": 0.05,
+                "unit": {
+                  "dimension": "length",
+                  "unit": "m"
+                }
+              },
+              "name": "width",
+              "override_policy": "Overridable",
+              "param_type": "Numeric"
+            },
+            {
+              "default_value": 1.2,
+              "geometry_affecting": true,
+              "metadata": {},
+              "name": "height",
+              "override_policy": "Locked",
+              "param_type": "Numeric"
+            },
+            {
+              "default_value": "white",
+              "geometry_affecting": false,
+              "metadata": {
+                "category": "style"
+              },
+              "name": "finish",
+              "override_policy": "Required",
+              "param_type": {
+                "Enum": [
+                  "white",
+                  "oak"
+                ]
+              }
+            },
+            {
+              "default_value": true,
+              "metadata": {},
+              "name": "has_lock",
+              "override_policy": "Overridable",
+              "param_type": "Boolean"
+            }
+          ],
+          "void_declaration": {
+            "exchange_role": "Opening",
+            "placement": {
+              "translation": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "yaw_radians": 0.0
+            },
+            "shape": {
+              "height_param": "height",
+              "kind": "rectangular",
+              "width_param": "width"
+            }
+          }
+        },
+        "material_assignment": {
+          "render": "material_def.v1/oak",
+          "type": "single"
+        },
+        "name": "Rich window",
+        "semantic_references": [
+          {
+            "authority": "dict.example/ifc",
+            "code": "IfcWindow",
+            "version": "4.3"
+          },
+          {
+            "authority": "dict.example/bsdd",
+            "code": "window",
+            "version": "2024-01"
+          },
+          {
+            "authority": "dict.example/ifc",
+            "code": "IfcWindow",
+            "version": "4.0"
+          }
+        ],
+        "visibility": "public_variant"
+      },
+      "dependency_digests": {
+        "frame.casing": "blake3:2b849f29c0112305dc68c63b3997b4ac3053325657df08676b2527052c35cc3e",
+        "frame.sash": "blake3:a4c4ca2b4f798b45e6d053285a7cf1e7e672f854af3f885c88f3bdd5d0fae0fd",
+        "hardware.lock": "blake3:942adff981ad5204212a24c1b1c1129437abbfc327aeb3cccb2ecb5ab553a81c"
+      },
+      "digest": "blake3:3b06b3d4e0429af8b5c3d54c5056371be3f8b99b588a79e28712dc002c59c886",
+      "name": "rich_with_semantic_references"
     }
   ]
 }

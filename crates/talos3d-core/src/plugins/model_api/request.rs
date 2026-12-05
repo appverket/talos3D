@@ -486,6 +486,22 @@ pub(super) enum ModelApiRequest {
         request: super::concept_tools::PublishAnchorsRequest,
         response: oneshot::Sender<ApiResult<super::concept_tools::PublishAnchorsResult>>,
     },
+    GetSemanticReferences {
+        request: super::semantic_reference_tools::GetSemanticReferencesRequest,
+        response: oneshot::Sender<
+            ApiResult<super::semantic_reference_tools::GetSemanticReferencesResult>,
+        >,
+    },
+    SetSemanticReferences {
+        request: super::semantic_reference_tools::SetSemanticReferencesRequest,
+        response: oneshot::Sender<
+            ApiResult<super::semantic_reference_tools::SetSemanticReferencesResult>,
+        >,
+    },
+    InspectSemanticVocabularies {
+        response:
+            oneshot::Sender<super::semantic_reference_tools::InspectSemanticVocabulariesResult>,
+    },
     CreateAssembly {
         request: CreateAssemblyRequest,
         response: oneshot::Sender<ApiResult<CreateAssemblyResult>>,
@@ -1987,6 +2003,20 @@ pub(super) fn handle_model_api_request(world: &mut World, request: ModelApiReque
         }
         ModelApiRequest::PublishAnchors { request, response } => {
             let _ = response.send(super::concept_tools::handle_publish_anchors(world, request));
+        }
+        ModelApiRequest::GetSemanticReferences { request, response } => {
+            let _ = response.send(
+                super::semantic_reference_tools::handle_get_semantic_references(world, request),
+            );
+        }
+        ModelApiRequest::SetSemanticReferences { request, response } => {
+            let _ = response.send(
+                super::semantic_reference_tools::handle_set_semantic_references(world, request),
+            );
+        }
+        ModelApiRequest::InspectSemanticVocabularies { response } => {
+            let _ = response
+                .send(super::semantic_reference_tools::handle_inspect_semantic_vocabularies(world));
         }
         ModelApiRequest::ListVocabulary {
             include_project_drafts,

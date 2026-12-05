@@ -11,6 +11,8 @@ pub(crate) mod document_dispatch;
 pub(crate) mod geometry_measurement;
 #[cfg(feature = "model-api")]
 mod recipe_history;
+#[cfg(feature = "model-api")]
+pub mod semantic_reference_tools;
 
 #[cfg(all(test, feature = "model-api"))]
 use crate::plugins::history::apply_pending_history_commands;
@@ -667,6 +669,11 @@ fn entity_details_from_snapshot(world: &World, snapshot: &BoxedEntity) -> Entity
             .as_ref()
             .and_then(|e| e.get::<crate::semantics::SemanticBindings>())
             .map(|b| b.bindings.clone())
+            .unwrap_or_default(),
+        semantic_references: entity
+            .as_ref()
+            .and_then(|e| e.get::<crate::semantics::SemanticReferences>())
+            .map(|r| r.references.clone())
             .unwrap_or_default(),
         properties: snapshot
             .property_fields()
@@ -6482,6 +6489,21 @@ fn parse_override_policy(
     }
 }
 
+/// Parse an optional `semantic_references` array into a validated set.
+/// Absence yields an empty set; a malformed member is an error, never dropped.
+#[cfg(feature = "model-api")]
+fn parse_semantic_references(
+    value: Option<&Value>,
+) -> Result<crate::semantics::SemanticReferenceSet, String> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(Default::default());
+    };
+    let set: crate::semantics::SemanticReferenceSet = serde_json::from_value(value.clone())
+        .map_err(|error| format!("Invalid semantic_references: {error}"))?;
+    set.validate().map_err(|error| error.to_string())?;
+    Ok(set)
+}
+
 #[cfg(feature = "model-api")]
 fn parse_parameter_metadata(
     value: Option<&Value>,
@@ -6519,6 +6541,7 @@ fn parse_parameter_metadata(
         .transpose()?;
 
     Ok(ParameterMetadata {
+        semantic_references: parse_semantic_references(object.get("semantic_references"))?,
         unit: object
             .get("unit")
             .map(|value| {
@@ -7084,6 +7107,7 @@ fn build_definition_from_object(
     body.validate_schema_version()?;
 
     Ok(Definition {
+        semantic_references: parse_semantic_references(object.get("semantic_references"))?,
         id: DefinitionId::new(),
         base_definition_id: parse_optional_base_definition_id(object)?,
         name,
@@ -7380,6 +7404,10 @@ pub fn handle_update_definition(world: &mut World, request: Value) -> ApiResult<
 
     if obj.contains_key("domain_data") {
         after.domain_data = obj.get("domain_data").cloned().unwrap_or(Value::Null);
+    }
+
+    if obj.contains_key("semantic_references") {
+        after.semantic_references = parse_semantic_references(obj.get("semantic_references"))?;
     }
 
     let entry = {
@@ -11485,7 +11513,8 @@ pub fn register_model_api_edit_requests(world: &mut World) {
                     let id = match intent {
                         crate::semantics::PlanIntent::AssignConcept { entity, .. }
                         | crate::semantics::PlanIntent::RemoveConcept { entity, .. }
-                        | crate::semantics::PlanIntent::PublishAnchors { entity, .. } => *entity,
+                        | crate::semantics::PlanIntent::PublishAnchors { entity, .. }
+                        | crate::semantics::PlanIntent::SetSemanticReferences { entity, .. } => *entity,
                         crate::semantics::PlanIntent::Bind { subject, .. } => *subject,
                     };
                     ensure_user_editable_entity(world, id, "semantically edited")?;

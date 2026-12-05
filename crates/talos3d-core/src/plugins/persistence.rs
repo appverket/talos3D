@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::relational::registry::ParametricStore;
-use crate::semantics::{ConceptAssignment, PublishedAnchors, SemanticBindings};
+use crate::semantics::{ConceptAssignment, PublishedAnchors, SemanticBindings, SemanticReferences};
 use crate::{
     authored_entity::{BoxedEntity, EntityBounds},
     capability_registry::{CapabilityRegistry, DefaultsRegistry, ElementClassAssignment},
@@ -284,6 +284,10 @@ pub struct PersistedSemanticSidecars {
     /// Bindings this entity holds against other entities' anchors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantic_bindings: Option<SemanticBindings>,
+    /// ADR-068 §4: versioned external concept references. Persisted verbatim;
+    /// a reload never rewrites a version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_references: Option<SemanticReferences>,
     /// Stable datum, envelope reservation, and dimensional locks used when an
     /// architectural assembly is refined. This is a semantic sidecar rather
     /// than a geometry-type field so native walls, semantic assemblies, and
@@ -407,6 +411,7 @@ pub(crate) fn capture_semantic_sidecars(
         concept: entity_ref.get::<ConceptAssignment>().cloned(),
         published_anchors: entity_ref.get::<PublishedAnchors>().cloned(),
         semantic_bindings: entity_ref.get::<SemanticBindings>().cloned(),
+        semantic_references: entity_ref.get::<SemanticReferences>().cloned(),
         setting_out_contract: entity_ref.get::<SettingOutContract>().cloned(),
     };
     (sidecars.layer_assignment.is_some()
@@ -423,6 +428,7 @@ pub(crate) fn capture_semantic_sidecars(
         || sidecars.concept.is_some()
         || sidecars.published_anchors.is_some()
         || sidecars.semantic_bindings.is_some()
+        || sidecars.semantic_references.is_some()
         || sidecars.setting_out_contract.is_some())
     .then_some(sidecars)
 }
@@ -474,6 +480,9 @@ pub(crate) fn apply_semantic_sidecars(
         entity_mut.insert(component.clone());
     }
     if let Some(component) = &sidecars.semantic_bindings {
+        entity_mut.insert(component.clone());
+    }
+    if let Some(component) = &sidecars.semantic_references {
         entity_mut.insert(component.clone());
     }
     if let Some(component) = &sidecars.setting_out_contract {
@@ -3003,6 +3012,7 @@ mod tests {
         };
         let mut source = shell_world();
         let definition = Definition {
+            semantic_references: Default::default(),
             id: DefinitionId("same-design".into()),
             base_definition_id: None,
             name: "Current project version".into(),
@@ -3470,6 +3480,7 @@ mod tests {
         let definition_id = DefinitionId("test.collection.parent".to_string());
         let child_definition_id = DefinitionId("test.collection.child".to_string());
         let definition = Definition {
+            semantic_references: Default::default(),
             id: definition_id.clone(),
             base_definition_id: None,
             name: "Collection Parent".to_string(),
@@ -3714,6 +3725,7 @@ mod tests {
     fn legacy_param_types_round_trip_through_project_file_after_hosting_extension() {
         let definition_id = DefinitionId("test.legacy.params".to_string());
         let definition = Definition {
+            semantic_references: Default::default(),
             id: definition_id.clone(),
             base_definition_id: None,
             name: "Legacy Parameter Definition".to_string(),
@@ -4231,6 +4243,7 @@ mod tests {
     fn load_project_restores_definition_occurrences_as_editable_roots() {
         let definition_id = DefinitionId("test.window.definition".to_string());
         let definition = Definition {
+            semantic_references: Default::default(),
             id: definition_id.clone(),
             base_definition_id: None,
             name: "Test Window".to_string(),

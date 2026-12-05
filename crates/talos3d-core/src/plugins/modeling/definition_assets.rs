@@ -197,6 +197,7 @@ mod tests {
 
     fn fixture() -> Definition {
         Definition {
+            semantic_references: Default::default(),
             id: DefinitionId("fixture.native-asset".into()),
             base_definition_id: None,
             name: "Native asset fixture".into(),

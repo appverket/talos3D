@@ -140,6 +140,21 @@ fn rich_json() -> Value {
     })
 }
 
+/// `rich_json` plus versioned semantic references on the Definition and on a
+/// parameter descriptor, deliberately authored out of canonical order.
+fn referenced_json() -> Value {
+    let mut value = rich_json();
+    value["semantic_references"] = json!([
+        { "authority": "dict.example/ifc", "code": "IfcWindow", "version": "4.3" },
+        { "authority": "dict.example/bsdd", "code": "window", "version": "2024-01" },
+        { "authority": "dict.example/ifc", "code": "IfcWindow", "version": "4.0" }
+    ]);
+    value["interface"]["parameters"][0]["metadata"]["semantic_references"] = json!([
+        { "authority": "dict.example/bsdd", "code": "overall-width", "version": "2024-01" }
+    ]);
+    value
+}
+
 fn definition(value: &Value) -> Definition {
     serde_json::from_value(value.clone()).expect("fixture deserializes as a Definition")
 }
@@ -181,6 +196,10 @@ fn vectors() -> Vec<Vector> {
         Vector {
             name: "rich_with_dependencies",
             definition: rich_json(),
+        },
+        Vector {
+            name: "rich_with_semantic_references",
+            definition: referenced_json(),
         },
     ]
 }
@@ -359,7 +378,7 @@ fn local_alias_version_and_library_placement_do_not_change_the_digest() {
     // Residency, trust, library placement, cache paths, and timestamps are not
     // Definition fields. Pin the full top-level field set so that adding one
     // forces a conscious semantic/non-semantic decision here.
-    let wire = serde_json::to_value(definition(&rich_json())).unwrap();
+    let wire = serde_json::to_value(definition(&referenced_json())).unwrap();
     let mut keys: Vec<&str> = wire
         .as_object()
         .unwrap()
@@ -379,6 +398,7 @@ fn local_alias_version_and_library_placement_do_not_change_the_digest() {
             "interface",
             "material_assignment",
             "name",
+            "semantic_references",
             "visibility",
         ]
     );
@@ -641,52 +661,52 @@ fn every_wire_leaf_is_semantic_or_declared_non_semantic() {
             _ => out.push(path),
         }
     }
-    let base = rich_json();
-    let base_digest = digest(&base);
-    let mut paths = Vec::new();
-    leaves(&base, String::new(), &mut paths);
-
     let (mut checked, mut unloadable) = (0, Vec::new());
-    for path in paths {
-        let leaf = base.pointer(&path).expect("leaf").clone();
-        let perturbed = match leaf {
-            Value::Bool(b) => json!(!b),
-            Value::Number(n) => json!(n.as_f64().unwrap_or(0.0) * 2.0 + 1.0),
-            Value::String(s) => json!(format!("{s}~")),
-            _ => continue,
-        };
-        let (parent, key) = path.rsplit_once('/').expect("parent");
-        let mut mutated = base.clone();
-        match mutated.pointer_mut(parent).expect("parent exists") {
-            Value::Object(map) => {
-                let key = key.replace("~1", "/").replace("~0", "~");
-                map.insert(key, perturbed);
+    for base in [rich_json(), referenced_json()] {
+        let base_digest = digest(&base);
+        let mut paths = Vec::new();
+        leaves(&base, String::new(), &mut paths);
+        for path in paths {
+            let leaf = base.pointer(&path).expect("leaf").clone();
+            let perturbed = match leaf {
+                Value::Bool(b) => json!(!b),
+                Value::Number(n) => json!(n.as_f64().unwrap_or(0.0) * 2.0 + 1.0),
+                Value::String(s) => json!(format!("{s}~")),
+                _ => continue,
+            };
+            let (parent, key) = path.rsplit_once('/').expect("parent");
+            let mut mutated = base.clone();
+            match mutated.pointer_mut(parent).expect("parent exists") {
+                Value::Object(map) => {
+                    let key = key.replace("~1", "/").replace("~0", "~");
+                    map.insert(key, perturbed);
+                }
+                Value::Array(items) => items[key.parse::<usize>().expect("index")] = perturbed,
+                _ => unreachable!("leaf parent is a container"),
             }
-            Value::Array(items) => items[key.parse::<usize>().expect("index")] = perturbed,
-            _ => unreachable!("leaf parent is a container"),
+            let Ok(def) = serde_json::from_value::<Definition>(mutated.clone()) else {
+                unloadable.push(path);
+                continue;
+            };
+            let table = dependency_table();
+            let Ok(changed) = def.semantic_digest(resolver(&table)) else {
+                // A perturbed dependency id is unresolved: also a (typed) change.
+                continue;
+            };
+            checked += 1;
+            let non_semantic = path == "/id" || path == "/definition_version";
+            assert_eq!(
+                changed == base_digest,
+                non_semantic,
+                "leaf {path}: digest {} the same but the field is {}semantic",
+                if changed == base_digest {
+                    "stayed"
+                } else {
+                    "changed, not"
+                },
+                if non_semantic { "non-" } else { "" },
+            );
         }
-        let Ok(def) = serde_json::from_value::<Definition>(mutated.clone()) else {
-            unloadable.push(path);
-            continue;
-        };
-        let table = dependency_table();
-        let Ok(changed) = def.semantic_digest(resolver(&table)) else {
-            // A perturbed dependency id is unresolved: also a (typed) change.
-            continue;
-        };
-        checked += 1;
-        let non_semantic = path == "/id" || path == "/definition_version";
-        assert_eq!(
-            changed == base_digest,
-            non_semantic,
-            "leaf {path}: digest {} the same but the field is {}semantic",
-            if changed == base_digest {
-                "stayed"
-            } else {
-                "changed, not"
-            },
-            if non_semantic { "non-" } else { "" },
-        );
     }
     assert!(
         checked >= 50,
@@ -762,4 +782,71 @@ fn changing_a_dependency_digest_changes_the_dependent_digest() {
         def.semantic_digest(resolver(&table)).unwrap(),
         def.semantic_digest(resolver(&changed)).unwrap()
     );
+}
+
+// --- semantic references (PP-232) ----------------------------------------
+
+#[test]
+fn semantic_references_are_in_the_digest_and_independent_of_order() {
+    let base = digest(&referenced_json());
+    assert_ne!(base, digest(&rich_json()), "references are semantic");
+
+    let mut reordered = referenced_json();
+    reordered["semantic_references"]
+        .as_array_mut()
+        .expect("array")
+        .reverse();
+    assert_eq!(base, digest(&reordered), "set order is not semantic");
+
+    // A duplicate collapses; an explicitly empty set equals an absent one.
+    let mut duplicated = referenced_json();
+    let first = duplicated["semantic_references"][0].clone();
+    duplicated["semantic_references"]
+        .as_array_mut()
+        .expect("array")
+        .push(first);
+    assert_eq!(base, digest(&duplicated));
+    let mut empty = rich_json();
+    empty["semantic_references"] = json!([]);
+    assert_eq!(digest(&rich_json()), digest(&empty));
+}
+
+#[test]
+fn every_semantic_reference_change_changes_the_digest() {
+    let base = digest(&referenced_json());
+    let mutations: [(&str, fn(&mut Value)); 5] = [
+        ("version bump", |v| {
+            v["semantic_references"][0]["version"] = json!("2025-01")
+        }),
+        ("code change", |v| {
+            v["semantic_references"][0]["code"] = json!("door")
+        }),
+        ("authority change", |v| {
+            v["semantic_references"][0]["authority"] = json!("dict.example/other")
+        }),
+        ("reference removed", |v| {
+            v["semantic_references"]
+                .as_array_mut()
+                .expect("array")
+                .pop();
+        }),
+        ("parameter reference version bump", |v| {
+            v["interface"]["parameters"][0]["metadata"]["semantic_references"][0]["version"] =
+                json!("2025-01")
+        }),
+    ];
+    for (label, mutate) in mutations {
+        let mut value = referenced_json();
+        mutate(&mut value);
+        assert_ne!(base, digest(&value), "{label} must change the digest");
+    }
+}
+
+#[test]
+fn definitions_without_references_keep_their_pre_pp232_wire_form() {
+    let wire = serde_json::to_value(definition(&rich_json())).expect("wire");
+    assert!(wire.get("semantic_references").is_none());
+    assert!(wire
+        .pointer("/interface/parameters/0/metadata/semantic_references")
+        .is_none());
 }

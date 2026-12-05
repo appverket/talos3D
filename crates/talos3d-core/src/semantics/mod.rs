@@ -41,6 +41,7 @@ pub mod kernel;
 pub mod lint;
 pub mod pack;
 pub mod plan;
+pub mod reference;
 pub mod registry;
 
 #[cfg(test)]
@@ -61,6 +62,11 @@ pub use kernel::{evaluate, PendingObligation, Refusal, Verdict};
 pub use lint::{lint_corpus, CorpusFinding, CorpusFindingKind};
 pub use pack::ConceptGraphPack;
 pub use plan::{AnchorInstanceId, BindTarget, PlanIntent, SemanticContext, SemanticPlan};
+pub use reference::{
+    AllowedConceptValue, ConceptDescription, ReferenceResolution, SemanticReference,
+    SemanticReferenceError, SemanticReferenceSet, SemanticReferences, SemanticVocabularyAppExt,
+    SemanticVocabularyProvider, SemanticVocabularyProviders, UnresolvedReason,
+};
 pub use registry::SemanticRegistry;
 
 #[cfg(test)]

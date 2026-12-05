@@ -314,6 +314,9 @@ pub(super) const TOOL_CATEGORIES: &[(&str, ToolCategory)] = &[
     ("list_vocabulary", ToolCategory::Inspection),
     ("resolve_domain_term", ToolCategory::Discovery),
     ("assign_concept", ToolCategory::Editing),
+    ("get_semantic_references", ToolCategory::Inspection),
+    ("set_semantic_references", ToolCategory::Editing),
+    ("inspect_semantic_vocabularies", ToolCategory::Inspection),
     ("publish_anchors", ToolCategory::Editing),
     (
         "preview_semantic_assembly_from_selection",

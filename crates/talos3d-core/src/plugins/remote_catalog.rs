@@ -1527,6 +1527,7 @@ mod inner {
 
         fn make_definition(id: &str) -> Definition {
             Definition {
+                semantic_references: Default::default(),
                 id: DefinitionId(id.to_owned()),
                 base_definition_id: None,
                 name: format!("Test {id}"),

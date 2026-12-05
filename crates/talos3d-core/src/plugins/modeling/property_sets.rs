@@ -38,6 +38,7 @@ use serde_json::Value;
 
 use crate::plugins::identity::ElementId;
 use crate::plugins::modeling::definition::DefinitionId;
+use crate::semantics::SemanticReferenceSet;
 
 // ---------------------------------------------------------------------------
 // Property value + type system
@@ -169,6 +170,9 @@ pub struct PropertyDef {
     /// prompts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Versioned external concept references for this property (ADR-068 §4).
+    #[serde(default, skip_serializing_if = "SemanticReferenceSet::is_empty")]
+    pub semantic_references: SemanticReferenceSet,
 }
 
 impl PropertyDef {
@@ -179,7 +183,16 @@ impl PropertyDef {
             unit: None,
             required_for: Vec::new(),
             description: None,
+            semantic_references: SemanticReferenceSet::new(),
         }
+    }
+
+    pub fn with_semantic_references(
+        mut self,
+        references: impl IntoIterator<Item = crate::semantics::SemanticReference>,
+    ) -> Self {
+        self.semantic_references = references.into_iter().collect();
+        self
     }
 
     pub fn with_unit(mut self, unit: impl Into<String>) -> Self {

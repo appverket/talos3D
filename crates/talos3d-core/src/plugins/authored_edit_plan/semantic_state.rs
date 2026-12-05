@@ -3,7 +3,7 @@
 use super::*;
 use crate::semantics::{
     BindTarget, ConceptAssignment, PlanIntent, PublishedAnchor, PublishedAnchors, SemanticBinding,
-    SemanticBindings,
+    SemanticBindings, SemanticReferences,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -11,6 +11,7 @@ pub(super) struct State {
     concept: Option<ConceptAssignment>,
     published_anchors: Option<PublishedAnchors>,
     bindings: Option<SemanticBindings>,
+    references: Option<SemanticReferences>,
 }
 impl State {
     fn capture(world: &World, id: ElementId) -> Option<Self> {
@@ -19,6 +20,7 @@ impl State {
             concept: world.get::<ConceptAssignment>(entity).cloned(),
             published_anchors: world.get::<PublishedAnchors>(entity).cloned(),
             bindings: world.get::<SemanticBindings>(entity).cloned(),
+            references: world.get::<SemanticReferences>(entity).cloned(),
         })
     }
     fn apply(&self, world: &mut World, id: ElementId) {
@@ -27,7 +29,12 @@ impl State {
             return;
         };
         let mut entity = world.entity_mut(entity);
-        entity.remove::<(ConceptAssignment, PublishedAnchors, SemanticBindings)>();
+        entity.remove::<(
+            ConceptAssignment,
+            PublishedAnchors,
+            SemanticBindings,
+            SemanticReferences,
+        )>();
         if let Some(value) = &self.concept {
             entity.insert(value.clone());
         }
@@ -35,6 +42,9 @@ impl State {
             entity.insert(value.clone());
         }
         if let Some(value) = &self.bindings {
+            entity.insert(value.clone());
+        }
+        if let Some(value) = &self.references {
             entity.insert(value.clone());
         }
     }
@@ -73,7 +83,8 @@ pub(super) fn capture(
         match intent {
             PlanIntent::AssignConcept { entity, .. }
             | PlanIntent::RemoveConcept { entity, .. }
-            | PlanIntent::PublishAnchors { entity, .. } => {
+            | PlanIntent::PublishAnchors { entity, .. }
+            | PlanIntent::SetSemanticReferences { entity, .. } => {
                 ids.insert(*entity);
             }
             PlanIntent::Bind {
@@ -128,6 +139,15 @@ pub(super) fn capture(
                 state.concept = None;
                 state.published_anchors = None;
                 state.bindings = None;
+            }
+            PlanIntent::SetSemanticReferences { entity, references } => {
+                references
+                    .validate()
+                    .map_err(|error| PlanError::InvalidSnapshots(error.to_string()))?;
+                changes.get_mut(entity).unwrap().after.references =
+                    (!references.is_empty()).then(|| SemanticReferences {
+                        references: references.clone(),
+                    });
             }
             PlanIntent::PublishAnchors { entity, anchors } => {
                 let state = &mut changes.get_mut(entity).unwrap().after;

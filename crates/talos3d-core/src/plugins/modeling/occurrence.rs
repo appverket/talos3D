@@ -2750,6 +2750,7 @@ mod pp_098_dirty_taxonomy_tests {
     fn registry_with_definition() -> (DefinitionSnapshot, DefinitionId) {
         let definition_id = DefinitionId("dirty.test".to_string());
         let definition = Definition {
+            semantic_references: Default::default(),
             id: definition_id.clone(),
             base_definition_id: None,
             name: "Dirty Test".to_string(),
@@ -3052,6 +3053,7 @@ mod pp_098_occurrence_cache_tests {
 
     fn rectangular_definition() -> Definition {
         Definition {
+            semantic_references: Default::default(),
             visibility: crate::plugins::modeling::definition::DefinitionVisibility::PublicRoot,
             id: DefinitionId("cached.window".to_string()),
             base_definition_id: None,
@@ -3106,6 +3108,7 @@ mod pp_098_occurrence_cache_tests {
 
     fn compound_definition(child_definition_id: DefinitionId) -> Definition {
         Definition {
+            semantic_references: Default::default(),
             visibility: crate::plugins::modeling::definition::DefinitionVisibility::PublicRoot,
             id: DefinitionId("cached.body.compound".to_string()),
             base_definition_id: None,
@@ -4173,6 +4176,7 @@ mod trig_and_rotation_tests {
     /// Build a leaf rectangular-extrusion definition.
     fn leaf_definition(id: &str) -> Definition {
         Definition {
+            semantic_references: Default::default(),
             visibility: crate::plugins::modeling::definition::DefinitionVisibility::PublicRoot,
             id: DefinitionId(id.to_string()),
             base_definition_id: None,
@@ -4232,6 +4236,7 @@ mod trig_and_rotation_tests {
     /// `rotation_euler_deg = [0, 0, 90]` (90° about Z in the parent's local frame).
     fn compound_with_z_rotation(child_id: DefinitionId) -> Definition {
         Definition {
+            semantic_references: Default::default(),
             visibility: crate::plugins::modeling::definition::DefinitionVisibility::PublicRoot,
             id: DefinitionId("rot.body.compound".to_string()),
             base_definition_id: None,
@@ -4325,6 +4330,7 @@ mod trig_and_rotation_tests {
         // Verify existing behavior: no rotation_euler_deg → identity rotation (parent's).
         let leaf = leaf_definition("norot.leaf");
         let compound = Definition {
+            semantic_references: Default::default(),
             visibility: crate::plugins::modeling::definition::DefinitionVisibility::PublicRoot,
             id: DefinitionId("norot.body.compound".to_string()),
             base_definition_id: None,

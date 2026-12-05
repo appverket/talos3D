@@ -23,6 +23,7 @@ use crate::plugins::{
     units::ParameterUnit,
 };
 use crate::relational::param_expr::{CmpOp, Env, Predicate, Quantity, ScalarExpr};
+use crate::semantics::SemanticReferenceSet;
 
 // ---------------------------------------------------------------------------
 // Global counters
@@ -240,6 +241,9 @@ pub struct ParameterMetadata {
     pub mutability: ParameterMutability,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale_behavior: Option<ParameterScaleBehavior>,
+    /// Versioned external concept references for this parameter (ADR-068 §4).
+    #[serde(default, skip_serializing_if = "SemanticReferenceSet::is_empty")]
+    pub semantic_references: SemanticReferenceSet,
 }
 
 // ---------------------------------------------------------------------------
@@ -1750,6 +1754,11 @@ pub struct Definition {
     /// Core treats this as opaque JSON and round-trips it unchanged.
     #[cfg_attr(feature = "model-api", schemars(default))]
     pub domain_data: Value,
+    /// Versioned, non-authoritative references to external vocabulary
+    /// concepts (ADR-068 §4). Many-to-many; part of the semantic digest.
+    /// Omitted from the wire form when empty so existing digests are stable.
+    #[cfg_attr(feature = "model-api", schemars(default))]
+    pub semantic_references: SemanticReferenceSet,
 }
 
 impl Serialize for Definition {
@@ -1772,6 +1781,8 @@ impl Serialize for Definition {
             #[serde(skip_serializing_if = "definition_visibility_is_public")]
             visibility: &'a DefinitionVisibility,
             domain_data: &'a Value,
+            #[serde(skip_serializing_if = "SemanticReferenceSet::is_empty")]
+            semantic_references: &'a SemanticReferenceSet,
         }
 
         DefinitionWire {
@@ -1785,6 +1796,7 @@ impl Serialize for Definition {
             material_assignment: &self.material_assignment,
             visibility: &self.visibility,
             domain_data: &self.domain_data,
+            semantic_references: &self.semantic_references,
         }
         .serialize(serializer)
     }
@@ -1818,6 +1830,8 @@ impl<'de> Deserialize<'de> for Definition {
             visibility: DefinitionVisibility,
             #[serde(default)]
             domain_data: Value,
+            #[serde(default)]
+            semantic_references: SemanticReferenceSet,
         }
 
         let wire = DefinitionWire::deserialize(deserializer)?;
@@ -1847,6 +1861,7 @@ impl<'de> Deserialize<'de> for Definition {
             material_assignment: wire.material_assignment,
             visibility: wire.visibility,
             domain_data: wire.domain_data,
+            semantic_references: wire.semantic_references,
         })
     }
 }
@@ -3122,6 +3137,7 @@ fn merge_definition(base: Definition, child: Definition) -> Definition {
         // Visibility comes from the child (the specialised definition).
         visibility,
         domain_data,
+        semantic_references,
     } = child;
 
     let DefinitionBody {
@@ -3133,7 +3149,16 @@ fn merge_definition(base: Definition, child: Definition) -> Definition {
 
     let interface = merge_interface(base.interface, interface);
 
+    // A specialization keeps its own external references; with none of its own
+    // it inherits the base's (same rule as evaluators/representations).
+    let semantic_references = if semantic_references.is_empty() {
+        base.semantic_references
+    } else {
+        semantic_references
+    };
+
     Definition {
+        semantic_references,
         id,
         base_definition_id,
         name,
@@ -3516,6 +3541,7 @@ mod canonical_definition_body_tests {
     #[test]
     fn derived_dependencies_are_extracted_and_cycles_are_typed() {
         let definition = Definition {
+            semantic_references: Default::default(),
             id: DefinitionId("test.cycle".into()),
             base_definition_id: None,
             name: "Cycle".into(),
@@ -3811,6 +3837,7 @@ mod pp_dhost_param_type_tests {
         );
 
         let definition = Definition {
+            semantic_references: Default::default(),
             id: DefinitionId("unknown-unit".into()),
             base_definition_id: None,
             name: "Unknown unit".into(),
@@ -4216,6 +4243,7 @@ mod pp_098_geometry_param_hash_tests {
 
     fn definition_with_params(params: Vec<ParameterDef>) -> Definition {
         Definition {
+            semantic_references: Default::default(),
             visibility: DefinitionVisibility::PublicRoot,
             id: DefinitionId("hash.test".to_string()),
             base_definition_id: None,
@@ -4330,6 +4358,7 @@ mod pp_099_material_assignment_relocation_tests {
 
     fn blank_definition_with_id(id: &str) -> Definition {
         Definition {
+            semantic_references: Default::default(),
             visibility: DefinitionVisibility::PublicRoot,
             id: DefinitionId(id.to_string()),
             base_definition_id: None,

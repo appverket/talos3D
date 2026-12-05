@@ -5393,6 +5393,7 @@ mod tests {
             metadata: ParameterMetadata::default(),
         };
         let definition = Definition {
+            semantic_references: Default::default(),
             id: def_id.clone(),
             base_definition_id: None,
             name: "TestDef".to_string(),
@@ -5498,6 +5499,7 @@ mod tests {
             metadata: ParameterMetadata::default(),
         };
         let definition = Definition {
+            semantic_references: Default::default(),
             id: def_id.clone(),
             base_definition_id: None,
             name: "SiblingDef".to_string(),
@@ -5581,6 +5583,7 @@ mod tests {
 
     fn test_definition(id: &str, name: &str, child_slots: Vec<(&str, &str)>) -> Definition {
         Definition {
+            semantic_references: Default::default(),
             id: DefinitionId(id.to_string()),
             base_definition_id: None,
             name: name.to_string(),

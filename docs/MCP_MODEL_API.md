@@ -1476,6 +1476,35 @@ Geometry edits still use the appropriate shared edit request or curated
 materializer. This bounded semantic request has no dedicated native drag UI;
 the wider interactive anchor-binding and regeneration acceptance remains open.
 
+### Versioned semantic references (ADR-068 §4)
+
+A `SemanticReference` is `{authority, code, version}`: an opaque vocabulary
+namespace, a stable concept/property identifier or URI, and the exact release
+it was taken from. References are non-authoritative, many-to-many and never
+change a type hierarchy or gate evaluation. Holders: entities (the
+`SemanticReferences` component, persisted in the semantic sidecar), Definitions
+(`semantic_references`, part of the canonical semantic digest), parameter
+descriptors (`metadata.semantic_references`) and property descriptors. Sets are
+normalized (sorted, de-duplicated), so persistence and digests do not depend on
+insertion order; a Definition with no references keeps its previous wire form
+and digest.
+
+* `set_semantic_references` replaces (default), adds or removes references on
+  an entity (`core.semantic` `SetSemanticReferences` intent: one undoable
+  edit plan, no semantic graph required), a Definition, or one parameter
+  (`definition_id` + `parameter_name`; the Definition update path). A
+  vocabulary version change is always this explicit edit.
+* `get_semantic_references` reads one holder, or finds every holder of an
+  exact reference. Each reference carries the explanation an installed
+  `SemanticVocabularyProvider` gives from pinned offline content, or why it
+  degraded: `no_provider`, `missing_snapshot`, `stale_version`,
+  `unknown_concept`. Degradation never affects evaluation.
+* `inspect_semantic_vocabularies` reports provider provenance (versions,
+  digests, counts).
+
+Core ships no dictionary. Domain packs install providers whose content is
+delivered as governed data.
+
 ### Native occurrence controls and polygon bodies
 
 `list_edit_requests` exposes `core.occurrence_parameters` when model-api planners

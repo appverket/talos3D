@@ -183,6 +183,9 @@ pub struct EntityDetails {
     pub published_anchors: Vec<crate::semantics::PublishedAnchor>,
     #[serde(default)]
     pub anchor_bindings: Vec<crate::semantics::SemanticBinding>,
+    /// Versioned external concept references (ADR-068 §4).
+    #[serde(default)]
+    pub semantic_references: crate::semantics::SemanticReferenceSet,
     pub properties: Vec<EntityPropertyDetails>,
 }
 
@@ -2055,6 +2058,8 @@ pub(super) struct DefinitionInputFields {
     pub parameters: Option<Vec<crate::plugins::modeling::definition::ParameterDef>>,
     pub domain_data: Option<serde_json::Map<String, Value>>,
     pub material_assignment: Option<crate::plugins::materials::MaterialAssignment>,
+    /// Versioned external concept references `{authority, code, version}`; non-authoritative.
+    pub semantic_references: Option<crate::semantics::SemanticReferenceSet>,
 }
 
 #[cfg(feature = "model-api")]

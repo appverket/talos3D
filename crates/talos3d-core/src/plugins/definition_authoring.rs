@@ -300,6 +300,7 @@ pub fn create_definition_draft(
 
 pub fn blank_definition(name: impl Into<String>) -> Definition {
     Definition {
+        semantic_references: Default::default(),
         id: DefinitionId::new(),
         base_definition_id: None,
         name: name.into(),
@@ -368,6 +369,7 @@ pub fn derive_definition_from_base(
     name: String,
 ) -> Definition {
     Definition {
+        semantic_references: Default::default(),
         id: DefinitionId::new(),
         base_definition_id: Some(base.id.clone()),
         name,

@@ -1796,6 +1796,29 @@ impl ModelApiServer {
             .await?
     }
 
+    async fn request_get_semantic_references(
+        &self,
+        request: super::semantic_reference_tools::GetSemanticReferencesRequest,
+    ) -> ApiResult<super::semantic_reference_tools::GetSemanticReferencesResult> {
+        self.round_trip(|response| ModelApiRequest::GetSemanticReferences { request, response })
+            .await?
+    }
+
+    async fn request_set_semantic_references(
+        &self,
+        request: super::semantic_reference_tools::SetSemanticReferencesRequest,
+    ) -> ApiResult<super::semantic_reference_tools::SetSemanticReferencesResult> {
+        self.round_trip(|response| ModelApiRequest::SetSemanticReferences { request, response })
+            .await?
+    }
+
+    async fn request_inspect_semantic_vocabularies(
+        &self,
+    ) -> Result<super::semantic_reference_tools::InspectSemanticVocabulariesResult, String> {
+        self.round_trip(|response| ModelApiRequest::InspectSemanticVocabularies { response })
+            .await
+    }
+
     async fn request_publish_anchors(
         &self,
         request: super::concept_tools::PublishAnchorsRequest,
@@ -9182,6 +9205,50 @@ reports the active frame. Returns the updated editing context. Call exit_group w
             .request_publish_anchors(params.0)
             .await
             .map_err(|error| McpError::invalid_params(error, None))?;
+        json_tool_result(result)
+    }
+
+    #[tool(
+        name = "get_semantic_references",
+        description = "Read versioned external vocabulary references ({authority, code, version}) of an entity (element_id), a Definition with its parameter/property descriptors (definition_id), or find every holder of one exact reference (reference). Each reference comes with the explanation an installed vocabulary provider gives from its pinned offline snapshot (multilingual labels, allowed values, units) or the reason it degraded (no provider, missing or stale snapshot, unknown concept). References are non-authoritative and never affect evaluation."
+    )]
+    pub(super) async fn get_semantic_references_tool(
+        &self,
+        params: Parameters<super::semantic_reference_tools::GetSemanticReferencesRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self
+            .request_get_semantic_references(params.0)
+            .await
+            .map_err(|error| McpError::invalid_params(error, None))?;
+        json_tool_result(result)
+    }
+
+    #[tool(
+        name = "set_semantic_references",
+        description = "Replace (default), add or remove versioned external vocabulary references on an entity (element_id; one undoable edit plan), a Definition (definition_id), or one of its parameters (definition_id + parameter_name). Changing a vocabulary version is always this explicit edit: add the new reference and remove the old; nothing ever rewrites a binding for you."
+    )]
+    pub(super) async fn set_semantic_references_tool(
+        &self,
+        params: Parameters<super::semantic_reference_tools::SetSemanticReferencesRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self
+            .request_set_semantic_references(params.0)
+            .await
+            .map_err(|error| McpError::invalid_params(error, None))?;
+        json_tool_result(result)
+    }
+
+    #[tool(
+        name = "inspect_semantic_vocabularies",
+        description = "List the installed offline vocabulary providers and the provenance of their pinned content (authority, pinned versions, content digests, counts). Empty means references are stored but cannot be explained."
+    )]
+    pub(super) async fn inspect_semantic_vocabularies_tool(
+        &self,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self
+            .request_inspect_semantic_vocabularies()
+            .await
+            .map_err(|error| McpError::internal_error(error, None))?;
         json_tool_result(result)
     }
 

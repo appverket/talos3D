@@ -84,6 +84,13 @@ pub enum PlanIntent {
         entity: ElementId,
         anchors: Vec<AnchorPublication>,
     },
+    /// Replace the external versioned references an entity carries
+    /// (ADR-068 §4). Non-authoritative: needs no concept and never arms the
+    /// kernel. An empty set clears the references.
+    SetSemanticReferences {
+        entity: ElementId,
+        references: super::reference::SemanticReferenceSet,
+    },
     /// Bind a concept-bearing entity through a registered predicate.
     Bind {
         subject: ElementId,
@@ -112,6 +119,14 @@ impl SemanticPlan {
 
     pub fn is_empty(&self) -> bool {
         self.intents.is_empty()
+    }
+
+    /// Whether any intent needs the Design Concept Graph. External semantic
+    /// references are non-authoritative and do not.
+    pub fn makes_admissibility_claim(&self) -> bool {
+        self.intents
+            .iter()
+            .any(|intent| !matches!(intent, PlanIntent::SetSemanticReferences { .. }))
     }
 
     pub fn with(mut self, intent: PlanIntent) -> Self {

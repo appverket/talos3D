@@ -159,7 +159,9 @@ impl AuthoredEditPlan {
         {
             return Err(PlanError::Stale);
         }
-        if !semantic_intents.is_empty() && !world.contains_resource::<SemanticGraph>() {
+        if semantic_intents.makes_admissibility_claim()
+            && !world.contains_resource::<SemanticGraph>()
+        {
             return Err(PlanError::InvalidSnapshots(
                 "No semantic graph is installed".into(),
             ));

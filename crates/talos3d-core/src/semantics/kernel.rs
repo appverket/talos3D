@@ -135,6 +135,8 @@ pub fn evaluate(
                     });
                 }
             }
+            // External references are non-authoritative: no admissibility claim.
+            PlanIntent::SetSemanticReferences { .. } => {}
             PlanIntent::Bind {
                 subject,
                 predicate,
