@@ -593,6 +593,158 @@ mod tests {
         assert!(draft_members(app.world(), draft).is_empty());
     }
 
+    /// A policy that admits one benign type and nothing else.
+    struct GatePolicy;
+
+    impl super::super::policy::DraftPolicy for GatePolicy {
+        fn id(&self) -> &str {
+            "test.gate"
+        }
+        fn label(&self) -> &str {
+            "Gate"
+        }
+        fn intents(&self) -> Vec<super::super::policy::DraftIntentDescriptor> {
+            vec![super::super::policy::DraftIntentDescriptor {
+                id: "thing".into(),
+                label: "Thing".into(),
+                description: "A typed thing".into(),
+                shape: super::super::policy::DraftShapeKind::Point,
+                parameter_schema: json!({"type": "object"}),
+            }]
+        }
+        fn generic_creation(&self, entity_type: &str) -> super::super::policy::GenericCreation {
+            if entity_type == "allowed_type" {
+                super::super::policy::GenericCreation::Allow
+            } else {
+                super::super::policy::GenericCreation::Refuse
+            }
+        }
+        fn bind(
+            &self,
+            _world: &World,
+            scope: &Value,
+        ) -> Result<super::super::policy::BoundScope, String> {
+            Ok(super::super::policy::BoundScope {
+                scope: scope.clone(),
+                plane: None,
+            })
+        }
+        fn resolve(
+            &self,
+            _world: &World,
+            _context: &super::super::policy::DraftPolicyContext<'_>,
+            _gesture: &super::super::policy::DraftGesture,
+        ) -> super::super::policy::PolicyResolution {
+            super::super::policy::PolicyResolution::Refused(
+                super::super::policy::PolicyRefusal::new("test", "test"),
+            )
+        }
+    }
+
+    /// Enter Drafting on a Draft bound to [`GatePolicy`].
+    fn enter_policy_drafting(app: &mut App) -> ElementId {
+        super::super::policy::register_draft_policy(app.world_mut(), GatePolicy);
+        let draft = ElementId(900);
+        let mut node = DraftNode::new("Policy Draft");
+        node.policy = Some(super::super::policy::DraftPolicyBinding {
+            policy_id: "test.gate".into(),
+            scope: Value::Null,
+        });
+        app.world_mut().spawn((draft, node));
+        app.world_mut()
+            .resource_mut::<DraftingWorkspaceState>()
+            .select_draft(Some(draft));
+        execute_toggle_drafting_workspace(app.world_mut(), &json!({"enabled": true}))
+            .expect("enter Drafting");
+        draft
+    }
+
+    fn box_count(world: &mut World) -> usize {
+        world
+            .query_filtered::<&ElementId, With<BoxPrimitive>>()
+            .iter(world)
+            .count()
+    }
+
+    #[test]
+    fn policy_draft_refuses_viewport_primitive_creation_without_mutating() {
+        let mut app = drafting_app();
+        enter_policy_drafting(&mut app);
+        app.update();
+        let revision = app.world().resource::<History>().revision_token();
+        enqueue_create_box(
+            app.world_mut(),
+            CreateBoxCommand {
+                centre: Vec3::ZERO,
+                half_extents: Vec3::splat(0.5),
+            },
+        );
+        app.world_mut().write_message(CreateEntityCommand {
+            snapshot: unit_box(ElementId(901), Vec3::ONE),
+        });
+        app.update();
+        assert_eq!(box_count(app.world_mut()), 0, "no primitive may be created");
+        assert_eq!(app.world().resource::<History>().revision_token(), revision);
+        let refusal = super::super::policy::refuse_generic_creation(
+            app.world(),
+            &unit_box(ElementId(902), Vec3::ZERO),
+        )
+        .expect("refused");
+        assert_eq!(refusal.code, "generic_creation_refused");
+        assert!(
+            refusal.alternatives.iter().any(|a| a.contains("'thing'")),
+            "the refusal points at the policy intents: {:?}",
+            refusal.alternatives
+        );
+    }
+
+    #[cfg(feature = "model-api")]
+    #[test]
+    fn policy_draft_refuses_agent_create_entity_with_a_pointer_to_the_intents() {
+        let mut app = drafting_app();
+        enter_policy_drafting(&mut app);
+        app.update();
+        let revision = app.world().resource::<History>().revision_token();
+        let error = crate::plugins::model_api::handle_create_entity(
+            app.world_mut(),
+            json!({"type": "box", "centre": [0.0, 0.0, 0.0], "half_extents": [1.0, 1.0, 1.0]}),
+        )
+        .expect_err("a generic box must be refused");
+        assert!(error.contains("generic_creation_refused"), "{error}");
+        assert!(error.contains("'thing'"), "{error}");
+        assert_eq!(box_count(app.world_mut()), 0);
+        assert_eq!(app.world().resource::<History>().revision_token(), revision);
+    }
+
+    #[test]
+    fn policy_draft_keeps_annotations_and_unbound_drafts_open() {
+        let mut app = drafting_app();
+        enter_policy_drafting(&mut app);
+        for snapshot in dimension_snapshots(620) {
+            assert!(
+                super::super::policy::refuse_generic_creation(app.world(), &snapshot).is_none(),
+                "dimension annotations are never refused"
+            );
+        }
+        // Leaving Drafting reopens generic creation, as does an unbound Draft.
+        execute_toggle_drafting_workspace(app.world_mut(), &json!({"enabled": false}))
+            .expect("exit Drafting");
+        assert!(super::super::policy::refuse_generic_creation(
+            app.world(),
+            &unit_box(ElementId(903), Vec3::ZERO)
+        )
+        .is_none());
+        enqueue_create_box(
+            app.world_mut(),
+            CreateBoxCommand {
+                centre: Vec3::ZERO,
+                half_extents: Vec3::splat(0.5),
+            },
+        );
+        app.update();
+        assert_eq!(box_count(app.world_mut()), 1);
+    }
+
     /// Both surfaces must resolve an unconstrained rotation to the same axis.
     /// The viewport reaches it through the transform state's axis constraint and
     /// the agent surface through the authoring frame; if those ever diverge, a

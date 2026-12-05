@@ -10956,6 +10956,13 @@ pub fn handle_create_entity(world: &mut World, json: Value) -> Result<u64, Strin
         )
     })?;
     let snapshot = factory.from_create_request(world, &request_json)?;
+    if let Some(refusal) = crate::plugins::drafting::refuse_generic_creation(world, &snapshot) {
+        return Err(format!(
+            "{} {}",
+            refusal.message,
+            serde_json::to_string(&refusal).unwrap_or_default()
+        ));
+    }
     let snapshot = match (semantic_annotation, validated_semantic) {
         (Some(annotation), Some(validated)) => crate::authored_material::with_refinement(
             snapshot,

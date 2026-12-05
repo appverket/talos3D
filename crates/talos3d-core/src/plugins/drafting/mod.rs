@@ -69,9 +69,10 @@ pub use plugin::{
 };
 pub use policy::{
     active_policy_binding, active_policy_intents, describe_model_plan, plan_model_request,
-    register_draft_policy, BoundScope, CorpusGapHint, DraftGesture, DraftIntentDescriptor,
-    DraftPolicy, DraftPolicyBinding, DraftPolicyContext, DraftPolicyRegistry, DraftShape,
-    DraftShapeKind, ModelPlan, PolicyRefusal, PolicyResolution, ResolvedRequest,
+    refuse_generic_creation, register_draft_policy, report_creation_refusal, BoundScope,
+    CorpusGapHint, DraftGesture, DraftIntentDescriptor, DraftPolicy, DraftPolicyBinding,
+    DraftPolicyContext, DraftPolicyRegistry, DraftShape, DraftShapeKind, GenericCreation,
+    ModelPlan, PolicyRefusal, PolicyResolution, ResolvedRequest,
 };
 pub use primitive::{
     DraftCircle, DraftLine, DraftPolyline, DraftPrimitiveGeometry, DraftPrimitiveKind,

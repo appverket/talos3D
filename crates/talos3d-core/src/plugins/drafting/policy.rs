@@ -292,6 +292,16 @@ pub struct BoundScope {
     pub plane: Option<DraftPlane>,
 }
 
+/// Whether a policy admits creating one entity type through the generic
+/// (primitive) creation path while its Draft is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GenericCreation {
+    /// Create as usual, for example an entity that carries no model geometry.
+    Allow,
+    /// Refuse and point at the policy's typed intents.
+    Refuse,
+}
+
 /// A domain's meaning for model-bearing strokes in a Draft.
 pub trait DraftPolicy: Send + Sync {
     /// Stable identifier persisted on Drafts.
@@ -300,6 +310,14 @@ pub trait DraftPolicy: Send + Sync {
     fn label(&self) -> &str;
     /// The typed intents this policy admits.
     fn intents(&self) -> Vec<DraftIntentDescriptor>;
+    /// Whether `entity_type` may be created through the generic creation path
+    /// (viewport primitive tools, `create_entity`, duplication, import) while
+    /// this policy's Draft is active. Drawing annotations are never asked: they
+    /// are not model content. The default refuses every model entity, so
+    /// floorplan content can only arrive through the typed intents.
+    fn generic_creation(&self, _entity_type: &str) -> GenericCreation {
+        GenericCreation::Refuse
+    }
     /// Validate `scope` against the current model and derive the Draft plane.
     fn bind(&self, world: &World, scope: &Value) -> Result<BoundScope, String>;
     /// Map one gesture to a registered request or a refusal. Must be pure with
@@ -523,6 +541,75 @@ pub fn active_policy_intents(world: &World) -> Vec<DraftIntentDescriptor> {
         .and_then(|r| r.get(&binding.policy_id))
         .map(|p| p.intents())
         .unwrap_or_default()
+}
+
+/// Why generic creation of `snapshot` is refused in the active policy Draft,
+/// or `None` when it may proceed.
+///
+/// This is the single predicate behind the viewport primitive tools, the
+/// agent `create_entity` surface and every other creation entry point, so a
+/// model-bearing shape cannot bypass the policy through a generic route.
+/// Drawing metadata (labels, dimensions, plane primitives) is never refused.
+/// Pure: it never mutates.
+#[must_use]
+pub fn refuse_generic_creation(
+    world: &World,
+    snapshot: &crate::authored_entity::BoxedEntity,
+) -> Option<PolicyRefusal> {
+    if snapshot.scope() == crate::authored_entity::EntityScope::DrawingMetadata {
+        return None;
+    }
+    // Gate only while the Drafting workspace is on with a selected Draft: the
+    // selection alone persists after Drafting is left.
+    super::authoring::active_draft_membership_target(world)?;
+    let binding = active_policy_binding(world)?;
+    let entity_type = snapshot.type_name();
+    let Some(policy) = world
+        .get_resource::<DraftPolicyRegistry>()
+        .and_then(|r| r.get(&binding.policy_id))
+    else {
+        return Some(PolicyRefusal::new(
+            "unknown_policy",
+            format!(
+                "Draft policy '{}' is not registered, so '{entity_type}' cannot be created in this Draft",
+                binding.policy_id
+            ),
+        ));
+    };
+    if policy.generic_creation(entity_type) == GenericCreation::Allow {
+        return None;
+    }
+    let intents = policy.intents();
+    let mut refusal = PolicyRefusal::new(
+        "generic_creation_refused",
+        format!(
+            "'{entity_type}' cannot be created directly in a '{}' Draft: model content here goes through the policy's typed intents",
+            binding.policy_id
+        ),
+    );
+    refusal.alternatives = intents
+        .iter()
+        .map(|i| {
+            format!(
+                "drafting.preview_model_request intent '{}': {}",
+                i.id, i.description
+            )
+        })
+        .chain(["drafting.create_* for labels, lines and dimensions (annotations)".to_string()])
+        .collect();
+    refusal.unresolved_decisions = vec![
+        "Use a typed intent (drafting.list_model_intents), or deselect the Draft to author unrelated 3D content".into(),
+    ];
+    Some(refusal)
+}
+
+/// Show a refusal where an interactive creation entry point has no error
+/// channel.
+pub fn report_creation_refusal(world: &mut World, refusal: &PolicyRefusal) {
+    warn!("refused generic creation: {}", refusal.message);
+    if let Some(mut status) = world.get_resource_mut::<crate::plugins::ui::StatusBarData>() {
+        status.set_feedback(refusal.message.clone(), 4.0);
+    }
 }
 
 /// Parameters of `drafting.preview_model_request`.

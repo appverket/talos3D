@@ -283,6 +283,14 @@ no governed path exists, a `corpus_gap`. It never mutates; apply the returned
 calls the same planner, previews the candidate from the plan's own snapshots and
 applies the reviewed plan through the same path.
 
+While Drafting is active on a policy-bound Draft, generic creation of model
+entities (viewport primitive tools, `create_entity`, duplication, import) is
+refused without mutating, with a `generic_creation_refused` refusal that points
+at the policy's intents; the policy may allow specific entity types through
+`DraftPolicy::generic_creation`. Drawing metadata (labels, dimensions, plane
+primitives) is never refused, and leaving Drafting or selecting an unbound
+Draft reopens generic creation.
+
 Linked documents use the same registered command surface. Discover and invoke
 `modeling.place_linked_model` to insert an external Talos3D document as a live
 instance. Pass `path` for any existing `.talos3d` project (optionally `name`);

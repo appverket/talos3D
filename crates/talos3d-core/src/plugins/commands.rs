@@ -822,6 +822,10 @@ fn enqueue_create_entity_in_frame(world: &mut World, snapshot: BoxedEntity, loca
             }
         }
     };
+    if let Some(refusal) = crate::plugins::drafting::refuse_generic_creation(world, &snapshot) {
+        crate::plugins::drafting::report_creation_refusal(world, &refusal);
+        return;
+    }
     let new_id = snapshot.element_id();
 
     // Creation and the membership edits it implies are one user-visible action,
