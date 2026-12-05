@@ -56,7 +56,7 @@ const MOVE_HANDLE_HINT: &str =
 const GUIDE_HANDLE_HINT: &str =
     "Drag the guide anchor to move · edit anchor/direction in Properties · Shift+G hides guides";
 const COMBINED_HANDLE_HINT: &str =
-    "Drag a corner to move · the top grip to lift · the ring grip to rotate · M/R/S to narrow";
+    "Drag any grip to move · X/Y/Z lock axis · the top grip to lift · the ring grip to rotate · M/R/S to narrow";
 
 /// Gizmo config group for the selection manipulator (corner/lift/rotate grips,
 /// the yaw ring, and the pivot marker). Configured at startup with a strongly
@@ -597,9 +597,17 @@ fn begin_handle_drag(world: &mut World, pending: PendingHandlePress) {
                 confirm_on_release: true,
             },
         ),
+        // Combined is the default Select-tool manipulator, so a displayed grip
+        // must move exactly as it does once Move is armed (M). A Vertex grip
+        // reaches here only when the entity has no property drag for it (for
+        // example a box corner), and then it grabs the whole selection like the
+        // aggregate corner grip drawn at the same place.
         HandleInteraction::Authored { .. } => match display_mode {
-            HandleDisplayMode::Move
-                if matches!(pending.handle.render_style, HandleRenderStyle::Center) =>
+            HandleDisplayMode::Move | HandleDisplayMode::Combined
+                if matches!(
+                    pending.handle.render_style,
+                    HandleRenderStyle::Center | HandleRenderStyle::Vertex
+                ) =>
             {
                 start_transform_mode_with_options(
                     world,
@@ -694,15 +702,12 @@ pub(crate) fn begin_grip_drag_for_test(
                 pivot_override: None,
             },
         ),
-        TestGrip::AuthoredCenter => {
-            world.resource_mut::<HandleContext>().display_mode = HandleDisplayMode::Move;
-            (
-                HandleRenderStyle::Center,
-                HandleInteraction::Authored {
-                    handle_id: "center".into(),
-                },
-            )
-        }
+        TestGrip::AuthoredCenter => (
+            HandleRenderStyle::Center,
+            HandleInteraction::Authored {
+                handle_id: "center".into(),
+            },
+        ),
     };
     begin_handle_drag(
         world,

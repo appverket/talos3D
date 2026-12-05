@@ -976,6 +976,7 @@ fn view_drag_fixture(pitch: f32) -> (World, Entity) {
     transform.rotate_around(Vec3::ZERO, Quat::from_rotation_x(pitch));
     world.spawn((
         camera,
+        bevy::camera::Projection::Orthographic(projection),
         GlobalTransform::from(transform),
         OrbitCamera::default(),
     ));
@@ -1051,4 +1052,113 @@ fn move_grip_drag_works_front_on_and_pitched_through_presentation_path() {
             moved
         );
     }
+}
+
+fn select_mode_pointer_world(pitch: f32) -> (World, Entity, Schedule) {
+    let (mut world, entity) = view_drag_fixture(pitch);
+    world.init_resource::<crate::plugins::scene_ray::PickApertures>();
+    world.init_resource::<crate::plugins::face_edit::FaceEditContext>();
+    world.init_resource::<crate::plugins::handles::HandleInteractionState>();
+    let mut schedule = Schedule::default();
+    schedule.add_systems(crate::plugins::handles::handle_handle_pointer_input);
+    (world, entity, schedule)
+}
+
+fn set_cursor(world: &mut World, x: f32, y: f32) {
+    world
+        .query::<&mut Window>()
+        .single_mut(world)
+        .unwrap()
+        .set_cursor_position(Some(Vec2::new(x, y)));
+}
+
+fn grip_screen_position(world: &mut World, grip: Vec3) -> Vec2 {
+    let (camera, transform) = world
+        .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+        .single(world)
+        .unwrap();
+    camera.world_to_viewport(transform, grip).unwrap()
+}
+
+/// Pressing a displayed Select-tool grip (authored Center or aggregate corner)
+/// must start its drag with no prior arming (M), through the real pointer
+/// system, and must not leave a pending selection click behind.
+#[test]
+fn select_tool_grip_press_drags_without_arming_front_on_and_pitched() {
+    for pitch in [0.0_f32, -0.25] {
+        for grip in [Vec3::ZERO, Vec3::splat(0.5)] {
+            let (mut world, entity, mut schedule) = select_mode_pointer_world(pitch);
+            let before = capture_snapshot(&world, ElementId(1)).unwrap();
+            let at = grip_screen_position(&mut world, grip);
+            set_cursor(&mut world, at.x, at.y);
+            crate::plugins::selection::inject_press_edge_for_test(&mut world, at);
+            schedule.run(&mut world);
+            assert_eq!(
+                crate::plugins::selection::pending_pointer_edges_for_test(&world),
+                0,
+                "grip press is consumed so selection/face-edit never see it"
+            );
+            set_cursor(&mut world, at.x + 100., at.y);
+            schedule.run(&mut world);
+            assert!(
+                !world.resource::<TransformState>().is_idle(),
+                "pitch {pitch} grip {grip}: Select-tool grip drag must start"
+            );
+            assert!(world.get::<Selected>(entity).is_some());
+            update_transform_preview(&mut world);
+            let active = world.resource::<ActiveTransformPreview>();
+            let plan = active.plan.clone().expect("candidate");
+            let presented = active.snapshots.clone();
+            assert_eq!(plan.after_snapshots(), presented);
+            let moved = presented[0].center();
+            assert!(moved.x > 0.5, "pitch {pitch} grip {grip}: {moved}");
+            if pitch == 0.0 {
+                // 100 px at 100 px/m along the view plane through the grip.
+                assert!(moved.abs_diff_eq(Vec3::X, 1e-4), "{moved}");
+            }
+            world
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::Enter);
+            confirm_transform(&mut world);
+            drain(&mut world);
+            assert_eq!(
+                capture_snapshot(&world, ElementId(1)).unwrap().center(),
+                moved
+            );
+            world.resource_mut::<PendingCommandQueue>().queue_undo();
+            drain(&mut world);
+            assert_eq!(
+                capture_snapshot(&world, ElementId(1)).as_ref(),
+                Some(&before)
+            );
+            world.resource_mut::<PendingCommandQueue>().queue_redo();
+            drain(&mut world);
+            assert_eq!(
+                capture_snapshot(&world, ElementId(1)).unwrap().center(),
+                moved
+            );
+        }
+    }
+}
+
+#[test]
+fn plain_click_on_a_grip_keeps_selection_and_starts_no_drag() {
+    let (mut world, entity, mut schedule) = select_mode_pointer_world(0.0);
+    set_cursor(&mut world, 400., 300.);
+    crate::plugins::selection::inject_press_edge_for_test(&mut world, Vec2::new(400., 300.));
+    world
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    schedule.run(&mut world);
+    world.resource_mut::<ButtonInput<MouseButton>>().clear();
+    world
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .release(MouseButton::Left);
+    schedule.run(&mut world);
+    assert!(world.resource::<TransformState>().is_idle());
+    assert!(world.get::<Selected>(entity).is_some());
+    assert!(!world
+        .resource::<crate::plugins::handles::HandleInteractionState>()
+        .is_busy());
+    assert!(world.resource::<InputOwnership>().is_idle());
 }
