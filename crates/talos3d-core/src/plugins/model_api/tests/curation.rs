@@ -421,3 +421,121 @@ async fn automatic_incident_storage_failure_preserves_the_guidance_error() {
     worker.await.unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn prose_corpus_request() -> RequestCorpusExpansionRequest {
+    let rationale = format!(
+        "Need a reusable component.\tDetails follow:\n{}",
+        "The opening needs a hosted frame with sill and head details. ".repeat(60)
+    );
+    assert!(rationale.len() > 2048);
+    RequestCorpusExpansionRequest {
+        element_class: Some("window".into()),
+        jurisdiction: None,
+        kind: "Definition library".into(),
+        rationale,
+    }
+}
+
+/// Ordinary agents write prose: a long rationale with a tab and a spaced,
+/// capitalized kind. Each of these alone used to fail local validation and
+/// dead-end in an opaque capture_unavailable (TALOS-nxwkkhfz).
+#[tokio::test]
+async fn corpus_expansion_records_free_form_agent_input_within_wire_bounds() {
+    let (sender, receiver) = mpsc::channel();
+    let worker = tokio::task::spawn_blocking(move || {
+        let mut world = init_model_api_test_world();
+        while let Ok(request) = receiver.recv() {
+            handle_model_api_request(&mut world, request);
+        }
+    });
+    let server = ModelApiServer::new(ModelApiRequestSender::new(sender));
+    let value: Value = server
+        .request_corpus_expansion_tool(Parameters(prose_corpus_request()))
+        .await
+        .unwrap()
+        .into_typed()
+        .unwrap();
+    let curation = &value["curation"];
+    assert_eq!(curation["recorded_locally"], true, "{value}");
+    assert_eq!(curation["knowledge_request_normalized"], true, "{value}");
+    assert_eq!(
+        value["required_next_tools"][0],
+        "get_harness_incident_status"
+    );
+    // Already-bounded input is recorded unchanged and keeps its identity.
+    let bounded: Value = server
+        .request_corpus_expansion_tool(Parameters(RequestCorpusExpansionRequest {
+            element_class: Some("component".into()),
+            jurisdiction: None,
+            kind: "recipe".into(),
+            rationale: "Missing an executable path.".into(),
+        }))
+        .await
+        .unwrap()
+        .into_typed()
+        .unwrap();
+    assert_eq!(bounded["curation"]["recorded_locally"], true, "{bounded}");
+    assert!(bounded["curation"]
+        .get("knowledge_request_normalized")
+        .is_none());
+    drop(server);
+    worker.await.unwrap();
+}
+
+/// When the host cannot record the gap, the response names the reason and
+/// routes to report_harness_incident with arguments it accepts.
+#[tokio::test]
+async fn unrecordable_corpus_expansion_routes_to_report_harness_incident() {
+    let dir = std::env::temp_dir().join(format!("talos-incident-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let blocker = dir.join("not-a-directory");
+    std::fs::write(&blocker, "private sentinel").unwrap();
+    let (server, _, worker) = detection_fixture(blocker.join("pending.json"));
+    let value: Value = server
+        .request_corpus_expansion_tool(Parameters(prose_corpus_request()))
+        .await
+        .unwrap()
+        .into_typed()
+        .unwrap();
+    let curation = &value["curation"];
+    assert_eq!(curation["status"], "capture_unavailable", "{value}");
+    assert_eq!(curation["recorded"], false);
+    assert!(!curation["reason"].as_str().unwrap().is_empty());
+    assert!(!curation.to_string().contains(dir.to_str().unwrap()));
+    assert_eq!(curation["fallback"]["tool"], "report_harness_incident");
+    assert_eq!(value["required_next_tools"][0], "report_harness_incident");
+    let arguments: crate::plugins::curation::reporting::ReportHarnessIncident =
+        serde_json::from_value(curation["fallback"]["arguments"].clone()).unwrap();
+    crate::plugins::curation::reporting::validate_incident_arguments(&arguments).unwrap();
+    assert_eq!(
+        arguments.applicability.path_kind.as_deref(),
+        Some("definition_library")
+    );
+    let request = arguments.knowledge_request.unwrap();
+    assert!(request.question.len() <= 2048 && !request.question.contains('\t'));
+    drop(server);
+    worker.await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn knowledge_gap_fallback_arguments_always_pass_local_validation() {
+    use crate::plugins::curation::reporting::{validate_incident_arguments, ReportHarnessIncident};
+    let long = "é".repeat(2000);
+    for (topic, question, kind) in [
+        ("window", "Missing a hosted component.", "recipe"),
+        ("", "   ", "  "),
+        ("\u{7}bell", "tab\there", "Definition Library!!"),
+        (long.as_str(), long.as_str(), "@@@"),
+        (
+            &" ".repeat(400),
+            &format!("{}x", " ".repeat(3000)),
+            "recipe",
+        ),
+    ] {
+        let value = server::knowledge_gap_fallback(topic, question, kind, "synthetic reason");
+        let arguments: ReportHarnessIncident =
+            serde_json::from_value(value["fallback"]["arguments"].clone()).unwrap();
+        validate_incident_arguments(&arguments).unwrap_or_else(|e| panic!("{kind}: {e}"));
+    }
+}

@@ -207,6 +207,96 @@ fn retain_followup(
     Ok(())
 }
 
+/// Free-form agent text fitted to `max` bytes at a char boundary, with control
+/// characters other than newline replaced by spaces. Blank text uses `fallback`.
+fn bounded_text(value: &str, max: usize, fallback: &str) -> String {
+    let text: String = value
+        .chars()
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
+        .collect();
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if text[..end].trim().is_empty() {
+        fallback.to_owned()
+    } else {
+        text[..end].to_owned()
+    }
+}
+
+/// A prose label as an incident identifier: lowercase, other characters
+/// folded to single underscores, bounded, and `fallback` when nothing remains.
+fn identifier_token(value: &str, fallback: &str) -> String {
+    let mut token = String::new();
+    for c in value.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() || "._:-".contains(c) {
+            token.push(c);
+        } else if !token.is_empty() && !token.ends_with('_') {
+            token.push('_');
+        }
+    }
+    let token = token.trim_end_matches('_');
+    let token = &token[..token.len().min(160)];
+    if identifier(token) {
+        token.to_owned()
+    } else {
+        fallback.to_owned()
+    }
+}
+
+/// The corpus-gap incident for a free-form agent request, normalized to the
+/// wire bounds `validate_local` enforces. The flag reports whether any input
+/// changed. `request_corpus_expansion` records exactly this incident and, when
+/// recording is unavailable, offers it as `report_harness_incident` arguments.
+pub fn knowledge_gap_incident(
+    topic: &str,
+    question: &str,
+    kind: &str,
+) -> (ReportHarnessIncident, bool) {
+    let path_kind = identifier_token(kind, "unspecified");
+    let topic_text = bounded_text(topic, 160, "unspecified_knowledge");
+    let request = KnowledgeRequest {
+        question: bounded_text(
+            question,
+            2048,
+            &format!("Missing {path_kind} coverage for {topic_text}"),
+        ),
+        topic: topic_text,
+    };
+    let normalized = request.topic != topic || request.question != question || path_kind != kind;
+    (
+        ReportHarnessIncident {
+            event_id: None,
+            kind: ObservationKind::CorpusGap,
+            applicability: RemedyKey {
+                gap_kind: Some("missing_knowledge".into()),
+                path_kind: Some(path_kind),
+                ..Default::default()
+            },
+            failure_code: "corpus_coverage_missing".into(),
+            app_revision: format!("core.{}", env!("CARGO_PKG_VERSION")),
+            knowledge_request: Some(request),
+        },
+        normalized,
+    )
+}
+
+/// Whether `report_harness_incident` would accept these arguments locally.
+pub fn validate_incident_arguments(request: &ReportHarnessIncident) -> Result<(), String> {
+    Observation {
+        schema: OBSERVATION_SCHEMA.into(),
+        event_id: uuid::Uuid::nil().to_string(),
+        kind: request.kind.clone(),
+        applicability: request.applicability.clone(),
+        failure_code: request.failure_code.clone(),
+        app_revision: request.app_revision.clone(),
+        export_authorized: false,
+        knowledge_request: request.knowledge_request.clone(),
+    }
+    .validate_local()
+}
+
 fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 160
@@ -582,37 +672,26 @@ impl HarnessIncidentStore {
         connection: &CurationConnection,
         bearer: Option<&str>,
     ) -> Result<Value, String> {
-        let request = KnowledgeRequest { topic, question };
-        request.validate()?;
+        let (mut incident, normalized) = knowledge_gap_incident(&topic, &question, &kind);
         // Stable identity per source/account/content; no raw topic in public remedy identifiers.
+        // Already-bounded input is unchanged by normalization and keeps its identity.
         let identity = serde_json::to_vec(&(
             source(connection)?,
             fingerprint(bearer),
-            &request,
-            &kind,
+            &incident.knowledge_request,
+            &incident.applicability.path_kind,
             env!("CARGO_PKG_VERSION"),
         ))
         .map_err(|_| "Invalid knowledge request")?;
         let digest = Sha256::digest(identity);
         let mut bytes = [0u8; 16];
         bytes.copy_from_slice(&digest[..16]);
-        self.report(
-            ReportHarnessIncident {
-                event_id: Some(uuid::Uuid::from_bytes(bytes).to_string()),
-                kind: ObservationKind::CorpusGap,
-                applicability: RemedyKey {
-                    gap_kind: Some("missing_knowledge".into()),
-                    path_kind: Some(kind),
-                    ..Default::default()
-                },
-                failure_code: "corpus_coverage_missing".into(),
-                app_revision: format!("core.{}", env!("CARGO_PKG_VERSION")),
-                knowledge_request: Some(request),
-            },
-            policy,
-            connection,
-            bearer,
-        )
+        incident.event_id = Some(uuid::Uuid::from_bytes(bytes).to_string());
+        let mut receipt = self.report(incident, policy, connection, bearer)?;
+        if normalized {
+            receipt["knowledge_request_normalized"] = json!(true);
+        }
+        Ok(receipt)
     }
 
     /// Deliver eligible reports, then read the exact event's durable receipt.

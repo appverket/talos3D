@@ -190,11 +190,12 @@ impl ModelApiServer {
         status
     }
     async fn capture_knowledge_gap(&self, topic: String, question: String, kind: String) -> Value {
+        let unavailable = |reason: &str| knowledge_gap_fallback(&topic, &question, &kind, reason);
         let Ok((policy, store, connection, corpus)) = self
             .round_trip(ModelApiRequest::HarnessIncidentContext)
             .await
         else {
-            return json!({"status":"capture_unavailable"});
+            return unavailable("Private incident host unavailable");
         };
         let (p, st, c, credential) = (
             policy.clone(),
@@ -202,7 +203,8 @@ impl ModelApiServer {
             connection.clone(),
             corpus.bearer_token.clone(),
         );
-        let record = move || st.report_gap(topic, question, kind, &p, &c, credential.as_deref());
+        let (t, q, k) = (topic.clone(), question.clone(), kind.clone());
+        let record = move || st.report_gap(t, q, k, &p, &c, credential.as_deref());
         #[cfg(not(target_arch = "wasm32"))]
         let result = tokio::task::spawn_blocking(record)
             .await
@@ -216,9 +218,7 @@ impl ModelApiServer {
                     .await;
                 receipt
             }
-            Err(_) => {
-                json!({"status":"capture_unavailable","note":"The knowledge gap remains unresolved; no repair is queued."})
-            }
+            Err(reason) => unavailable(&reason),
         }
     }
 
@@ -3160,6 +3160,28 @@ pub(super) fn released_knowledge_action(value: &mut Value, available: &[Value]) 
     });
     value["suggested_next_tool"] = json!("get_knowledge_asset");
     value["suggested_next_arguments"] = first["arguments"].clone();
+}
+
+/// A knowledge gap the host could not record never dead-ends: it names the
+/// bounded local reason and the exact `report_harness_incident` arguments for
+/// the same normalized corpus-gap incident.
+#[cfg(feature = "model-api")]
+pub(super) fn knowledge_gap_fallback(
+    topic: &str,
+    question: &str,
+    kind: &str,
+    reason: &str,
+) -> Value {
+    let (incident, _) =
+        crate::plugins::curation::reporting::knowledge_gap_incident(topic, question, kind);
+    let reason: String = reason.chars().take(240).collect();
+    json!({
+        "status":"capture_unavailable",
+        "recorded":false,
+        "reason":reason,
+        "note":"The knowledge gap was not recorded; no repair is queued. Report it with report_harness_incident using fallback.arguments, then inspect get_harness_incident_status.",
+        "fallback":{"tool":"report_harness_incident","arguments":incident}
+    })
 }
 
 #[cfg(feature = "model-api")]
@@ -10269,7 +10291,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
         name = "request_corpus_expansion",
         description = "Push a corpus-gap record requesting new coverage. Returns the created \
             open CorpusGapInfo record plus required closeout tools and completion criteria. \
-            This notifies the Talos curator under existing host consent; inspect curation.event_id and curation.notification_status, then get_harness_incident_status. Native modeling terms can still have scoped coverage gaps. It does not close the gap. element_class and \
+            This notifies the Talos curator under existing host consent; inspect curation.event_id and curation.notification_status, then get_harness_incident_status. If curation.status is capture_unavailable, call report_harness_incident with curation.fallback.arguments. Native modeling terms can still have scoped coverage gaps. It does not close the gap. element_class and \
             jurisdiction are optional; kind is required (e.g. 'rule_pack', 'catalog', \
             'passage', 'recipe'); rationale is a free-form explanation."
     )]
@@ -10299,11 +10321,15 @@ reports the active frame. Returns the updated editing context. Call exit_group w
             )
             .await;
         value["repair_owner"] = json!("talos_curator");
-        value["required_next_tools"] = json!([
+        let mut next = vec![
             "get_harness_incident_status",
             "get_agent_curation_status",
-            "search_corpus_knowledge"
-        ]);
+            "search_corpus_knowledge",
+        ];
+        if value["curation"]["status"] == "capture_unavailable" {
+            next.insert(0, "report_harness_incident");
+        }
+        value["required_next_tools"] = json!(next);
         json_tool_result(value)
     }
 

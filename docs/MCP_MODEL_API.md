@@ -116,6 +116,11 @@ known native modeling term. Native geometry is not proof of product/reference
 coverage. Use `report_harness_incident` for broken tools or runtime failures.
 A coverage miss from `search_corpus_knowledge` can already contain a notification;
 inspect that receipt before reporting the same gap again.
+Free-form `rationale` and `kind` are fitted to the incident wire bounds before
+recording (`curation.knowledge_request_normalized` reports a change). If the host
+still cannot record the gap, `curation.status` is `capture_unavailable` with a
+bounded `reason` and `fallback.arguments`; call `report_harness_incident` with
+those arguments, which `required_next_tools` then lists first.
 
 Keep `curation.event_id` or the explicit report's `event_id`, not the local gap
 number. The per-event `notification_status`, `submitted`, and `incident_id` are

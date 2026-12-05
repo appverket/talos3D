@@ -16513,8 +16513,8 @@ fn dkc_guidance_cards() -> Vec<GuidanceCardInfo> {
             id: "mcp_tool:request_corpus_expansion".into(),
             title: "Request Corpus Expansion".into(),
             task_tags: vec!["gap".into(), "curation".into()],
-            summary: "Notify the Talos curator of a specific missing requirement; retain curation.event_id and verify its submission and release status.".into(),
-            referenced_tool_ids: vec!["request_corpus_expansion".into()],
+            summary: "Notify the Talos curator of a specific missing requirement; retain curation.event_id and verify its submission and release status. If curation.status is capture_unavailable, call report_harness_incident with curation.fallback.arguments.".into(),
+            referenced_tool_ids: vec!["request_corpus_expansion".into(), "report_harness_incident".into()],
             next_card_ids: vec!["dkg.curator.notification".into()],
             json_examples: vec![serde_json::json!({
                 "element_class": "component",
