@@ -345,9 +345,14 @@ fn automatic_replacement_preserves_identity_placement_and_undo_pauses_it() {
         serde_json::to_value(&replaced.identity.material_override).unwrap(),
         serde_json::to_value(&original.identity.material_override).unwrap()
     );
+    assert!(state["notices"][&key].is_string(), "{state}");
     w.resource_mut::<PendingCommandQueue>().queue_undo();
     flush_model_api_write_pipeline(&mut w);
     assert_eq!(get_entity_snapshot(&w, ElementId(id)).unwrap(), before);
+    // The installed-component notice no longer describes the restored interim.
+    let undone = continuation::list(&w).unwrap();
+    assert_eq!(undone["continuations"][0]["state"], "waiting");
+    assert!(undone["notices"][&key].is_null(), "{undone}");
     continuation::advance(&mut w);
     let state = continuation::list(&w).unwrap();
     assert_eq!(state["continuations"][0]["intent"]["auto_replace"], false);

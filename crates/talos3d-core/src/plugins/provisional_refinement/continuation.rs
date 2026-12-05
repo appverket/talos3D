@@ -676,7 +676,7 @@ pub fn replace(world: &mut World, request: ReplaceRequest) -> Result<Value, Stri
 pub fn list(world: &World) -> Result<Value, String> {
     let records = records(world)?;
     Ok(
-        json!({"continuations":records.values().collect::<Vec<_>>(),"notices":world.get_resource::<ContinuationRuntime>().map(|r|&r.notices),"release_delivery":super::delivery::status(world),"next_tools":["get_harness_incident_status","component.find_fallback","component.replace_provisional"],"notice":"A submitted curator request may still be researching or under review. Interim component state is distinct from the requested target. Replacement never grants an entity or its host a higher refinement label."}),
+        json!({"continuations":records.values().collect::<Vec<_>>(),"notices":records.values().filter_map(|r|current_notice(world,r).map(|n|(r.id.clone(),n))).collect::<BTreeMap<_,_>>(),"release_delivery":super::delivery::status(world),"next_tools":["get_harness_incident_status","component.find_fallback","component.replace_provisional"],"notice":"A submitted curator request may still be researching or under review. Interim component state is distinct from the requested target. Replacement never grants an entity or its host a higher refinement label."}),
     )
 }
 pub fn defer_command(world: &mut World, args: &Value) -> Result<CommandResult, String> {
@@ -714,7 +714,22 @@ pub struct ContinuationRuntime {
     )>,
     pending: Vec<String>,
     pub notices: BTreeMap<String, String>,
+    /// Continuation state each notice describes; undo/redo can change it.
+    noticed_state: BTreeMap<String, String>,
     pub generation: u64,
+}
+impl ContinuationRuntime {
+    /// A notice only while the continuation is still in the state it describes.
+    fn notice(&self, record: &Continuation) -> Option<&String> {
+        (self.noticed_state.get(&record.id) == Some(&record.state))
+            .then(|| self.notices.get(&record.id))
+            .flatten()
+    }
+}
+fn current_notice<'w>(world: &'w World, record: &Continuation) -> Option<&'w String> {
+    world
+        .get_resource::<ContinuationRuntime>()
+        .and_then(|runtime| runtime.notice(record))
 }
 /// A constant-time idle gate. Release installation changes the existing library
 /// generation; edits/reopen change the model token. One bounded continuation is
@@ -826,13 +841,19 @@ pub fn summary(world: &World) -> (usize, Vec<Value>) {
     let rows=values.values().map(|r|json!({"id":r.id,"occurrence_ids":r.intent.occurrence_ids,"element_class":r.component.element_class,
         "actual_component_state":r.replacement.as_ref().and_then(|v|v.get("component_refinement")).and_then(|v|v.get("resolved_state")).cloned().unwrap_or(json!(r.component.resolved_state)),"requested_state":r.intent.requested_state,
         "state":r.state,"event_id":r.intent.event_id,"curator_submitted":r.delivery_receipt["submitted"],
-        "auto_replace":r.intent.auto_replace,"replacement":r.replacement,"notice":world.get_resource::<ContinuationRuntime>().and_then(|runtime|runtime.notices.get(&r.id))})).collect();
+        "auto_replace":r.intent.auto_replace,"replacement":r.replacement,"notice":current_notice(world,r)})).collect();
     (pending, rows)
 }
 
 fn set_notice(world: &mut World, id: String, message: String) {
+    let state = records(world)
+        .ok()
+        .and_then(|values| values.get(&id).map(|r| r.state.clone()))
+        .unwrap_or_default();
     let mut runtime = world.resource_mut::<ContinuationRuntime>();
-    if runtime.notices.get(&id) != Some(&message) {
+    if runtime.notices.get(&id) != Some(&message) || runtime.noticed_state.get(&id) != Some(&state)
+    {
+        runtime.noticed_state.insert(id.clone(), state);
         runtime.notices.insert(id, message);
         runtime.generation = runtime.generation.wrapping_add(1);
     }
