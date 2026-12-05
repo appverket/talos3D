@@ -12286,19 +12286,12 @@ fn transform_group_frame(
     // below, which does not otherwise consult it.
     parse_axis(request.axis.as_deref())?;
     match normalized_transform_operation(&request.operation).as_str() {
-        "move" => {
-            let delta = transform_move_delta(request, authoring)?;
-            Ok(GroupFrame {
-                translation: old.translation + delta,
-                rotation: old.rotation,
-            })
-        }
+        "move" => Ok(old.translated(transform_move_delta(request, authoring)?)),
+        // The same rigid frame math the snapshots use: rotation about the
+        // pivot is a rotation about the origin conjugated by the pivot shift.
         "rotate" => {
             let rotation = transform_rotation(request, authoring)?;
-            Ok(GroupFrame {
-                translation: pivot + rotation * (old.translation - pivot),
-                rotation: rotation * old.rotation,
-            })
+            Ok(old.translated(-pivot).rotated(rotation).translated(pivot))
         }
         // Assembly scale repositions members but leaves the authoring frame's
         // orientation/origin unchanged.
