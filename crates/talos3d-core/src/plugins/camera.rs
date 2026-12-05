@@ -276,7 +276,7 @@ pub(crate) fn restore_live_camera(world: &mut World, state: OrbitCamera) -> Resu
 }
 
 /// Orbit camera state stored as a component.
-#[derive(Component)]
+#[derive(Component, Debug, Clone)]
 pub struct OrbitCamera {
     pub focus: Vec3,
     pub radius: f32,

@@ -49,7 +49,7 @@ All phases complete. Production-ready.
   - `annotation::tests` — 3 tests (factory create, unknown-kind rejection, JSON roundtrip)
   - `plugin::tests` — 1 test (persistence sync writes + reads back)
   - `visibility::tests` — 4 tests (default, show_all toggle, per-style, per-kind)
-  - `migration::tests` — 3 tests (empty, single, idempotent)
+  - (the legacy-dimension copy migration was removed: it duplicated every dimension; legacy `dimension_line` entities feed the DrawingScene directly)
   - `reference_test::*` — 3 tests (arch-imperial shed + 3 presets + vertical text)
 
 ## End-to-end verification artefacts

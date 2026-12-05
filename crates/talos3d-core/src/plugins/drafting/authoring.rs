@@ -149,6 +149,21 @@ pub fn active_draft_membership_target(world: &World) -> Option<ElementId> {
         .and_then(DraftingWorkspaceState::active_draft_id)
 }
 
+/// Whether a freshly created snapshot is a 2D annotation that joins the active
+/// Draft through the generic create path.
+///
+/// Model entities join because they are authored model content; dimensions are
+/// drawing metadata that references them. Plane-coordinate primitives are
+/// excluded because their own create command already records membership. This
+/// one predicate serves the viewport tools and the agent surface alike.
+#[must_use]
+pub fn joins_active_draft_as_annotation(snapshot: &crate::authored_entity::BoxedEntity) -> bool {
+    matches!(
+        snapshot.type_name(),
+        super::DRAFTING_DIMENSION_TYPE | "dimension_line"
+    )
+}
+
 /// Before/after Draft snapshots that add `new_member` to `draft_id`.
 ///
 /// Mirrors
@@ -192,7 +207,7 @@ mod tests {
         capability_registry::CapabilityRegistry,
         plugins::{
             camera::{CameraControlsState, OrbitCamera},
-            commands::{enqueue_create_box, CommandPlugin, CreateBoxCommand},
+            commands::{enqueue_create_box, CommandPlugin, CreateBoxCommand, CreateEntityCommand},
             compass::CompassSettings,
             document_properties::DocumentProperties,
             drafting_sheet::DrawingSceneLiveCache,
@@ -454,6 +469,83 @@ mod tests {
         );
         assert_eq!(draft_members(ui.world(), ui_draft), vec![ui_id]);
         assert_eq!(draft_members(agent.world(), agent_draft), vec![agent_id]);
+    }
+
+    fn dimension_snapshots(first_id: u64) -> [BoxedEntity; 2] {
+        [
+            crate::plugins::dimension_line::DimensionLineSnapshot {
+                element_id: ElementId(first_id),
+                start: Vec3::new(0.0, 0.0, 0.0),
+                end: Vec3::new(2.0, 0.0, 0.0),
+                line_point: Vec3::new(1.0, 0.0, 0.5),
+                extension: 0.1,
+                visible: true,
+                label: None,
+                display_unit: None,
+                precision: None,
+            }
+            .into(),
+            super::super::DimensionAnnotationSnapshot {
+                element_id: ElementId(first_id + 1),
+                kind: super::super::DimensionKind::Aligned,
+                a: Vec3::new(0.0, 0.0, 0.0),
+                b: Vec3::new(2.0, 0.0, 0.0),
+                offset: Vec3::new(0.0, 0.0, 0.5),
+                style_name: "architectural_metric".into(),
+                text_override: None,
+                visible: true,
+            }
+            .into(),
+        ]
+    }
+
+    /// The viewport dimension tool writes `CreateEntityCommand`; agents enqueue
+    /// the same snapshot. Both must put the annotation in the active Draft.
+    #[test]
+    fn viewport_and_agent_dimensions_join_the_active_draft_by_one_rule() {
+        let elevation = plane(Vec3::new(0.0, 0.0, -4.0), Vec3::NEG_Z, Vec3::X);
+
+        // One authored action per frame, as a click or an agent call produces.
+        let mut ui = drafting_app();
+        let ui_draft = enter_drafting_on(&mut ui, &elevation);
+        for snapshot in dimension_snapshots(600) {
+            ui.world_mut()
+                .write_message(CreateEntityCommand { snapshot });
+            ui.update();
+        }
+
+        let mut agent = drafting_app();
+        let agent_draft = enter_drafting_on(&mut agent, &elevation);
+        for snapshot in dimension_snapshots(600) {
+            crate::plugins::commands::enqueue_create_boxed_entity(agent.world_mut(), snapshot);
+            agent.update();
+        }
+
+        let expected = vec![ElementId(600), ElementId(601)];
+        assert_eq!(draft_members(ui.world(), ui_draft), expected);
+        assert_eq!(draft_members(agent.world(), agent_draft), expected);
+
+        // Creation and membership are one undo step, never a dangling member.
+        ui.world_mut()
+            .resource_mut::<PendingCommandQueue>()
+            .queue_undo();
+        ui.update();
+        assert_eq!(draft_members(ui.world(), ui_draft), vec![ElementId(600)]);
+    }
+
+    #[test]
+    fn dimensions_created_outside_drafting_join_no_draft() {
+        let mut app = drafting_app();
+        let draft = ElementId(7);
+        app.world_mut().spawn((draft, DraftNode::new("Idle")));
+        app.world_mut()
+            .resource_mut::<DraftingWorkspaceState>()
+            .select_draft(Some(draft));
+        for snapshot in dimension_snapshots(610) {
+            crate::plugins::commands::enqueue_create_boxed_entity(app.world_mut(), snapshot);
+        }
+        app.update();
+        assert!(draft_members(app.world(), draft).is_empty());
     }
 
     /// Both surfaces must resolve an unconstrained rotation to the same axis.

@@ -4945,15 +4945,18 @@ fn handle_frame_model(world: &mut World) -> Result<BoundingBox, String> {
 
 #[cfg(feature = "model-api")]
 fn handle_frame_entities(world: &mut World, element_ids: &[u64]) -> Result<BoundingBox, String> {
-    let snapshots = capture_snapshots_by_ids(world, element_ids)?;
+    let snapshots = capture_snapshots_by_ids(world, &expand_framing_targets(world, element_ids))?;
     let model_snapshots = snapshots
         .iter()
         .filter(|(_, snapshot)| {
             snapshot.scope() == crate::authored_entity::EntityScope::AuthoredModel
         })
         .collect::<Vec<_>>();
+    // Framing a Draft must fit its 2D annotations too, so annotations are only
+    // dropped in favour of model geometry when no Draft is involved.
+    let include_annotations = framing_includes_annotations(world, element_ids);
     let bounds = aggregate_snapshot_bounds(
-        if model_snapshots.is_empty() {
+        if model_snapshots.is_empty() || include_annotations {
             snapshots
                 .iter()
                 .map(|(_, snapshot)| snapshot)
@@ -4974,6 +4977,54 @@ fn handle_frame_entities(world: &mut World, element_ids: &[u64]) -> Result<Bound
         min: [bounds.min.x, bounds.min.y, bounds.min.z],
         max: [bounds.max.x, bounds.max.y, bounds.max.z],
     })
+}
+
+/// Draft ids stand for everything the Draft contains, so framing a Draft fits
+/// its members (3D objects and 2D annotations) as well as the container.
+#[cfg(feature = "model-api")]
+fn expand_framing_targets(world: &World, element_ids: &[u64]) -> Vec<u64> {
+    let mut expanded = element_ids.to_vec();
+    for id in element_ids {
+        if let Some(draft) =
+            crate::plugins::commands::find_entity_by_element_id_readonly(world, ElementId(*id))
+                .and_then(|entity| world.get::<crate::plugins::drafting::DraftNode>(entity))
+        {
+            // Stale members are reported by the Draft inspector, not framing.
+            expanded.extend(
+                draft
+                    .members
+                    .iter()
+                    .filter(|member| {
+                        crate::plugins::commands::find_entity_by_element_id_readonly(
+                            world, **member,
+                        )
+                        .is_some()
+                    })
+                    .map(|member| member.0),
+            );
+        }
+    }
+    expanded.sort_unstable();
+    expanded.dedup();
+    expanded
+}
+
+/// Annotations take part in framing when a Draft is named, or while Drafting is
+/// active (where 2D annotations are first-class drawing content).
+#[cfg(feature = "model-api")]
+fn framing_includes_annotations(world: &World, element_ids: &[u64]) -> bool {
+    let drafting_active = world
+        .get_resource::<crate::plugins::drafting::DraftingWorkspaceState>()
+        .is_some_and(|state| state.is_active());
+    drafting_active
+        || element_ids.iter().any(|id| {
+            crate::plugins::commands::find_entity_by_element_id_readonly(world, ElementId(*id))
+                .is_some_and(|entity| {
+                    world
+                        .get::<crate::plugins::drafting::DraftNode>(entity)
+                        .is_some()
+                })
+        })
 }
 
 #[cfg(feature = "model-api")]

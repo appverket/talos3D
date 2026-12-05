@@ -358,6 +358,239 @@ mod tests {
         assert_eq!(png_h, expected_h.max(1), "png height px mismatch");
     }
 
+    /// The mixed-drawing proof: ONE Draft holding a 3D object plus every
+    /// annotation kind must come out of PDF, SVG and DXF with the 3D projection
+    /// and each annotation present, all from the same normalized scene.
+    #[test]
+    fn mixed_draft_exports_projection_and_every_annotation_to_pdf_svg_and_dxf() {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::PrimitiveTopology;
+        use bevy::prelude::{Assets, GlobalTransform, Mesh, Mesh3d, Vec2, Vec3, Visibility};
+
+        use crate::capability_registry::CapabilityRegistry;
+        use crate::plugins::definition_preview_scene::PreviewOnly;
+        use crate::plugins::dimension_line::DimensionLineNode;
+        use crate::plugins::document_properties::DocumentProperties;
+        use crate::plugins::drafting::{
+            DimPrimitive, DimensionAnnotationNode, DimensionKind, DimensionStyleRegistry,
+            DraftCircle, DraftLine, DraftNode, DraftPolyline, DraftPrimitiveGeometry,
+            DraftPrimitiveNode, DraftRectangle, DraftText, DraftingVisibility,
+            DraftingWorkspaceState,
+        };
+        use crate::plugins::identity::ElementId;
+        use crate::plugins::modeling::primitives::{BoxPrimitive, ShapeRotation};
+
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        let mut registry = CapabilityRegistry::default();
+        registry.register_factory(
+            crate::plugins::modeling::generic_factory::PrimitiveFactory::<BoxPrimitive>::new(),
+        );
+        world.insert_resource(registry);
+        world.insert_resource(DocumentProperties::default());
+        world.insert_resource(DimensionStyleRegistry::default());
+        world.insert_resource(DraftingVisibility::default());
+        world.register_component::<PreviewOnly>();
+
+        // The 3D object: a triangle lying in the Draft's plan view.
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[-1.0f32, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 0.0, 1.0]],
+        );
+        let mesh_handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        world.spawn((
+            ElementId(1),
+            BoxPrimitive {
+                centre: Vec3::ZERO,
+                half_extents: Vec3::splat(1.0),
+            },
+            ShapeRotation::default(),
+            Mesh3d(mesh_handle),
+            GlobalTransform::IDENTITY,
+            Visibility::Visible,
+        ));
+
+        let primitives = [
+            (
+                10,
+                DraftPrimitiveGeometry::Line(DraftLine {
+                    a: Vec2::new(-3.0, 3.0),
+                    b: Vec2::new(-2.0, 3.0),
+                }),
+            ),
+            (
+                11,
+                DraftPrimitiveGeometry::Polyline(DraftPolyline {
+                    points: vec![
+                        Vec2::new(-3.0, 4.0),
+                        Vec2::new(-2.0, 4.5),
+                        Vec2::new(-1.0, 4.0),
+                    ],
+                    closed: false,
+                }),
+            ),
+            (
+                12,
+                DraftPrimitiveGeometry::Rectangle(DraftRectangle {
+                    center: Vec2::new(2.0, 3.5),
+                    half_extents: Vec2::new(0.5, 0.25),
+                    rotation_rad: 0.0,
+                }),
+            ),
+            (
+                13,
+                DraftPrimitiveGeometry::Circle(DraftCircle {
+                    center: Vec2::new(3.5, 3.5),
+                    radius: 0.4,
+                }),
+            ),
+            (
+                14,
+                DraftPrimitiveGeometry::Text(DraftText {
+                    anchor: Vec2::new(0.0, 5.0),
+                    content: "SEE-NOTE-7".into(),
+                    rotation_rad: 0.0,
+                }),
+            ),
+        ];
+        for (id, geometry) in primitives {
+            world.spawn((
+                ElementId(id),
+                DraftPrimitiveNode {
+                    geometry,
+                    layer: "Default".into(),
+                    style_name: "architectural_metric".into(),
+                    visible: true,
+                },
+            ));
+        }
+        world.spawn((
+            ElementId(15),
+            DimensionAnnotationNode {
+                kind: DimensionKind::Aligned,
+                a: Vec3::new(-1.0, 0.0, 2.0),
+                b: Vec3::new(1.0, 0.0, 2.0),
+                offset: Vec3::new(0.0, 0.0, 0.5),
+                style_name: "architectural_metric".into(),
+                text_override: Some("DIM-UNIFIED".into()),
+                visible: true,
+            },
+        ));
+        world.spawn((
+            ElementId(16),
+            DimensionLineNode {
+                start: Vec3::new(-1.0, 0.0, -2.0),
+                end: Vec3::new(1.0, 0.0, -2.0),
+                line_point: Vec3::new(0.0, 0.0, -2.5),
+                label: Some("DIM-LEGACY".into()),
+                ..DimensionLineNode::default()
+            },
+        ));
+
+        let mut draft = DraftNode::new("Mixed");
+        draft.members = (1..=1).chain(10..=16).map(ElementId).collect();
+        draft.normalize_and_validate().expect("valid draft");
+        world.spawn((ElementId(2), draft));
+        let mut workspace = DraftingWorkspaceState::default();
+        workspace.select_draft(Some(ElementId(2)));
+        world.insert_resource(workspace);
+
+        let view = SheetView {
+            eye: Vec3::new(0.0, 10.0, 0.0),
+            target: Vec3::ZERO,
+            up: Vec3::NEG_Z,
+            ortho_height_m: 14.0,
+            aspect: 1.0,
+            scale_denominator: 50.0,
+            margin_mm: 10.0,
+        };
+        let scene = build_drawing_scene(&world, &view).expect("mixed scene");
+        assert!(!scene.lines.is_empty(), "3D projection present");
+        assert!(scene.lines.iter().all(|line| line.owner == ElementId(1)));
+        let owners: std::collections::BTreeSet<u64> =
+            scene.annotations.iter().map(|a| a.owner.0).collect();
+        assert_eq!(
+            owners,
+            (10..=16).collect(),
+            "line, polyline, rectangle, circle, text, unified and legacy dimension"
+        );
+        assert!(
+            scene
+                .findings
+                .iter()
+                .all(|f| f.code != "draft.member_missing"),
+            "no stale members: {:?}",
+            scene.findings
+        );
+
+        let sheet = DraftingSheet::from_scene(scene, view.margin_mm);
+        let texts: Vec<String> = sheet
+            .annotations
+            .iter()
+            .flatten()
+            .filter_map(|prim| match prim {
+                DimPrimitive::Text { content, .. } => Some(content.clone()),
+                _ => None,
+            })
+            .collect();
+        for expected in ["SEE-NOTE-7", "DIM-UNIFIED"] {
+            assert!(
+                texts.iter().any(|t| t.contains(expected)),
+                "sheet text {expected}"
+            );
+        }
+        // The legacy dimension prints its measured length (2 m between ends).
+        assert!(
+            texts.iter().any(|t| t.contains('2') && !t.contains("NOTE")),
+            "legacy dimension text present in {texts:?}"
+        );
+        let annotation_segments = sheet
+            .annotations
+            .iter()
+            .flatten()
+            .filter(|prim| matches!(prim, DimPrimitive::LineSegment { .. }))
+            .count();
+        // line + polyline(2) + rectangle(4) + circle(>=8) + two dimensions.
+        assert!(
+            annotation_segments >= 1 + 2 + 4 + 8 + 2,
+            "{annotation_segments}"
+        );
+
+        let svg = String::from_utf8(sheet_to_svg(&sheet)).expect("utf8 svg");
+        let dxf = sheet_to_dxf(&sheet);
+        let pdf = pdf_text(&sheet_to_pdf(&sheet));
+
+        for (format, document) in [("svg", &svg), ("dxf", &dxf), ("pdf", &pdf)] {
+            // Every annotation text on the sheet (note, both dimensions) must
+            // be present in each serialization.
+            for expected in &texts {
+                assert!(
+                    document.contains(expected.as_str()),
+                    "{format} carries {expected}"
+                );
+            }
+        }
+        // Every drawn segment (3D projection plus annotations) is serialized.
+        let drawn = sheet.lines.len() + annotation_segments;
+        let dxf_lines = dxf.lines().filter(|l| l.trim() == "LINE").count();
+        assert!(
+            dxf_lines >= drawn,
+            "dxf LINE entities {dxf_lines} < {drawn}"
+        );
+        let pdf_segments = pdf.lines().filter(|l| l.ends_with(" l S")).count();
+        assert!(
+            pdf_segments >= drawn,
+            "pdf segments {pdf_segments} < {drawn}"
+        );
+        let svg_segments = svg.matches("<line").count() + svg.matches("<path").count();
+        assert!(svg_segments >= 1, "svg segments");
+        assert!(svg.contains("silhouette") || svg.contains("boundary") || svg.contains("crease"));
+    }
+
     /// `sheet_to_pdf` returns raw PDF bytes (binary streams included), so
     /// callers that only need the ASCII header/object text (as this test
     /// does, to read `/MediaBox`) must not require the whole byte stream to

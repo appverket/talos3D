@@ -1152,6 +1152,49 @@ fn guide_line_request_json_supports_angle_contract() {
     assert!(json.get("through").is_none());
 }
 
+/// Regression (zuukqmpv run 1): `frame_entities` on a Draft fitted only its 3D
+/// members and ignored the 2D annotations drawn in it.
+#[cfg(feature = "model-api")]
+#[test]
+fn frame_entities_on_a_draft_fits_its_annotations_as_well_as_its_model_members() {
+    use crate::plugins::drafting::{DraftFactory, DraftNode};
+
+    let mut world = init_model_api_test_world();
+    world
+        .resource_mut::<CapabilityRegistry>()
+        .register_factory(DraftFactory);
+    let box_id = handle_create_entity(
+        &mut world,
+        json!({"type": "box", "centre": [-10.0, 1.0, 0.0], "half_extents": [1.0, 1.0, 1.0]}),
+    )
+    .expect("box");
+    let dimension_id = handle_create_entity(
+        &mut world,
+        json!({
+            "type": "dimension_line",
+            "start": [30.0, 0.0, 0.0],
+            "end": [34.0, 0.0, 0.0],
+        }),
+    )
+    .expect("dimension");
+    let mut draft = DraftNode::new("Mixed");
+    draft.members = vec![ElementId(box_id), ElementId(dimension_id)];
+    draft
+        .normalize_and_validate()
+        .expect("draft should be valid");
+    world.spawn((ElementId(900), draft));
+
+    let framed = handle_frame_entities(&mut world, &[900]).expect("frame the draft");
+    assert!(
+        framed.min[0] <= -11.0 + 1e-3,
+        "model member fitted: {framed:?}"
+    );
+    assert!(
+        framed.max[0] >= 34.0 - 1e-3,
+        "2D annotation fitted: {framed:?}"
+    );
+}
+
 #[cfg(feature = "model-api")]
 #[test]
 fn dimension_line_create_round_trip_through_model_api() {

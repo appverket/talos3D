@@ -289,19 +289,13 @@ impl Plugin for DraftingPlugin {
                 },
                 |world, _| execute_set_preset(world, "engineering_inch"),
             )
-            // Run the legacy migration BEFORE the sync system each frame:
-            // if a project has just been loaded carrying legacy
-            // dimension_annotations, this seeds the new key so the sync
-            // system picks it up in the same frame. The migration is
-            // idempotent, and tolerates missing DocumentProperties gracefully.
+            // Legacy `dimension_line` entities are first-class annotations
+            // consumed directly by the DrawingScene; they are never copied
+            // into a second `drafting_dimension` entity (that duplicate had
+            // an unrelated offset and doubled every dimension).
             .add_systems(
                 Update,
-                (
-                    super::migration::migrate_legacy_dimensions,
-                    sync_drafting_annotations,
-                    super::draft::sync_drafts,
-                )
-                    .chain(),
+                (sync_drafting_annotations, super::draft::sync_drafts).chain(),
             )
             .add_systems(
                 Update,
@@ -513,6 +507,65 @@ mod tests {
             .get(DRAFTING_ANNOTATIONS_KEY)
             .expect("persisted");
         assert!(stored.is_array());
+    }
+
+    /// Regression (zuukqmpv run 1): one UI Dimension gesture produced both a
+    /// `dimension_line` and a `drafting_dimension` whose offset pointed out of
+    /// the plan plane. A dimension is exactly one entity.
+    #[test]
+    fn one_dimension_gesture_creates_exactly_one_entity() {
+        use crate::{
+            capability_registry::CapabilityRegistry,
+            plugins::{
+                commands::{CommandPlugin, CreateEntityCommand},
+                dimension_line::{sync_dimension_annotations, DimensionLineSnapshot},
+                history::HistoryPlugin,
+                identity::ElementIdAllocator,
+            },
+        };
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::state::app::StatesPlugin,
+            HistoryPlugin,
+            CommandPlugin,
+            DraftingPlugin,
+        ))
+        .init_state::<crate::plugins::tools::ActiveTool>()
+        .insert_resource(ElementIdAllocator::default())
+        .init_resource::<CapabilityRegistry>()
+        .init_resource::<DocumentProperties>()
+        .add_systems(Update, sync_dimension_annotations);
+        app.world_mut().write_message(CreateEntityCommand {
+            snapshot: DimensionLineSnapshot {
+                element_id: ElementId(9),
+                start: Vec3::ZERO,
+                end: Vec3::new(2.0, 0.0, 0.0),
+                line_point: Vec3::new(1.0, 0.0, 0.5),
+                extension: 0.1,
+                visible: true,
+                label: None,
+                display_unit: None,
+                precision: None,
+            }
+            .into(),
+        });
+        for _ in 0..4 {
+            app.update();
+        }
+        let world = app.world_mut();
+        let legacy = world
+            .query::<&crate::plugins::dimension_line::DimensionLineNode>()
+            .iter(world)
+            .count();
+        let unified = world
+            .query::<&DimensionAnnotationNode>()
+            .iter(world)
+            .count();
+        assert_eq!(
+            (legacy, unified),
+            (1, 0),
+            "the gesture must not be mirrored into a second dimension entity"
+        );
     }
 
     #[test]

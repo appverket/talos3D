@@ -330,6 +330,11 @@ struct ProjectFile {
     definition_libraries: Option<DefinitionLibraryRegistry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     named_views: Option<NamedViewRegistry>,
+    /// The orbit camera as the user left it, so reopening restores the view
+    /// that was set instead of reframing the whole model. Absent in older
+    /// files, which keep the frame-on-open behaviour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    viewport_camera: Option<crate::plugins::named_views::NamedView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lighting: Option<SceneLightingSettings>,
     /// Project-scope `SourceRegistry` entries (ADR-040 / PP80). Only
@@ -917,7 +922,7 @@ pub fn open_project_bytes(world: &mut World, bytes: &[u8]) -> Result<(), String>
     let project: ProjectFile = crate::plugins::project_codec::decode(bytes)?;
     load_project(world, project)?;
     world.resource_mut::<DocumentState>().reset();
-    crate::plugins::command_registry::frame_camera_on_document_open(world);
+    restore_or_frame_camera_on_document_open(world);
     if let Some(mut autosave) = world.get_resource_mut::<RecoveryAutosaveState>() {
         autosave.rotate_document();
     }
@@ -1188,7 +1193,7 @@ fn load_from_path(world: &mut World, path: &Path) -> Result<(), String> {
     // Frame what was just opened. Without this the camera keeps whatever pose it
     // had, so opening a project routinely showed an empty grid with the model
     // off the edge of the viewport until the user found Zoom To Extents.
-    crate::plugins::command_registry::frame_camera_on_document_open(world);
+    restore_or_frame_camera_on_document_open(world);
 
     record_recent_path(world, path.to_path_buf());
     if let Some(mut autosave) = world.get_resource_mut::<RecoveryAutosaveState>() {
@@ -1741,6 +1746,7 @@ fn build_project_file(world: &mut World) -> Result<ProjectFile, String> {
         definitions,
         definition_libraries,
         named_views,
+        viewport_camera: current_viewport_camera(world),
         lighting,
         sources,
         nominations,
@@ -1809,6 +1815,7 @@ pub(crate) fn serialize_entity_records_as_project(
         definitions,
         definition_libraries: None,
         named_views,
+        viewport_camera: None,
         lighting,
         sources: None,
         nominations: None,
@@ -2005,6 +2012,48 @@ pub(crate) fn deserialize_project_entity_records_with_assets(
     })
 }
 
+/// The camera a just-opened document asked to be restored to. Consumed by
+/// [`restore_or_frame_camera_on_document_open`]; `None` means the file predates
+/// camera persistence and the whole model is framed instead.
+#[derive(Resource, Debug, Default, Clone)]
+pub(crate) struct SavedViewportCamera(pub(crate) Option<crate::plugins::named_views::NamedView>);
+
+/// The camera to persist: while Drafting is active its orthographic plane view
+/// is session state, so the camera it will restore is the one saved.
+fn current_viewport_camera(world: &World) -> Option<crate::plugins::named_views::NamedView> {
+    let resting = world
+        .get_resource::<crate::plugins::drafting::DraftingWorkspaceState>()
+        .and_then(|state| state.resting_orbit());
+    let orbit = match resting {
+        Some(orbit) => orbit,
+        None => {
+            let mut query = world.try_query::<(&crate::plugins::camera::OrbitCamera, &Camera)>()?;
+            query
+                .iter(world)
+                .find(|(_, camera)| camera.is_active)
+                .or_else(|| query.iter(world).next())
+                .map(|(orbit, _)| orbit.clone())?
+        }
+    };
+    Some(crate::plugins::named_views::NamedView::from_orbit(
+        "viewport", &orbit,
+    ))
+}
+
+/// After opening a document: restore its saved camera, or frame the model when
+/// the file carries none.
+pub(crate) fn restore_or_frame_camera_on_document_open(world: &mut World) {
+    let saved = world
+        .remove_resource::<SavedViewportCamera>()
+        .and_then(|saved| saved.0);
+    if let Some(view) = saved {
+        if crate::plugins::named_views::restore_view_now(world, &view) {
+            return;
+        }
+    }
+    crate::plugins::command_registry::frame_camera_on_document_open(world);
+}
+
 fn load_project(world: &mut World, project: ProjectFile) -> Result<(), String> {
     let ProjectFile {
         extensions,
@@ -2021,6 +2070,7 @@ fn load_project(world: &mut World, project: ProjectFile) -> Result<(), String> {
         definitions,
         definition_libraries,
         named_views,
+        viewport_camera,
         lighting,
         sources,
         nominations,
@@ -2251,6 +2301,7 @@ fn load_project(world: &mut World, project: ProjectFile) -> Result<(), String> {
         error!("Failed to restore bundled definition libraries after project load: {error}");
     }
     world.insert_resource(named_views.unwrap_or_default());
+    world.insert_resource(SavedViewportCamera(viewport_camera));
     if let Some(lighting) = lighting {
         world.insert_resource(lighting);
     } else if !had_lighting {
@@ -3175,6 +3226,7 @@ mod tests {
             definitions: None,
             definition_libraries: None,
             named_views: None,
+            viewport_camera: None,
             lighting: Some(SceneLightingSettings::default()),
             sources: None,
             nominations: None,
@@ -3345,6 +3397,7 @@ mod tests {
                 definitions: None,
                 definition_libraries: None,
                 named_views: None,
+                viewport_camera: None,
                 lighting: Some(SceneLightingSettings::default()),
                 sources: None,
                 nominations: None,
@@ -3799,6 +3852,7 @@ mod tests {
                 definitions: None,
                 definition_libraries: None,
                 named_views: None,
+                viewport_camera: None,
                 lighting: Some(SceneLightingSettings::default()),
                 sources: None,
                 nominations: None,
@@ -3835,6 +3889,7 @@ mod tests {
                 definitions: None,
                 definition_libraries: None,
                 named_views: None,
+                viewport_camera: None,
                 lighting: None,
                 sources: None,
                 nominations: None,
@@ -3874,6 +3929,7 @@ mod tests {
                 definitions: None,
                 definition_libraries: None,
                 named_views: None,
+                viewport_camera: None,
                 lighting: None,
                 sources: None,
                 nominations: None,
@@ -3927,6 +3983,7 @@ mod tests {
             definitions: None,
             definition_libraries: None,
             named_views: None,
+            viewport_camera: None,
             lighting: Some(SceneLightingSettings::default()),
             sources: None,
             nominations: None,
@@ -4006,6 +4063,7 @@ mod tests {
             definitions: None,
             definition_libraries: None,
             named_views: None,
+            viewport_camera: None,
             lighting: Some(SceneLightingSettings::default()),
             sources: None,
             nominations: None,
@@ -4102,6 +4160,71 @@ mod tests {
         for spec in expected_specs {
             assert_eq!(reloaded.get(&spec.meta.id), Some(&spec));
         }
+    }
+
+    /// The camera the user set before saving must be the camera after reopening,
+    /// not an automatic re-frame of the model.
+    #[test]
+    fn saved_viewport_camera_is_restored_instead_of_reframing_on_open() {
+        let custom = OrbitCamera {
+            focus: Vec3::new(3.0, 2.0, 1.0),
+            radius: 7.7,
+            yaw: 1.1,
+            pitch: 0.4,
+            ..OrbitCamera::default()
+        };
+        let mut source = World::new();
+        source.insert_resource(CapabilityRegistry::default());
+        source.insert_resource(DocumentProperties::default());
+        source.insert_resource(LayerRegistry::default());
+        source.insert_resource(MaterialRegistry::default());
+        source.insert_resource(TextureRegistry::default());
+        source.replace_definitions(DefinitionSnapshot::default());
+        source.insert_resource(DefinitionLibraryRegistry::default());
+        source.insert_resource(NamedViewRegistry::default());
+        source.insert_resource(ElementIdAllocator::default());
+        source.insert_resource(OpaquePersistedEntities::default());
+        source.spawn((
+            Camera::default(),
+            Projection::Perspective(PerspectiveProjection::default()),
+            Transform::default(),
+            custom.clone(),
+        ));
+        let project = build_project_file(&mut source).expect("project should serialize");
+        let json = serde_json::to_string(&project).expect("serialize");
+        let project: ProjectFile = serde_json::from_str(&json).expect("deserialize");
+
+        let mut target = World::new();
+        let mut registry = CapabilityRegistry::default();
+        registry.register_factory(PrimitiveFactory::<BoxPrimitive>::new());
+        target.insert_resource(registry);
+        target.insert_resource(ElementIdAllocator::default());
+        target.insert_resource(History::default());
+        target.insert_resource(PendingCommandQueue::default());
+        target.insert_resource(PropertyEditState::default());
+        target.insert_resource(TransformState::default());
+        target.insert_resource(State::new(ActiveTool::Select));
+        target.insert_resource(NextState::<ActiveTool>::default());
+        target.spawn((
+            Camera::default(),
+            Projection::Perspective(PerspectiveProjection::default()),
+            Transform::default(),
+            OrbitCamera::default(),
+        ));
+
+        load_project(&mut target, project).expect("project should load");
+        restore_or_frame_camera_on_document_open(&mut target);
+
+        let orbit = target
+            .query::<&OrbitCamera>()
+            .iter(&target)
+            .next()
+            .expect("camera")
+            .clone();
+        assert_eq!(orbit.focus, custom.focus);
+        assert_eq!(orbit.radius, custom.radius);
+        assert_eq!(orbit.yaw, custom.yaw);
+        assert_eq!(orbit.pitch, custom.pitch);
     }
 
     #[test]
@@ -5065,6 +5188,7 @@ mod tests {
             definitions: None,
             definition_libraries: None,
             named_views: None,
+            viewport_camera: None,
             lighting: Some(SceneLightingSettings::default()),
             sources: None,
             nominations: None,

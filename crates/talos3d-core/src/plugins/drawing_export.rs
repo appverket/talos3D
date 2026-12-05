@@ -49,6 +49,8 @@ pub struct DrawingExportPlugin;
 impl Plugin for DrawingExportPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ViewportExportState>()
+            .init_resource::<PrimaryWindowPresentation>()
+            .add_systems(Update, track_primary_window_presentation)
             .add_systems(
                 Update,
                 (
@@ -269,17 +271,84 @@ struct ViewportExportCleanup {
 #[derive(Component, Debug, Clone, Copy)]
 pub struct HiddenDuringViewportExport;
 
+/// Whether the OS is actually presenting the primary window.
+///
+/// A hidden or fully occluded window (notably the disposable windows of
+/// `with_test_instance`) never presents its swapchain, so a capture that reads
+/// the presented primary window comes back black. That is a capture
+/// limitation, not a rendering defect, and must be reported as such.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PrimaryWindowPresentation {
+    pub(crate) occluded: bool,
+}
+
+/// Message returned instead of an all-black capture when the window is not
+/// being presented.
+pub(crate) const WINDOW_NOT_PRESENTED_MESSAGE: &str =
+    "window not presented; capture unavailable in headless/hidden test instance \
+     (the primary window is hidden or occluded, so its swapchain is not presented)";
+
+fn track_primary_window_presentation(
+    mut occlusion: MessageReader<bevy::window::WindowOccluded>,
+    primary: Query<Entity, With<bevy::window::PrimaryWindow>>,
+    mut state: ResMut<PrimaryWindowPresentation>,
+) {
+    let Ok(primary) = primary.single() else {
+        return;
+    };
+    for event in occlusion.read().filter(|event| event.window == primary) {
+        state.occluded = event.occluded;
+    }
+}
+
+/// Reason a capture that reads the presented primary window cannot succeed,
+/// or `None` when the window is presenting.
+pub(crate) fn primary_window_capture_unavailable(world: &mut World) -> Option<&'static str> {
+    let occluded = world
+        .get_resource::<PrimaryWindowPresentation>()
+        .is_some_and(|state| state.occluded);
+    let mut windows = world.try_query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()?;
+    let hidden = windows.iter(world).any(|window| !window.visible);
+    (occluded || hidden).then_some(WINDOW_NOT_PRESENTED_MESSAGE)
+}
+
+/// Frames the viewport stays free of interaction overlays after a capture is
+/// dispatched: the renderer resolves the image some frames later, and systems
+/// that rebuild overlays from state (selection highlight) would otherwise put
+/// them straight back into the image the moment `pending` is cleared.
+const CAPTURE_SUPPRESSION_TAIL_FRAMES: u8 = 5;
+
 #[derive(Resource, Debug, Default, Clone)]
 pub(crate) struct ViewportExportState {
     pub(crate) pending: Option<PendingViewportExport>,
+    /// Remaining frames of overlay suppression after a viewport capture was
+    /// dispatched.
+    pub(crate) suppress_tail: u8,
 }
 
 impl ViewportExportState {
     pub(crate) fn ui_suppressed(&self) -> bool {
-        matches!(
-            self.pending.as_ref().map(|pending| pending.scope),
-            Some(ViewportExportScope::Viewport)
-        )
+        self.suppress_tail > 0
+            || matches!(
+                self.pending.as_ref().map(|pending| pending.scope),
+                Some(ViewportExportScope::Viewport)
+            )
+    }
+
+    /// Advance one frame. Returns the export ready to be dispatched, if any,
+    /// keeping overlays suppressed for the frames the capture is in flight.
+    fn take_ready_pending(&mut self) -> Option<PendingViewportExport> {
+        self.suppress_tail = self.suppress_tail.saturating_sub(1);
+        let mut pending = self.pending.take()?;
+        if let Some(next_stage) = pending.stage.advance() {
+            pending.stage = next_stage;
+            self.pending = Some(pending);
+            return None;
+        }
+        if pending.scope == ViewportExportScope::Viewport {
+            self.suppress_tail = CAPTURE_SUPPRESSION_TAIL_FRAMES;
+        }
+        Some(pending)
     }
 
     pub(crate) fn annotation_overlays_suppressed(&self) -> bool {
@@ -591,6 +660,16 @@ pub(crate) fn queue_memory_screenshot(
     }
 }
 
+/// Whether this capture reads the presented primary window (as opposed to an
+/// offscreen render target, which works in a hidden window).
+fn captures_presented_primary_window(world: &World, scope: ViewportExportScope) -> bool {
+    scope == ViewportExportScope::AppWindow
+        || world
+            .get_resource::<crate::plugins::drafting::DraftingWorkspaceState>()
+            .is_some_and(|state| state.is_active())
+        || cfg!(all(target_arch = "wasm32", feature = "webgl2"))
+}
+
 fn queue_screenshot_export(
     world: &mut World,
     path: &Path,
@@ -600,6 +679,11 @@ fn queue_screenshot_export(
     let _ = viewport_export_format_from_path(path)?;
     if world.resource::<ViewportExportState>().pending.is_some() {
         return Err("A viewport export is already in progress.".to_string());
+    }
+    if captures_presented_primary_window(world, scope) {
+        if let Some(reason) = primary_window_capture_unavailable(world) {
+            return Err(reason.to_string());
+        }
     }
     #[cfg(feature = "model-api")]
     let writes_file = memory_result.is_none();
@@ -719,14 +803,9 @@ fn process_pending_viewport_export(world: &mut World) {
         let Some(mut export_state) = world.get_resource_mut::<ViewportExportState>() else {
             return;
         };
-        let Some(mut pending) = export_state.pending.take() else {
+        let Some(pending) = export_state.take_ready_pending() else {
             return;
         };
-        if let Some(next_stage) = pending.stage.advance() {
-            pending.stage = next_stage;
-            export_state.pending = Some(pending);
-            return;
-        }
         pending
     };
 
@@ -1088,7 +1167,10 @@ pub(crate) fn screenshot_quality_warning(rgb: &RgbImage) -> Option<String> {
     let dynamic_range = quality.max_luma.saturating_sub(quality.min_luma);
     if quality.max_luma <= 2 {
         return Some(
-            "capture is all-black/near-black; do not treat this screenshot as visual evidence"
+            "capture is all-black/near-black; do not treat this screenshot as visual evidence \
+             (if the app window is hidden, occluded or a headless test instance, its swapchain \
+             is not presented and presented-window captures such as Drafting or include_ui \
+             come back black; this is a capture limitation, not a render defect)"
                 .to_string(),
         );
     }
@@ -1566,6 +1648,47 @@ mod tests {
         assert_eq!(screenshot_quality_warning(&rgb), None);
     }
 
+    /// A hidden or occluded window never presents its swapchain; a capture that
+    /// reads it must fail with a message that says so instead of returning an
+    /// all-black image as if it were evidence.
+    #[test]
+    fn presented_window_capture_reports_a_non_presenting_window() {
+        let mut world = World::new();
+        world.init_resource::<PrimaryWindowPresentation>();
+        world.spawn((
+            Window {
+                visible: true,
+                ..Default::default()
+            },
+            bevy::window::PrimaryWindow,
+        ));
+        assert_eq!(primary_window_capture_unavailable(&mut world), None);
+
+        world.resource_mut::<PrimaryWindowPresentation>().occluded = true;
+        let reason = primary_window_capture_unavailable(&mut world).expect("occluded");
+        assert!(reason.contains("window not presented"));
+        assert!(reason.contains("hidden test instance"));
+
+        world.resource_mut::<PrimaryWindowPresentation>().occluded = false;
+        let mut windows = world.query::<&mut Window>();
+        windows.single_mut(&mut world).unwrap().visible = false;
+        assert!(primary_window_capture_unavailable(&mut world).is_some());
+    }
+
+    #[test]
+    fn offscreen_viewport_capture_does_not_need_a_presenting_window() {
+        let mut world = World::new();
+        world.init_resource::<DraftingWorkspaceState>();
+        assert!(!captures_presented_primary_window(
+            &world,
+            ViewportExportScope::Viewport
+        ));
+        assert!(captures_presented_primary_window(
+            &world,
+            ViewportExportScope::AppWindow
+        ));
+    }
+
     #[test]
     fn pending_viewport_export_waits_one_ui_flush_frame() {
         assert_eq!(
@@ -1585,6 +1708,7 @@ mod tests {
                 stage: PendingViewportExportStage::FlushUiFrame,
                 scope: ViewportExportScope::Viewport,
             }),
+            ..Default::default()
         };
 
         assert!(state.ui_suppressed());
@@ -1593,6 +1717,37 @@ mod tests {
         state.pending.as_mut().unwrap().stage = PendingViewportExportStage::CaptureNextFrame;
         assert!(state.ui_suppressed());
         assert!(!state.annotation_overlays_suppressed());
+    }
+
+    /// Regression: a selected object's highlight appeared in `take_screenshot`
+    /// evidence because suppression ended the moment the capture was dispatched,
+    /// so the state-driven overlay was rebuilt before the renderer resolved the
+    /// image (the wall looked pale blue-grey until it was reloaded and
+    /// deselected).
+    #[test]
+    fn overlays_stay_suppressed_until_the_dispatched_capture_resolves() {
+        let mut state = ViewportExportState {
+            pending: Some(PendingViewportExport {
+                #[cfg(feature = "model-api")]
+                memory_result: None,
+                path: PathBuf::from("/tmp/evidence.png"),
+                stage: PendingViewportExportStage::FlushUiFrame,
+                scope: ViewportExportScope::Viewport,
+            }),
+            ..Default::default()
+        };
+        assert!(state.take_ready_pending().is_none(), "flush frame");
+        assert!(state.ui_suppressed());
+        assert!(state.take_ready_pending().is_some(), "capture dispatched");
+        assert!(state.pending.is_none());
+        for frame in 0..CAPTURE_SUPPRESSION_TAIL_FRAMES {
+            assert!(
+                state.ui_suppressed(),
+                "overlay rebuilt {frame} frames after dispatch would land in the capture"
+            );
+            assert!(state.take_ready_pending().is_none());
+        }
+        assert!(!state.ui_suppressed(), "overlays resume once it resolved");
     }
 
     #[test]
@@ -1614,6 +1769,7 @@ mod tests {
                     stage: PendingViewportExportStage::CaptureNextFrame,
                     scope: ViewportExportScope::Viewport,
                 }),
+                ..Default::default()
             })
             .add_systems(Update, suppress_overlays_during_viewport_export);
         app.update();
@@ -1650,6 +1806,7 @@ mod tests {
                 stage: PendingViewportExportStage::FlushUiFrame,
                 scope: ViewportExportScope::AppWindow,
             }),
+            ..Default::default()
         };
 
         assert!(!state.ui_suppressed());

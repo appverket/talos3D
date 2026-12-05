@@ -339,6 +339,21 @@ Drafting feature-gated rather than substituting approximate semantics.
 - Domain tools must register policies and typed requests instead of drawing
   directly into a private canvas.
 
+### Known limitations (recorded 2026-12-05, TALOS-cyisetjs)
+
+- **Dimensions are not associative.** This ADR specifies a dimension as authored
+  endpoints plus an offset on the Draft plane; it does not specify that
+  endpoints follow the model entities they were snapped to, and no dependency
+  edge from a dimension to its snapped references exists. After a referenced
+  box is resized the dimension keeps its authored measurement until it is
+  edited. Associativity would need an explicit proposal (reference handles,
+  dependency-machinery integration, stale/orphan behaviour, undo semantics);
+  it is deliberately not built here.
+- Legacy `dimension_line` entities are first-class annotations consumed by the
+  DrawingScene directly. They are not copied into `drafting_dimension`
+  entities (an earlier copy-migration doubled every dimension and was removed);
+  a true one-type consolidation remains future work.
+
 ## Rejected alternatives
 
 - Keep Paper Drawing as a renderer mode and Drafting as annotation visibility.

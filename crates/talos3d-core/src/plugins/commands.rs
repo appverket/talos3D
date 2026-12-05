@@ -755,9 +755,10 @@ fn enqueue_create_entity_in_frame(world: &mut World, snapshot: BoxedEntity, loca
     // Creation and the membership edits it implies are one user-visible action,
     // so they undo and redo together instead of leaving a member referencing a
     // deleted entity (or an orphan entity outside its container).
-    let draft_id = (!is_drawing_metadata)
-        .then(|| active_draft_membership_target(world))
-        .flatten();
+    let draft_id = (!is_drawing_metadata
+        || crate::plugins::drafting::joins_active_draft_as_annotation(&snapshot))
+    .then(|| active_draft_membership_target(world))
+    .flatten();
     let group_id = (!is_drawing_metadata)
         .then(|| edit_context.current_group())
         .flatten();
@@ -789,8 +790,9 @@ fn enqueue_create_entity_in_frame(world: &mut World, snapshot: BoxedEntity, loca
 
     // Scope the new model entity to the active Draft the same way, so it is
     // projected into that Draft's drawing without the Draft owning geometry.
-    // 2D annotation membership stays with the drawing-metadata surfaces that
-    // author plane coordinates directly.
+    // Dimension annotations join by the same rule (UI tool and agent create
+    // alike); plane-coordinate primitives record membership in their own
+    // create command.
     if let Some(draft_id) = draft_id {
         if let Some((before, after)) = draft_membership_add_snapshots(world, draft_id, new_id) {
             enqueue_apply_entity_changes(

@@ -390,6 +390,54 @@ mod tests {
         );
     }
 
+    /// The highlight must not be rebuilt while a dispatched capture is still in
+    /// flight, or it lands in the evidence image.
+    #[test]
+    fn selection_highlight_is_not_rebuilt_while_a_capture_is_in_flight() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            bevy::camera::visibility::VisibilityPlugin,
+        ));
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        app.init_resource::<ObjectSelectionOverlayState>()
+            .init_resource::<Assets<FaceStippleMaterial>>();
+        app.insert_resource(ViewportExportState {
+            suppress_tail: 3,
+            ..Default::default()
+        });
+        app.world_mut().spawn((
+            ElementId(1),
+            Selected,
+            Mesh3d(uuid_handle!("1d1b983f-9ccf-4c91-9d87-7cb96977d603")),
+            Transform::default(),
+            Visibility::Visible,
+        ));
+        sync_object_selection_overlay(app.world_mut());
+        assert_eq!(
+            app.world_mut()
+                .query::<&SelectedObjectOverlay>()
+                .iter(app.world())
+                .count(),
+            0,
+            "no highlight while the capture is in flight"
+        );
+        app.world_mut()
+            .resource_mut::<ViewportExportState>()
+            .suppress_tail = 0;
+        sync_object_selection_overlay(app.world_mut());
+        assert_eq!(
+            app.world_mut()
+                .query::<&SelectedObjectOverlay>()
+                .iter(app.world())
+                .count(),
+            1,
+            "highlight returns once the capture resolved"
+        );
+    }
+
     #[test]
     fn nested_selection_reuses_mesh_and_tracks_preview_visibility_and_replacement() {
         let mut app = App::new();

@@ -57,6 +57,23 @@ impl NamedView {
     }
 }
 
+/// Apply a saved view to the live orbit camera immediately (no animation).
+/// Returns `false` when there is no orbit camera to restore.
+pub fn restore_view_now(world: &mut World, view: &NamedView) -> bool {
+    let orbit = view.to_orbit();
+    let mut query = world.query::<(&mut OrbitCamera, &mut Transform, &mut Projection)>();
+    let Some((mut cam_orbit, mut transform, mut projection)) = query.iter_mut(world).next() else {
+        return false;
+    };
+    *cam_orbit = orbit;
+    apply_orbit_state(&cam_orbit, &mut transform, &mut projection);
+    let restored = cam_orbit.clone();
+    if let Some(mut controls) = world.get_resource_mut::<CameraControlsState>() {
+        controls.follow_orbit(&restored);
+    }
+    true
+}
+
 /// Resource holding all named views in insertion order.
 #[derive(Resource, Default, Serialize, Deserialize, Clone, Debug)]
 pub struct NamedViewRegistry {

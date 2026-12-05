@@ -85,6 +85,18 @@ impl DraftingWorkspaceState {
         self.active_draft_id
     }
 
+    /// The orbit camera Drafting will restore on exit, while it is active.
+    ///
+    /// Drafting's orthographic plane view is session state, so a document saved
+    /// from inside Drafting persists the camera the user was resting in.
+    #[must_use]
+    pub fn resting_orbit(&self) -> Option<OrbitCamera> {
+        let baseline = self.baseline.as_ref()?.orbit.as_ref()?;
+        let mut orbit = OrbitCamera::default();
+        baseline.restore(&mut orbit);
+        Some(orbit)
+    }
+
     /// Select the durable Draft consumed by the one workspace controller.
     /// Returns whether the selection actually changed, preserving bounded
     /// Bevy invalidation on idempotent agent calls.
