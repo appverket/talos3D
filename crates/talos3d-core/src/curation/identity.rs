@@ -110,6 +110,33 @@ impl ContentHash {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Prefix that marks a BLAKE3 digest in the conventional wire form.
+    pub const BLAKE3_PREFIX: &'static str = "blake3:";
+
+    /// Digest `bytes` with BLAKE3 and render it as `blake3:<64 lowercase hex>`.
+    #[must_use]
+    pub fn blake3(bytes: &[u8]) -> Self {
+        Self(format!(
+            "{}{}",
+            Self::BLAKE3_PREFIX,
+            blake3::hash(bytes).to_hex()
+        ))
+    }
+
+    /// Whether this value is a well-formed `blake3:<64 lowercase hex>` digest.
+    #[must_use]
+    pub fn is_blake3(&self) -> bool {
+        self.0.strip_prefix(Self::BLAKE3_PREFIX).is_some_and(|hex| {
+            hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    }
+}
+
+impl std::fmt::Display for ContentHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// Identifier of a source-registry entry (standard, regulation, manual,

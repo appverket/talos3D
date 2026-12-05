@@ -7,6 +7,7 @@ pub mod composite_solid;
 pub mod csg;
 pub mod definition;
 pub mod definition_assets;
+pub mod definition_identity;
 pub(crate) mod deformable_mesh;
 pub mod dependency_graph;
 pub mod editable_mesh;
