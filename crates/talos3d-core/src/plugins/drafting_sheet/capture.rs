@@ -86,7 +86,7 @@ pub fn build_drawing_scene(world: &World, view: &SheetView) -> Option<DrawingSce
     let active_draft = drafting::active_draft_snapshot(world);
     let member_filter = active_draft
         .as_ref()
-        .map(|draft| draft.node.members.iter().copied().collect::<HashSet<_>>());
+        .map(|draft| scoped_members(world, &draft.node));
 
     // Camera frames.
     let (view_proj, camera_position, camera_forward) = build_view_proj(view);
@@ -218,12 +218,117 @@ pub fn build_drawing_scene(world: &World, view: &SheetView) -> Option<DrawingSce
     scene.annotations =
         capture_annotations(world, &view_proj, &ndc_to_drawing, member_filter.as_ref());
 
-    // 5) Finalise bounds (content bbox + view margin).
+    // 5) Domain contributions (symbols, regions, labels), projected with the
+    //    same view as everything above.
+    append_contributions(
+        world,
+        &mut scene,
+        member_filter.as_ref(),
+        active_draft.as_ref(),
+        &view_proj,
+        &ndc_to_drawing,
+    );
+
+    // 6) Finalise bounds (content bbox + view margin).
     canonicalize_scene(&mut scene);
     scene.recompute_bounds();
     scene.source_model_revision = drawing_scene_revision(&scene);
 
     Some(scene)
+}
+
+/// The elements an active Draft scopes into its scene: its explicit members
+/// plus whatever its policy says the Draft shows.
+fn scoped_members(world: &World, node: &drafting::DraftNode) -> HashSet<ElementId> {
+    let mut members: HashSet<ElementId> = node.members.iter().copied().collect();
+    if let Some(binding) = &node.policy {
+        if let Some(policy) = world
+            .get_resource::<drafting::DraftPolicyRegistry>()
+            .and_then(|registry| registry.get(&binding.policy_id))
+        {
+            members.extend(policy.scene_members(world, &binding.scope));
+        }
+    }
+    members
+}
+
+fn append_contributions(
+    world: &World,
+    scene: &mut DrawingScene,
+    members: Option<&HashSet<ElementId>>,
+    draft: Option<&drafting::DraftSnapshot>,
+    view_proj: &Mat4,
+    map: &NdcToDrawing,
+) {
+    let Some(contributors) = world.get_resource::<super::contribution::DrawingSceneContributors>()
+    else {
+        return;
+    };
+    if contributors.is_empty() {
+        return;
+    }
+    let policy_id = draft
+        .and_then(|draft| draft.node.policy.as_ref())
+        .map(|binding| binding.policy_id.as_str());
+    let scope = super::contribution::SceneScope {
+        view: &scene.view.clone(),
+        policy_id,
+        members,
+    };
+    let contribution = contributors.collect(world, &scope);
+    let project = |point: Vec3| project_world_to_normalized(point, view_proj, map);
+    for line in contribution.lines {
+        if let (Some(a), Some(b)) = (project(line.a), project(line.b)) {
+            scene.lines.push(DrawingSceneLine {
+                id: DrawingPrimitiveId {
+                    owner: line.owner,
+                    role: DrawingPrimitiveRole::Symbol,
+                    ordinal: 0,
+                },
+                owner: line.owner,
+                a,
+                b,
+                stroke: line.stroke,
+            });
+        }
+    }
+    for region in contribution.regions {
+        let polygon: Vec<Vec2> = region.ring.iter().filter_map(|p| project(*p)).collect();
+        if polygon.len() >= 3 && polygon.len() == region.ring.len() {
+            scene.hatches.push(DrawingSceneHatch {
+                id: DrawingPrimitiveId {
+                    owner: region.owner,
+                    role: DrawingPrimitiveRole::Region,
+                    ordinal: 0,
+                },
+                owner: region.owner,
+                polygon,
+                pattern: region.pattern,
+            });
+        }
+    }
+    for label in contribution.labels {
+        let Some(anchor) = project(label.at) else {
+            continue;
+        };
+        scene.annotations.push(DrawingSceneAnnotation {
+            id: DrawingPrimitiveId {
+                owner: label.owner,
+                role: DrawingPrimitiveRole::Annotation,
+                ordinal: 0,
+            },
+            owner: label.owner,
+            primitives: vec![DimPrimitive::Text {
+                anchor,
+                content: label.text,
+                height_mm: label.height_mm,
+                rotation_rad: 0.0,
+                anchor_mode: drafting::TextAnchor::Center,
+                font_family: "sans-serif".to_string(),
+                color_hex: "000000".to_string(),
+            }],
+        });
+    }
 }
 
 /// Build a [`SheetView`] from the current 3D orbit camera in the world
@@ -647,18 +752,20 @@ fn canonicalize_scene(scene: &mut DrawingScene) {
         left.owner
             .0
             .cmp(&right.owner.0)
+            .then_with(|| role_rank(left.id.role).cmp(&role_rank(right.id.role)))
             .then_with(|| compare_polygon(&left.polygon, &right.polygon))
     });
-    let mut previous_hatch_owner = None;
+    let mut previous_hatch_key = None;
     let mut hatch_ordinal = 0_u32;
     for hatch in &mut scene.hatches {
-        if previous_hatch_owner != Some(hatch.owner) {
-            previous_hatch_owner = Some(hatch.owner);
+        let key = (hatch.owner, hatch.id.role);
+        if previous_hatch_key != Some(key) {
+            previous_hatch_key = Some(key);
             hatch_ordinal = 0;
         }
         hatch.id = DrawingPrimitiveId {
             owner: hatch.owner,
-            role: DrawingPrimitiveRole::SectionFill,
+            role: hatch.id.role,
             ordinal: hatch_ordinal,
         };
         hatch_ordinal = hatch_ordinal.saturating_add(1);
@@ -748,6 +855,8 @@ fn role_rank(role: DrawingPrimitiveRole) -> u8 {
         DrawingPrimitiveRole::SectionCutEdge => 1,
         DrawingPrimitiveRole::SectionFill => 2,
         DrawingPrimitiveRole::Annotation => 3,
+        DrawingPrimitiveRole::Symbol => 4,
+        DrawingPrimitiveRole::Region => 5,
     }
 }
 
@@ -1231,5 +1340,142 @@ mod tests {
             .findings
             .iter()
             .any(|finding| finding.code == "draft.member_missing"));
+    }
+
+    /// A policy-bound Draft scopes the elements its policy names into the
+    /// scene, and registered contributors add owned symbols, regions and
+    /// labels that are projected with the scene's own view.
+    #[test]
+    fn policy_scoped_draft_projects_policy_members_and_contributions() {
+        use crate::plugins::{
+            drafting::{
+                BoundScope, DraftGesture, DraftIntentDescriptor, DraftPolicy, DraftPolicyBinding,
+                DraftPolicyContext, DraftPolicyRegistry, PolicyResolution,
+            },
+            drafting_sheet::contribution::{
+                register_drawing_scene_contributor, ContributedLabel, ContributedLine,
+                ContributedRegion, DrawingSceneContributor, SceneContribution, SceneScope,
+            },
+            section_fill::HatchPattern,
+        };
+
+        struct Scoping;
+        impl DraftPolicy for Scoping {
+            fn id(&self) -> &str {
+                "test.scoping"
+            }
+            fn label(&self) -> &str {
+                "Scoping"
+            }
+            fn intents(&self) -> Vec<DraftIntentDescriptor> {
+                Vec::new()
+            }
+            fn scene_members(&self, _: &World, _: &serde_json::Value) -> Vec<ElementId> {
+                vec![ElementId(60)]
+            }
+            fn bind(&self, _: &World, scope: &serde_json::Value) -> Result<BoundScope, String> {
+                Ok(BoundScope {
+                    scope: scope.clone(),
+                    plane: None,
+                })
+            }
+            fn resolve(
+                &self,
+                _: &World,
+                _: &DraftPolicyContext<'_>,
+                _: &DraftGesture,
+            ) -> PolicyResolution {
+                unreachable!("not planned in this test")
+            }
+        }
+        struct Symbols;
+        impl DrawingSceneContributor for Symbols {
+            fn id(&self) -> &str {
+                "test.symbols"
+            }
+            fn contribute(&self, _: &World, scope: &SceneScope<'_>, out: &mut SceneContribution) {
+                if scope.policy_id != Some("test.scoping") {
+                    return;
+                }
+                for owner in [ElementId(60), ElementId(61)] {
+                    if !scope.includes(owner) {
+                        continue;
+                    }
+                    let y = owner.0 as f32 * 0.0;
+                    out.lines.push(ContributedLine {
+                        owner,
+                        a: Vec3::new(-1.0, y, 0.0),
+                        b: Vec3::new(1.0, y, 0.0),
+                        stroke: SheetStroke::Boundary,
+                    });
+                    out.regions.push(ContributedRegion {
+                        owner,
+                        ring: vec![
+                            Vec3::new(-1.0, y, -1.0),
+                            Vec3::new(1.0, y, -1.0),
+                            Vec3::new(1.0, y, 1.0),
+                        ],
+                        pattern: HatchPattern::SolidFill,
+                    });
+                    out.labels.push(ContributedLabel {
+                        owner,
+                        at: Vec3::new(0.0, y, 0.0),
+                        text: "label".into(),
+                        height_mm: 2.5,
+                    });
+                }
+            }
+        }
+
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(CapabilityRegistry::default());
+        world.insert_resource(DocumentProperties::default());
+        let mut policies = DraftPolicyRegistry::default();
+        policies.register(Scoping).unwrap();
+        world.insert_resource(policies);
+        register_drawing_scene_contributor(&mut world, Symbols);
+        let mut draft = drafting::DraftNode::new("Scoped");
+        draft.policy = Some(DraftPolicyBinding {
+            policy_id: "test.scoping".into(),
+            scope: serde_json::json!({}),
+        });
+        world.spawn((ElementId(1), draft));
+        let mut workspace = drafting::DraftingWorkspaceState::default();
+        workspace.select_draft(Some(ElementId(1)));
+        world.insert_resource(workspace);
+        let view = SheetView {
+            eye: Vec3::new(0.0, 10.0, 0.0),
+            target: Vec3::ZERO,
+            up: Vec3::NEG_Z,
+            ortho_height_m: 5.0,
+            aspect: 1.0,
+            scale_denominator: 50.0,
+            margin_mm: 10.0,
+        };
+        let scene = build_drawing_scene(&world, &view).unwrap();
+        // Only the policy-scoped element is contributed; 61 is outside.
+        assert_eq!(scene.lines.len(), 1);
+        assert_eq!(scene.lines[0].owner, ElementId(60));
+        assert_eq!(scene.lines[0].id.role, DrawingPrimitiveRole::Symbol);
+        assert_eq!(scene.hatches.len(), 1);
+        assert_eq!(scene.hatches[0].id.role, DrawingPrimitiveRole::Region);
+        assert_eq!(scene.annotations.len(), 1);
+        assert_eq!(scene.annotations[0].owner, ElementId(60));
+        // Contributions are projected: the line is centred and 2 m long at
+        // 5 m view height.
+        assert!((scene.lines[0].a.y - 0.5).abs() < 1e-4);
+        assert!((scene.lines[0].b.x - scene.lines[0].a.x - 0.4).abs() < 1e-4);
+        // The same inputs rebuild to the same scene.
+        let again = build_drawing_scene(&world, &view).unwrap();
+        assert_eq!(scene.source_model_revision, again.source_model_revision);
+        // A Draft without the policy gets no contributions from it.
+        let mut plain = World::new();
+        plain.insert_resource(Assets::<Mesh>::default());
+        plain.insert_resource(CapabilityRegistry::default());
+        plain.insert_resource(DocumentProperties::default());
+        register_drawing_scene_contributor(&mut plain, Symbols);
+        let empty = build_drawing_scene(&plain, &view).unwrap();
+        assert!(empty.lines.is_empty() && empty.hatches.is_empty());
     }
 }

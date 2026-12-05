@@ -210,6 +210,20 @@ scene.
 converge behind this contract. Compatibility wrappers may exist only during a
 measured migration and must delegate to the one scene builder.
 
+Domains add semantic primitives to the scene through a registered
+`DrawingSceneContributor`: world-space symbol lines, filled regions and labels,
+each owned by an authored element id and projected with the scene's own view
+(roles `Symbol` and `Region`, annotations for labels). A contributor sees the
+bound policy id and the elements the Draft scopes into the scene, and is a pure
+function of the authored model, so the live lens and every export backend
+consume its output unchanged. The live cache invalidates contributed content on
+the model revision, never per frame. A policy-bound Draft scopes the model
+content its policy owns into the scene through `DraftPolicy::scene_members`;
+content created through typed intents is owned by the model, not listed on the
+Draft. `export_drawing_scene` is the single entry point exports use to obtain
+the scene, and `DrawingSceneLiveCache::scene` exposes the live one for parity
+checks.
+
 ### 6. UI gestures and agents share one request and edit-plan path
 
 Core exposes inspect, enter, exit, create/select draft, set plane, manage

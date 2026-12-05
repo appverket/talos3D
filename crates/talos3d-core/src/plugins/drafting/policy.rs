@@ -318,6 +318,13 @@ pub trait DraftPolicy: Send + Sync {
     fn generic_creation(&self, _entity_type: &str) -> GenericCreation {
         GenericCreation::Refuse
     }
+    /// Authored elements this policy's Draft scopes into its drawing scene, in
+    /// addition to the Draft's explicit members. Model content created through
+    /// typed intents is owned by the model, not listed on the Draft, so the
+    /// policy says which of it the Draft shows. Called once per scene build.
+    fn scene_members(&self, _world: &World, _scope: &Value) -> Vec<ElementId> {
+        Vec::new()
+    }
     /// Validate `scope` against the current model and derive the Draft plane.
     fn bind(&self, world: &World, scope: &Value) -> Result<BoundScope, String>;
     /// Map one gesture to a registered request or a refusal. Must be pure with

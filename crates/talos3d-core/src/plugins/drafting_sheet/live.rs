@@ -65,6 +65,7 @@ const INVALIDATE_REMOVAL: u32 = 1 << 16;
 const INVALIDATE_MESH_ASSET: u32 = 1 << 17;
 const INVALIDATE_DRAFT: u32 = 1 << 18;
 const INVALIDATE_VIEWPORT: u32 = 1 << 19;
+const INVALIDATE_CONTRIBUTION: u32 = 1 << 20;
 
 /// Dedicated live line group. Bevy collects calls into one GPU submission and
 /// the negative depth bias keeps exact black drafting linework above surfaces.
@@ -120,6 +121,7 @@ pub struct DrawingSceneLiveCache {
     last_invalidation_mask: u32,
     observed_workspace: Option<(bool, Option<ElementId>)>,
     observed_viewport_inset: Option<Vec4>,
+    observed_model_revision: Option<crate::plugins::history::ModelRevision>,
     observed_material_generation: Option<RegistryGeneration>,
     observed_mesh_handles: HashMap<Entity, AssetId<Mesh>>,
     last_rebuild_at: Option<Instant>,
@@ -136,6 +138,7 @@ impl Default for DrawingSceneLiveCache {
             last_invalidation_mask: 0,
             observed_workspace: None,
             observed_viewport_inset: None,
+            observed_model_revision: None,
             observed_material_generation: None,
             observed_mesh_handles: HashMap::new(),
             last_rebuild_at: None,
@@ -159,6 +162,13 @@ impl DrawingSceneLiveCache {
     #[must_use]
     pub fn stats(&self) -> DrawingSceneLiveStats {
         self.stats
+    }
+
+    /// The canonical scene built by the last live rebuild. This is the same
+    /// value the export backends consume, exposed for parity checks.
+    #[must_use]
+    pub fn scene(&self) -> Option<&DrawingScene> {
+        self.scene.as_ref()
     }
 
     #[must_use]
@@ -189,6 +199,7 @@ impl DrawingSceneLiveCache {
             (INVALIDATE_MESH_ASSET, "mesh_asset"),
             (INVALIDATE_DRAFT, "draft"),
             (INVALIDATE_VIEWPORT, "viewport"),
+            (INVALIDATE_CONTRIBUTION, "contribution"),
         ]
         .into_iter()
         .filter_map(|(flag, label)| (self.last_invalidation_mask & flag != 0).then_some(label))
@@ -343,6 +354,8 @@ fn invalidate_live_drawing_scene(
         Query<(), Or<(Added<ClipPlaneNode>, Changed<ClipPlaneNode>)>>,
         Query<(), Or<(Added<DraftNode>, Changed<DraftNode>)>>,
         Option<Res<ViewportUiInset>>,
+        Option<Res<crate::plugins::history::History>>,
+        Option<Res<super::contribution::DrawingSceneContributors>>,
     )>,
     mut removed_meshes: RemovedComponents<Mesh3d>,
     mut removed_annotations: RemovedComponents<DimensionAnnotationNode>,
@@ -404,6 +417,18 @@ fn invalidate_live_drawing_scene(
         .map(|inset| Vec4::new(inset.left, inset.top, inset.right, inset.bottom));
     let viewport_changed = cache.observed_viewport_inset != viewport_value;
     cache.observed_viewport_inset = viewport_value;
+    // Contributed primitives derive from the authored model, so the model
+    // revision (one comparison, no traversal) is their invalidation input.
+    let contributes = semantic_changes
+        .p5()
+        .as_ref()
+        .is_some_and(|contributors| !contributors.is_empty());
+    let model_revision = semantic_changes
+        .p4()
+        .as_ref()
+        .map(|history| history.revision_token());
+    let contribution_changed = contributes && cache.observed_model_revision != model_revision;
+    cache.observed_model_revision = model_revision;
     let removed_mesh_entities: Vec<Entity> = removed_meshes.read().collect();
     for entity in &removed_mesh_entities {
         cache.observed_mesh_handles.remove(entity);
@@ -491,6 +516,9 @@ fn invalidate_live_drawing_scene(
     }
     if viewport_changed {
         reasons |= INVALIDATE_VIEWPORT;
+    }
+    if contribution_changed {
+        reasons |= INVALIDATE_CONTRIBUTION;
     }
     if reasons != 0 {
         cache.invalidate(reasons);

@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use bevy::prelude::World;
 
 pub mod capture;
+pub mod contribution;
 pub mod export_dxf;
 pub mod export_pdf;
 pub mod export_png;
@@ -35,6 +36,10 @@ pub mod sheet;
 pub use capture::{
     build_drawing_scene, capture_sheet, drawing_normalized_to_world, sheet_paper_to_world,
     sheet_view_from_active_camera,
+};
+pub use contribution::{
+    register_drawing_scene_contributor, ContributedLabel, ContributedLine, ContributedRegion,
+    DrawingSceneContributor, DrawingSceneContributors, SceneContribution, SceneScope,
 };
 pub use export_dxf::sheet_to_dxf;
 pub use export_pdf::sheet_to_pdf;
@@ -60,6 +65,32 @@ pub const DEFAULT_SCALE_DENOMINATOR: f32 = 50.0;
 pub const DEFAULT_MARGIN_MM: f32 = 10.0;
 /// Default raster DPI for [`sheet_to_png`] output.
 pub const DEFAULT_PNG_DPI: f32 = 200.0;
+
+/// The normalized scene an export serializes: the active orthographic camera at
+/// `scale_denominator` (or the active Draft's scale, or the default) and the
+/// active Draft's margin. Exports and parity checks share this one entry point;
+/// the live lens builds the same scene with the same view.
+pub fn export_drawing_scene(
+    world: &World,
+    scale_denominator: Option<f32>,
+) -> Result<DrawingScene, String> {
+    let active_layout = crate::plugins::drafting::active_draft_layout(world);
+    let scale = scale_denominator
+        .or_else(|| {
+            active_layout
+                .as_ref()
+                .map(|layout| layout.scale_denominator)
+        })
+        .unwrap_or(DEFAULT_SCALE_DENOMINATOR);
+    let margin = active_layout
+        .as_ref()
+        .map_or(DEFAULT_MARGIN_MM, |layout| layout.margin_mm);
+    let view = sheet_view_from_active_camera(world, scale, margin).ok_or_else(|| {
+        "no active orthographic camera — drafting requires an ortho view".to_string()
+    })?;
+    build_drawing_scene(world, &view)
+        .ok_or_else(|| "sheet capture returned nothing (no visible geometry?)".to_string())
+}
 
 /// One-call export: capture the current orthographic camera into a
 /// paper-mm sheet at `scale_denominator` (or [`DEFAULT_SCALE_DENOMINATOR`]
@@ -89,23 +120,8 @@ fn export_sheet(
     scale_denominator: Option<f32>,
 ) -> Result<SheetExport, String> {
     let path = normalize_path(path);
-    let active_layout = crate::plugins::drafting::active_draft_layout(world);
-    let scale = scale_denominator
-        .or_else(|| {
-            active_layout
-                .as_ref()
-                .map(|layout| layout.scale_denominator)
-        })
-        .unwrap_or(DEFAULT_SCALE_DENOMINATOR);
-    let margin = active_layout
-        .as_ref()
-        .map_or(DEFAULT_MARGIN_MM, |layout| layout.margin_mm);
-    let view = sheet_view_from_active_camera(world, scale, margin).ok_or_else(|| {
-        "no active orthographic camera — drafting requires an ortho view".to_string()
-    })?;
-    let scene = build_drawing_scene(world, &view)
-        .ok_or_else(|| "sheet capture returned nothing (no visible geometry?)".to_string())?;
-    let sheet = DraftingSheet::from_scene(scene.clone(), view.margin_mm);
+    let scene = export_drawing_scene(world, scale_denominator)?;
+    let sheet = DraftingSheet::from_scene(scene.clone(), scene.view.margin_mm);
     let facts = export_receipt::SheetExportFacts::gather(world, &scene, &sheet);
 
     let ext = path

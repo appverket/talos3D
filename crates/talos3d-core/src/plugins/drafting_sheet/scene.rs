@@ -23,6 +23,10 @@ pub enum DrawingPrimitiveRole {
     SectionCutEdge,
     SectionFill,
     Annotation,
+    /// Domain symbol linework contributed through a `DrawingSceneContributor`.
+    Symbol,
+    /// Domain filled region contributed through a `DrawingSceneContributor`.
+    Region,
 }
 
 /// Stable primitive identity within a semantic owner.
