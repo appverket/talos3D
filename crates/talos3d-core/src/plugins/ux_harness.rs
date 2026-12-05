@@ -842,6 +842,11 @@ fn active_tool(world: &World) -> Option<String> {
         .map(|tool| format!("{:?}", tool.get()))
 }
 
+#[cfg(test)]
+pub(crate) fn observe_entity_projections_for_test(world: &mut World) -> Vec<UxEntityProjection> {
+    observe_entity_projections(world)
+}
+
 fn observe_entity_projections(world: &mut World) -> Vec<UxEntityProjection> {
     let camera = active_camera(world);
     let selected = selected_element_ids(world);
@@ -872,7 +877,7 @@ fn observe_entity_projections(world: &mut World) -> Vec<UxEntityProjection> {
         entries.push(UxEntityProjection {
             element_id,
             entity_type: snapshot.type_name().to_string(),
-            label: snapshot.label(),
+            label: crate::plugins::entity_labels::snapshot_label(&entity_ref, &snapshot),
             selected: selected.contains(&element_id),
             world_bounds: bounds.map(bounds3),
             screen_bounds,

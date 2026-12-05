@@ -125,6 +125,18 @@ impl SheetBounds {
         (self.max.y - self.min.y).max(0.0)
     }
 
+    /// A box of `size` millimetres centred on this one. Used to give an export
+    /// a fixed paper size while keeping the drawn content centred on it.
+    #[must_use]
+    pub fn recentered_with_size(&self, size: [f32; 2]) -> Self {
+        let center = (self.min + self.max) * 0.5;
+        let half = Vec2::new(size[0], size[1]) * 0.5;
+        Self {
+            min: center - half,
+            max: center + half,
+        }
+    }
+
     /// Outward-grown copy of this bounding box (`margin_mm` added on every
     /// side). Paper margins for the export canvas live here.
     #[must_use]

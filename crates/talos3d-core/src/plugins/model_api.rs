@@ -573,8 +573,7 @@ pub fn list_entities(world: &World) -> Vec<EntityEntry> {
         entries.push(EntityEntry {
             element_id: snapshot.element_id().0,
             entity_type: snapshot.type_name().to_string(),
-            label: crate::plugins::refinement::semantic_label_override(&entity_ref)
-                .unwrap_or_else(|| snapshot.label()),
+            label: crate::plugins::entity_labels::snapshot_label(&entity_ref, &snapshot),
         });
     }
 
@@ -652,10 +651,10 @@ fn entity_details_from_snapshot(world: &World, snapshot: &BoxedEntity) -> Entity
     EntityDetails {
         element_id: snapshot.element_id().0,
         entity_type: snapshot.type_name().to_string(),
-        label: entity
-            .as_ref()
-            .and_then(crate::plugins::refinement::semantic_label_override)
-            .unwrap_or_else(|| snapshot.label()),
+        label: entity.as_ref().map_or_else(
+            || snapshot.label(),
+            |entity| crate::plugins::entity_labels::snapshot_label(entity, snapshot),
+        ),
         snapshot: snapshot.to_json(),
         geometry_semantics: geometry_semantics_for_snapshot(world, snapshot),
         semantic: semantic_details_for_entity(world, snapshot.element_id()),
@@ -972,8 +971,7 @@ fn handle_list_group_members(
             Some(GroupMemberEntry {
                 element_id: member_id.0,
                 entity_type: snapshot.type_name().to_string(),
-                label: crate::plugins::refinement::semantic_label_override(&entity_ref)
-                    .unwrap_or_else(|| snapshot.label()),
+                label: crate::plugins::entity_labels::snapshot_label(&entity_ref, &snapshot),
                 is_group: entity_ref.get::<GroupMembers>().is_some(),
             })
         })
@@ -4795,7 +4793,12 @@ fn handle_export_drawing(world: &mut World, path: &str) -> Result<String, String
         {
             crate::plugins::drawing_export::require_pdf_export_available(world)?;
         }
-        return crate::plugins::drafting_sheet::export_sheet_to_data_url(world, path.into(), None);
+        return crate::plugins::drafting_sheet::export_sheet_to_data_url(
+            world,
+            path.into(),
+            None,
+            crate::plugins::drafting_sheet::ExportExtent::ViewContent,
+        );
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -4818,13 +4821,15 @@ fn handle_export_drafting_sheet(
         world,
         path.into(),
         scale_denominator,
+        crate::plugins::drafting_sheet::ExportExtent::DraftPaper,
     );
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let path_buf = crate::plugins::drafting_sheet::export_sheet_to_path(
+        let path_buf = crate::plugins::drafting_sheet::export_sheet_to_path_with_extent(
             world,
             std::path::PathBuf::from(path),
             scale_denominator,
+            crate::plugins::drafting_sheet::ExportExtent::DraftPaper,
         )?;
         Ok(path_buf.to_string_lossy().to_string())
     }
@@ -6370,7 +6375,7 @@ fn enrich_assembly_members(
                     Some(snapshot) => (
                         "entity".to_string(),
                         snapshot.type_name().to_string(),
-                        snapshot.label(),
+                        crate::plugins::entity_labels::snapshot_label(entity_ref, &snapshot),
                     ),
                     None => (
                         "entity".to_string(),
@@ -11633,7 +11638,13 @@ pub fn handle_set_property(
     }
     crate::plugins::authored_edit_plan::requests::ensure_authored_base(world)?;
     let updated = snapshot.set_property_json(property_name, &value)?;
-    let draft = crate::plugins::commands::prepare_entity_changes(
+    // Name the edit for history: "Set circle radius", not a generic plan label.
+    let intent = format!(
+        "Set {} {}",
+        crate::plugins::authored_edit_plan::entity_noun(snapshot.type_name()),
+        property_name.replace('_', " ")
+    );
+    let mut draft = crate::plugins::commands::prepare_entity_changes(
         world,
         ApplyEntityChangesCommand {
             label: "AI set property",
@@ -11641,6 +11652,7 @@ pub fn handle_set_property(
             after: vec![updated.clone()],
         },
     )?;
+    draft.context.intent = intent;
     let plan = draft
         .capture(
             world,

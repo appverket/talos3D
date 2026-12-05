@@ -212,9 +212,20 @@ struct RegisteredCommand {
 pub struct CommandToggleStates {
     states: HashMap<String, bool>,
     choice_menus: HashMap<String, CommandChoiceMenu>,
+    /// Runtime menu labels that replace a descriptor's static label, such as
+    /// "Undo Move circle" for `core.undo`.
+    dynamic_labels: HashMap<String, String>,
 }
 
 impl CommandToggleStates {
+    /// The label a menu shows for `descriptor`: its runtime label when one is
+    /// published (undo/redo name the edit), otherwise the static one.
+    pub fn label_for<'a>(&'a self, descriptor: &'a CommandDescriptor) -> &'a str {
+        self.dynamic_labels
+            .get(&descriptor.id)
+            .map_or(descriptor.label.as_str(), String::as_str)
+    }
+
     /// `Some(true)`/`Some(false)` for a toggle-like command, `None` for a plain
     /// action that has no on/off state to show.
     pub fn get(&self, command_id: &str) -> Option<bool> {
@@ -251,10 +262,27 @@ pub fn refresh_command_toggle_states(world: &mut World) {
         })
         .collect();
     let choice_menus = choice_menus_from_registry(world);
+    let dynamic_labels = history_command_labels(world);
     world.insert_resource(CommandToggleStates {
         states,
         choice_menus,
+        dynamic_labels,
     });
+}
+
+/// "Undo <edit>" / "Redo <edit>" labels from the live history stacks, so the
+/// Edit menu names what the next undo or redo will do.
+fn history_command_labels(world: &World) -> HashMap<String, String> {
+    let mut labels = HashMap::new();
+    if let Some(history) = world.get_resource::<crate::plugins::history::History>() {
+        if let Some(label) = history.next_undo_label() {
+            labels.insert("core.undo".to_string(), format!("Undo {label}"));
+        }
+        if let Some(label) = history.next_redo_label() {
+            labels.insert("core.redo".to_string(), format!("Redo {label}"));
+        }
+    }
+    labels
 }
 
 /// Evaluate every registered choice probe against the current world.
@@ -1196,6 +1224,8 @@ fn run_history_action(
         "model_revision": history.revision_token(),
         "undo_available": history.undo_stack_len() > 0,
         "redo_available": history.redo_stack_len() > 0,
+        "next_undo_label": history.next_undo_label(),
+        "next_redo_label": history.next_redo_label(),
     });
     Ok(CommandResult {
         output: Some(output),

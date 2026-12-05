@@ -72,6 +72,9 @@ pub struct AuthoredEditPlan {
     library_revisions: Vec<super::refinement::KnowledgeRevisionRef>,
     semantic_refusals: Vec<Value>,
     can_commit: bool,
+    /// Human label for history, derived once at capture from the request kind
+    /// or intent and the entities touched (for example "Move circle").
+    label: String,
     /// Content fingerprint, independent of the immutable candidate identity.
     digest: String,
     retained_bytes: usize,
@@ -124,6 +127,10 @@ impl AuthoredEditPlan {
     }
     pub fn can_commit(&self) -> bool {
         self.can_commit
+    }
+    /// The label undo, redo and the History UI show for this plan.
+    pub fn label(&self) -> &str {
+        &self.label
     }
     pub(crate) fn retained_bytes(&self) -> usize {
         self.retained_bytes
@@ -191,6 +198,7 @@ impl AuthoredEditPlan {
             context.findings.push(refusal.summary());
         }
         let can_commit = context.refusals.is_empty();
+        let label = plan_label(&context, &before, &after);
         let mut plan = Self {
             interaction_id,
             plan_id: PlanId(uuid::Uuid::new_v4().to_string()),
@@ -208,6 +216,7 @@ impl AuthoredEditPlan {
             library_revisions: Vec::new(),
             semantic_refusals: Vec::new(),
             can_commit,
+            label,
             digest: String::new(),
             retained_bytes: 0,
         };
@@ -707,6 +716,9 @@ impl EditorCommand for CapturedPlanCommand {
     fn label(&self) -> &'static str {
         "Apply captured edit plan"
     }
+    fn display_label(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(self.0.label())
+    }
     fn preflight(&self, world: &World) -> Option<Refusal> {
         self.0.preflight(world)
     }
@@ -760,6 +772,65 @@ impl EditorCommand for CapturedPlanCommand {
         }
     }
     // Redo deliberately uses captured content rather than the original revision.
+}
+
+/// Authored-type prefixes that carry no meaning for a person reading a label.
+const NOUN_PREFIXES: [&str; 2] = ["draft_", "drafting_"];
+
+/// A short human noun for an authored type, for example `draft_circle` ->
+/// `circle`. Shared by plan labels and the edit handlers that name an edit.
+#[must_use]
+pub fn entity_noun(type_name: &str) -> String {
+    let trimmed = NOUN_PREFIXES
+        .iter()
+        .find_map(|prefix| type_name.strip_prefix(prefix))
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(type_name);
+    trimmed.replace('_', " ")
+}
+
+fn capitalize_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// The label a captured plan carries into history. It comes from the plan's
+/// own intent (falling back to the request kind), and a trailing generic
+/// "selection" is replaced by what was actually edited when every touched
+/// entity has the same type: "Move selection" becomes "Move circle".
+fn plan_label(context: &PlanContext, before: &[BoxedEntity], after: &[BoxedEntity]) -> String {
+    let intent = context.intent.trim();
+    let base = if intent.is_empty() {
+        let kind = context.request_kind.rsplit('.').next().unwrap_or_default();
+        kind.replace('_', " ")
+    } else {
+        intent.to_owned()
+    };
+    let base = capitalize_first(base.trim());
+    if base.is_empty() {
+        return "Edit".to_owned();
+    }
+    let Some(verb) = base
+        .strip_suffix(" selection")
+        .or_else(|| base.strip_suffix(" Selection"))
+    else {
+        return base;
+    };
+    let touched = if after.is_empty() { before } else { after };
+    let mut types = touched.iter().map(BoxedEntity::type_name);
+    let Some(first) = types.next() else {
+        return base;
+    };
+    if types.any(|type_name| type_name != first) {
+        return base;
+    }
+    let noun = entity_noun(first);
+    match touched.len() {
+        1 => format!("{verb} {noun}"),
+        count => format!("{verb} {count} {noun}s"),
+    }
 }
 
 fn apply_snapshots(world: &mut World, target: &[BoxedEntity], previous: &[BoxedEntity]) {

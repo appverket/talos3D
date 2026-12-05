@@ -4519,6 +4519,49 @@ mod tests {
             "geometry outside the entered group is dropped"
         );
     }
+
+    #[test]
+    fn status_bar_shows_the_semantic_label_of_the_selected_entity() {
+        use crate::plugins::{
+            modeling::{
+                generic_factory::PrimitiveFactory,
+                primitives::{BoxPrimitive, ShapeRotation},
+            },
+            refinement::SemanticIntent,
+        };
+        let mut world = World::new();
+        let mut registry = CapabilityRegistry::default();
+        registry.register_factory(PrimitiveFactory::<BoxPrimitive>::new());
+        world.insert_resource(registry);
+        world.init_resource::<StatusBarData>();
+        world.init_resource::<GroupEditContext>();
+        world.init_resource::<OccurrenceEditContext>();
+        let entity = world
+            .spawn((
+                ElementId(1),
+                BoxPrimitive {
+                    centre: Vec3::ZERO,
+                    half_extents: Vec3::splat(0.5),
+                },
+                ShapeRotation::default(),
+                Selected,
+            ))
+            .id();
+        update_selection_status(&mut world);
+        assert!(world
+            .resource::<StatusBarData>()
+            .selection_summary
+            .starts_with("Selected: Box at"));
+        world.entity_mut(entity).insert(SemanticIntent {
+            parameters: serde_json::json!({"label": "Gable block"}),
+            ..Default::default()
+        });
+        update_selection_status(&mut world);
+        assert_eq!(
+            world.resource::<StatusBarData>().selection_summary,
+            "Selected: Gable block"
+        );
+    }
 }
 
 fn find_box_select_occurrence_owner<'a>(

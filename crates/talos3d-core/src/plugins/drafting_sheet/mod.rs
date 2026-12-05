@@ -92,6 +92,34 @@ pub fn export_drawing_scene(
         .ok_or_else(|| "sheet capture returned nothing (no visible geometry?)".to_string())
 }
 
+/// Which page extent an export writes.
+///
+/// `export_drawing` and the `core.export_drawing_*` commands are *view*
+/// exports: the page is the drawn content plus margin. `export_drafting_sheet`
+/// is the *paper* export: with an active Draft the page is that Draft's paper
+/// size (for example A4 landscape) with the content centred on it at the
+/// Draft's scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportExtent {
+    /// Content bounds plus margin. The page size follows what is drawn.
+    #[default]
+    ViewContent,
+    /// The active Draft's paper size; falls back to [`Self::ViewContent`]
+    /// when no Draft is active, because there is then no paper to use.
+    DraftPaper,
+}
+
+impl ExportExtent {
+    /// Stable name used in export receipts.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ViewContent => "view_content",
+            Self::DraftPaper => "draft_paper",
+        }
+    }
+}
+
 /// One-call export: capture the current orthographic camera into a
 /// paper-mm sheet at `scale_denominator` (or [`DEFAULT_SCALE_DENOMINATOR`]
 /// if `None`), choose the writer by file extension, and return normalized name,
@@ -101,7 +129,8 @@ pub fn export_sheet_to_bytes(
     path: PathBuf,
     scale_denominator: Option<f32>,
 ) -> Result<(PathBuf, &'static str, Vec<u8>), String> {
-    let (path, mime, bytes, _) = export_sheet(world, path, scale_denominator)?;
+    let (path, mime, bytes, _) =
+        export_sheet(world, path, scale_denominator, ExportExtent::ViewContent)?;
     Ok((path, mime, bytes))
 }
 
@@ -118,11 +147,22 @@ fn export_sheet(
     world: &World,
     path: PathBuf,
     scale_denominator: Option<f32>,
+    extent: ExportExtent,
 ) -> Result<SheetExport, String> {
     let path = normalize_path(path);
+    let active_layout = crate::plugins::drafting::active_draft_layout(world);
     let scene = export_drawing_scene(world, scale_denominator)?;
-    let sheet = DraftingSheet::from_scene(scene.clone(), scene.view.margin_mm);
-    let facts = export_receipt::SheetExportFacts::gather(world, &scene, &sheet);
+    let mut sheet = DraftingSheet::from_scene(scene.clone(), scene.view.margin_mm);
+    let extent_facts = export_receipt::ExtentFacts::resolve(
+        extent,
+        active_layout.as_ref(),
+        sheet.scale_denominator,
+        sheet.bounds,
+    );
+    if let Some(paper) = extent_facts.page_override() {
+        sheet.bounds = sheet.bounds.recentered_with_size(paper);
+    }
+    let facts = export_receipt::SheetExportFacts::gather(world, &scene, &sheet, extent_facts);
 
     let ext = path
         .extension()
@@ -156,12 +196,23 @@ fn export_sheet(
 }
 
 /// Native file output and browser download use the same in-memory sheet writer.
+/// This is the view export: the page follows the drawn content.
 pub fn export_sheet_to_path(
     world: &World,
     path: PathBuf,
     scale_denominator: Option<f32>,
 ) -> Result<PathBuf, String> {
-    let (path, mime, bytes, summary) = export_sheet(world, path, scale_denominator)?;
+    export_sheet_to_path_with_extent(world, path, scale_denominator, ExportExtent::ViewContent)
+}
+
+/// [`export_sheet_to_path`] with an explicit page [`ExportExtent`].
+pub fn export_sheet_to_path_with_extent(
+    world: &World,
+    path: PathBuf,
+    scale_denominator: Option<f32>,
+    extent: ExportExtent,
+) -> Result<PathBuf, String> {
+    let (path, mime, bytes, summary) = export_sheet(world, path, scale_denominator, extent)?;
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = mime;
@@ -204,9 +255,10 @@ pub fn export_sheet_to_data_url(
     world: &World,
     path: PathBuf,
     scale: Option<f32>,
+    extent: ExportExtent,
 ) -> Result<String, String> {
     use base64::Engine as _;
-    let (_, mime, bytes) = export_sheet_to_bytes(world, path, scale)?;
+    let (_, mime, bytes, _) = export_sheet(world, path, scale, extent)?;
     Ok(format!(
         "data:{mime};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)

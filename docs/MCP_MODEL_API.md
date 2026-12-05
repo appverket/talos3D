@@ -1669,9 +1669,30 @@ disk still matches it. It is read-only and only answers for files this session
 exported (a bounded registry); any other path is refused and file contents are
 never returned. Summaries are computed once per export, not per frame.
 
+Two exports, two page sizes. `export_drawing` (and `core.export_drawing_*`) is the
+view export: the page is the drawn content plus margin. `export_drafting_sheet`
+is the paper export: with an active Draft the page is that Draft's paper size
+with the content centred at the Draft's scale; with no Draft it falls back to
+content plus margin. `summary.page` in every receipt reports `extent`
+(`view_content` / `draft_paper`), `draft_paper_mm`, `content_mm`,
+`content_fits_paper` and a plain `note`; `sheet_mm` is the size actually written.
+
+Drafting annotations are edited in place through `set_property` (one undo step,
+persisted): line `a`, `b`; rectangle `center`, `size`, `rotation_rad`; circle
+`center`, `radius`; text `anchor`, `content`, `rotation_rad`; polyline `points`,
+`closed`; all kinds also `layer`, `style`, `visible`. `get_entity_details` lists
+the same fields. Captured edit plans carry a human history label from their
+intent and the entities touched ("Move circle", "Set circle radius").
+`ux_observe`, `list_entities`, `get_entity_details`, the viewport and the status
+bar resolve labels through one resolver (`semantic.parameters.label` first).
+`drafting.toggle` settles the paper-fill surface overrides before it reports, so
+`drafting.inspect` straight after entry or exit is already consistent. Entering
+Drafting before any Draft exists sets the drawing plane to the default plan plane
+so the reported authoring frame matches the top-down view.
+
 `core.undo` and `core.redo` return `action`, `changed`, the `label` of the
-command undone or redone, the new `model_revision` and `undo_available` /
-`redo_available`. A Draft's `plane.normal` is the camera view direction (away
+command undone or redone, the new `model_revision`, `undo_available` /
+`redo_available` and `next_undo_label` / `next_redo_label`. A Draft's `plane.normal` is the camera view direction (away
 from the viewer); inspect output adds `plane_view` with `toward_viewer`.
 `semantic.parameters.label` on an entity is the label shown by `list_entities`,
 `get_entity_details`, group listings and the outliner. The core guidance card
