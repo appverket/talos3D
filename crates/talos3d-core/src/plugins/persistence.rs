@@ -248,6 +248,12 @@ pub struct PersistedSemanticSidecars {
     pub layer_assignment: Option<LayerAssignment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quantities: Option<crate::plugins::modeling::quantity_set::QuantitySet>,
+    /// Stable BIM exchange identifiers (IFC GlobalId, ...). Persisted so an id
+    /// minted at first export survives save, reload and document renames
+    /// (ADR-026 §2: never regenerate after first assignment).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exchange_identities:
+        Option<crate::plugins::modeling::exchange_identity::ExchangeIdentityMap>,
     #[serde(flatten)]
     pub extensions: serde_json::Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -378,6 +384,10 @@ pub(crate) fn capture_semantic_sidecars(
         quantities: entity_ref
             .get::<crate::plugins::modeling::quantity_set::QuantitySet>()
             .cloned(),
+        exchange_identities: entity_ref
+            .get::<crate::plugins::modeling::exchange_identity::ExchangeIdentityMap>()
+            .filter(|identities| !identities.is_empty())
+            .cloned(),
         extensions: entity_ref
             .get::<SemanticExtensions>()
             .map(|e| e.0.clone())
@@ -396,6 +406,7 @@ pub(crate) fn capture_semantic_sidecars(
     };
     (sidecars.layer_assignment.is_some()
         || sidecars.quantities.is_some()
+        || sidecars.exchange_identities.is_some()
         || !sidecars.extensions.is_empty()
         || sidecars.element_class.is_some()
         || sidecars.refinement_state.is_some()
@@ -425,6 +436,9 @@ pub(crate) fn apply_semantic_sidecars(
     }
     if let Some(quantities) = &sidecars.quantities {
         entity_mut.insert(quantities.clone());
+    }
+    if let Some(identities) = &sidecars.exchange_identities {
+        entity_mut.insert(identities.clone());
     }
     entity_mut.insert(SemanticExtensions(sidecars.extensions.clone()));
     if let Some(component) = &sidecars.element_class {
@@ -4548,8 +4562,16 @@ mod tests {
                 .unwrap()
                 .clone(),
         ));
+        let exchange_identities =
+            crate::plugins::modeling::exchange_identity::ExchangeIdentityMap::with(
+                crate::plugins::modeling::exchange_identity::ExchangeSystem::Ifc,
+                crate::plugins::modeling::exchange_identity::ExchangeId::new(
+                    "0Lh3Y2nzz3wuRfV4z4xRGn",
+                ),
+            );
         source.spawn((
             quantities.clone(),
+            exchange_identities.clone(),
             SemanticExtensions(extension.as_object().unwrap().clone()),
             ElementId(42),
             BoxPrimitive {
@@ -4599,6 +4621,11 @@ mod tests {
             .expect("project should load");
         let entity = entity_for_element_id(&mut target, ElementId(42)).unwrap();
         assert_eq!(target.get::<QuantitySet>(entity), Some(&quantities));
+        assert_eq!(
+            target.get::<crate::plugins::modeling::exchange_identity::ExchangeIdentityMap>(entity),
+            Some(&exchange_identities),
+            "exchange identities must survive save and reload"
+        );
         assert_eq!(
             &target.get::<SemanticExtensions>(entity).unwrap().0,
             extension.as_object().unwrap()

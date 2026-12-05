@@ -25,7 +25,10 @@ use crate::plugins::{
     definition_preview_scene::PreviewOnly,
     identity::ElementId,
     layers::entity_document_hidden,
-    modeling::occurrence::GeneratedOccurrencePart,
+    modeling::{
+        assembly::SemanticAssembly, group::GroupMembers, occurrence::GeneratedOccurrencePart,
+        occurrence::OccurrenceIdentity,
+    },
     ui::StatusBarData,
 };
 
@@ -179,6 +182,85 @@ fn visible_authored_owner(
         current = world.get::<ChildOf>(entity).map(|parent| parent.parent());
     }
     None
+}
+
+/// Why an authored element is a drafting or setting-out helper rather than a
+/// physical building element.
+///
+/// Interchange formats that describe physical products (IFC) must not emit
+/// these as products. Domain-neutral on purpose: it only reads kernel
+/// components, so every capability pack shares one classification instead of
+/// each exporter inventing its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NonPhysicalKind {
+    /// Construction guide line.
+    GuideLine,
+    /// Dimension annotation.
+    Dimension,
+    /// Section / clipping plane.
+    ClippingPlane,
+    /// Scene light.
+    SceneLight,
+    /// Recipe setting-out locator: an identity anchor that carries a
+    /// setting-out contract (and, once finalized, an empty group) but whose
+    /// semantic claim and physical members live on its owner aggregate.
+    SettingOutLocator,
+}
+
+impl NonPhysicalKind {
+    /// Stable machine label for reports.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::GuideLine => "guide_line",
+            Self::Dimension => "dimension",
+            Self::ClippingPlane => "clipping_plane",
+            Self::SceneLight => "scene_light",
+            Self::SettingOutLocator => "setting_out_locator",
+        }
+    }
+}
+
+/// Classify `entity` as a non-physical helper, or `None` for anything that may
+/// be a physical element.
+///
+/// A setting-out locator is recognised without geometry heuristics: it either
+/// is an empty group with no class or assembly (the kernel's "recipe locator"
+/// rule, see refinement promotion) or it carries a
+/// [`SettingOutContract`](crate::plugins::refinement::SettingOutContract)
+/// while holding no element class, assembly, or occurrence of its own (the
+/// legacy 20 mm anchor box, whose semantic claim moved to the group). A
+/// classified element is never treated as a locator.
+#[must_use]
+pub fn non_physical_kind(entity: &EntityRef<'_>) -> Option<NonPhysicalKind> {
+    use crate::capability_registry::ElementClassAssignment;
+    use crate::plugins::{
+        clipping_planes::ClipPlaneNode, dimension_line::DimensionLineNode,
+        guide_line::GuideLineNode, lighting::SceneLightNode, refinement::SettingOutContract,
+    };
+    if entity.contains::<GuideLineNode>() {
+        return Some(NonPhysicalKind::GuideLine);
+    }
+    if entity.contains::<DimensionLineNode>() {
+        return Some(NonPhysicalKind::Dimension);
+    }
+    if entity.contains::<ClipPlaneNode>() {
+        return Some(NonPhysicalKind::ClippingPlane);
+    }
+    if entity.contains::<SceneLightNode>() {
+        return Some(NonPhysicalKind::SceneLight);
+    }
+    let has_own_identity = entity.contains::<ElementClassAssignment>()
+        || entity.contains::<SemanticAssembly>()
+        || entity.contains::<OccurrenceIdentity>();
+    if has_own_identity {
+        return None;
+    }
+    let empty_group = entity
+        .get::<GroupMembers>()
+        .is_some_and(|group| group.member_ids.is_empty());
+    (empty_group || entity.contains::<SettingOutContract>())
+        .then_some(NonPhysicalKind::SettingOutLocator)
 }
 
 /// Every visible render mesh of one authored element, merged and baked into
@@ -389,6 +471,80 @@ fn with_obj_extension(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn contract() -> crate::plugins::refinement::SettingOutContract {
+        use crate::plugins::refinement::{
+            SettingOutContract, SettingOutDatum, SettingOutLockedDimension, SettingOutSource,
+        };
+        SettingOutContract {
+            revision: 1,
+            datum: SettingOutDatum::ExteriorFace,
+            locked_dimensions: [SettingOutLockedDimension::ExteriorEnvelope]
+                .into_iter()
+                .collect(),
+            reserved_negative_offset_mm: 300.0,
+            reserved_positive_offset_mm: 0.0,
+            source: SettingOutSource::Prior,
+            confidence: 0.9,
+            tolerance_mm: 1.0,
+            source_ref: None,
+        }
+    }
+
+    fn kind_of(world: &World, entity: Entity) -> Option<NonPhysicalKind> {
+        non_physical_kind(&world.entity(entity))
+    }
+
+    #[test]
+    fn locators_and_helpers_are_non_physical_but_classified_members_are_not() {
+        use crate::capability_registry::{ElementClassAssignment, ElementClassId};
+        let mut world = World::new();
+        let class = || ElementClassAssignment {
+            element_class: ElementClassId("wall_assembly".into()),
+            active_recipe: None,
+        };
+        let empty_group = |id| {
+            (
+                ElementId(id),
+                GroupMembers {
+                    name: "Recipe locator".into(),
+                    member_ids: vec![],
+                    frame: Default::default(),
+                    linked_model: None,
+                },
+            )
+        };
+        // Legacy 20 mm anchor box: contract, no class of its own.
+        let legacy_anchor = world.spawn((ElementId(1), contract())).id();
+        // Finalized locator: empty group (+ retained contract).
+        let locator_group = world.spawn((empty_group(2), contract())).id();
+        // The owner aggregate keeps the class and the contract: physical.
+        let owner = world.spawn((ElementId(3), contract(), class())).id();
+        // A plain physical member.
+        let member = world.spawn(ElementId(4)).id();
+        // An empty group that is a classed aggregate stays physical.
+        let classed_group = world.spawn((empty_group(5), class())).id();
+
+        assert_eq!(
+            kind_of(&world, legacy_anchor),
+            Some(NonPhysicalKind::SettingOutLocator)
+        );
+        assert_eq!(
+            kind_of(&world, locator_group),
+            Some(NonPhysicalKind::SettingOutLocator)
+        );
+        assert_eq!(kind_of(&world, owner), None);
+        assert_eq!(kind_of(&world, member), None);
+        assert_eq!(kind_of(&world, classed_group), None);
+    }
+
+    #[test]
+    fn annotation_nodes_are_non_physical() {
+        use crate::plugins::guide_line::GuideLineNode;
+        let mut world = World::new();
+        let guide = world.spawn(GuideLineNode::default()).id();
+        assert_eq!(kind_of(&world, guide), Some(NonPhysicalKind::GuideLine));
+    }
 
     fn quad() -> ExportMesh {
         ExportMesh {

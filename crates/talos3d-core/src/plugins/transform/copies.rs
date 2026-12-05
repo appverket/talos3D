@@ -41,6 +41,8 @@ fn validate_sources(world: &World, state: &TransformState) -> Result<(), String>
                 return Err("Copy requires a group-layer duplication plan".into());
             }
             sidecars.layer_assignment = None;
+            // A copy is a new product: it must mint its own exchange ids.
+            sidecars.exchange_identities = None;
             if serde_json::to_value(sidecars)
                 .map_err(|e| e.to_string())?
                 .as_object()
