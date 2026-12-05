@@ -60,17 +60,34 @@ fn deferred(w: &mut World, id: u64, event: &str, auto: bool) -> String {
         .into()
 }
 fn release(w: &mut World, changed: bool) -> String {
-    let mut root = definition("resolved", RefinementState::Schematic);
-    let mut part = definition("part", RefinementState::Conceptual);
+    release_library(w, "unit-library", "", changed, 1.0)
+}
+/// Installs a governed Schematic release. A `width` other than the interim's
+/// 1.0 is locked, so the release cannot honour the occurrence's control.
+fn release_library(
+    w: &mut World,
+    library: &str,
+    prefix: &str,
+    changed: bool,
+    width: f64,
+) -> String {
+    let mut root = definition(&format!("{prefix}resolved"), RefinementState::Schematic);
+    if width != 1.0 {
+        root.interface.parameters.0[0].default_value = json!(width);
+        root.interface.parameters.0[0].override_policy =
+            crate::plugins::modeling::definition::OverridePolicy::Locked;
+    }
+    let part_id = format!("{prefix}part");
+    let mut part = definition(&part_id, RefinementState::Conceptual);
     part.visibility = crate::plugins::modeling::definition::DefinitionVisibility::InternalPart;
     for p in &mut part.interface.parameters.0 {
         p.default_value = json!(0.02);
     }
     if changed {
-        root.body.compound=Some(serde_json::from_value(json!({"child_slots":[{"slot_id":"resolved_part","role":"detail","definition_id":"part"}]})).unwrap());
+        root.body.compound=Some(serde_json::from_value(json!({"child_slots":[{"slot_id":"resolved_part","role":"detail","definition_id":part_id}]})).unwrap());
     }
     let lib = DefinitionLibrary {
-        id: DefinitionLibraryId("unit-library".into()),
+        id: DefinitionLibraryId(library.into()),
         name: "Synthetic unit fixture".into(),
         scope: DefinitionLibraryScope::ExternalFile,
         source_path: None,
@@ -103,7 +120,7 @@ fn release(w: &mut World, changed: bool) -> String {
         w,
         cloud::admit_revision(
             &bytes,
-            "unit-library",
+            library,
             &revision,
             &json!("definition_library.v1"),
             None,
@@ -173,6 +190,36 @@ fn continuation_is_durable_and_local_capture_is_not_curator_intake() {
     assert_eq!(
         continuation::list(&reopened).unwrap()["continuations"][0]["id"],
         key
+    );
+}
+#[test]
+fn automatic_replacement_ignores_incompatible_sibling_releases() {
+    let (mut w, id, event) = fixture();
+    deferred(&mut w, id, &event, true);
+    release_library(&mut w, "wide-library", "wide-", true, 2.0);
+    continuation::advance(&mut w);
+    let state = continuation::list(&w).unwrap();
+    assert_eq!(state["continuations"][0]["state"], "waiting", "{state}");
+    let notice = state["notices"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert!(
+        notice
+            .as_str()
+            .unwrap()
+            .contains("locks changed control width"),
+        "{notice}"
+    );
+    release(&mut w, true);
+    continuation::advance(&mut w);
+    let state = continuation::list(&w).unwrap();
+    assert_eq!(state["continuations"][0]["state"], "replaced", "{state}");
+    assert_eq!(
+        state["continuations"][0]["replacement"]["library_id"],
+        "unit-library"
     );
 }
 #[test]

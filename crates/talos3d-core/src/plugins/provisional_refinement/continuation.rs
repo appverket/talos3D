@@ -372,16 +372,23 @@ fn compatible_controls(
     Ok(())
 }
 
-pub fn replace(world: &mut World, request: ReplaceRequest) -> Result<Value, String> {
-    authored_edit_plan::requests::ensure_authored_base(world)?;
-    let mut values = records(world)?;
-    let mut record = values
-        .get(&request.continuation_id)
-        .cloned()
-        .ok_or("Unknown continuation")?;
-    if request.preview && record.intent.auto_replace {
-        return Err("Pause automatic replacement with component.defer(auto_replace=false, continuation_id) before requesting a manual preview".into());
-    }
+struct PreparedReplacement {
+    adopted: definition_adoption::PreparedAdoption,
+    revision: crate::plugins::refinement::KnowledgeRevisionRef,
+    capability: ComponentRefinement,
+    before: Vec<BoxedEntity>,
+    after: Vec<BoxedEntity>,
+}
+
+/// Every compatibility check a replacement must pass, without mutating the
+/// model. Automatic continuation uses it to consider only releases the commit
+/// path would accept, so one incompatible sibling release cannot block or
+/// masquerade as a design choice.
+fn prepare_replacement(
+    world: &World,
+    record: &Continuation,
+    request: &ReplaceRequest,
+) -> Result<PreparedReplacement, String> {
     if record.state != "waiting" {
         return Err("Continuation has already been replaced".into());
     }
@@ -393,7 +400,7 @@ pub fn replace(world: &mut World, request: ReplaceRequest) -> Result<Value, Stri
         world,
         &AdoptionRequest {
             library_id: request.library_id.clone(),
-            definition_id: request.definition_id,
+            definition_id: request.definition_id.clone(),
             expected_revision: Some(request.expected_revision.clone()),
             preview: true,
         },
@@ -435,7 +442,7 @@ pub fn replace(world: &mut World, request: ReplaceRequest) -> Result<Value, Stri
     let capability = new
         .interface
         .refinement
-        .as_ref()
+        .clone()
         .ok_or("Released component has no refinement declaration")?;
     if capability.element_class != record.component.element_class
         || capability.compatibility_key != record.component.compatibility_key
@@ -467,6 +474,32 @@ pub fn replace(world: &mut World, request: ReplaceRequest) -> Result<Value, Stri
         next.generated_bounds = old_occurrence.generated_bounds;
         after.push(BoxedEntity(Box::new(next)));
     }
+    Ok(PreparedReplacement {
+        adopted,
+        revision,
+        capability,
+        before,
+        after,
+    })
+}
+
+pub fn replace(world: &mut World, request: ReplaceRequest) -> Result<Value, String> {
+    authored_edit_plan::requests::ensure_authored_base(world)?;
+    let mut values = records(world)?;
+    let mut record = values
+        .get(&request.continuation_id)
+        .cloned()
+        .ok_or("Unknown continuation")?;
+    if request.preview && record.intent.auto_replace {
+        return Err("Pause automatic replacement with component.defer(auto_replace=false, continuation_id) before requesting a manual preview".into());
+    }
+    let PreparedReplacement {
+        adopted,
+        revision,
+        capability,
+        before,
+        after,
+    } = prepare_replacement(world, &record, &request)?;
     // Consume a standing automatic authorization before the atomic replacement.
     // Undoing replacement then restores a paused interim scope, including across
     // save/reopen, rather than immediately reapplying what the user just undid.
@@ -598,41 +631,48 @@ pub fn advance(world: &mut World) {
     let Ok(found) = find_fallback(world, &search) else {
         return;
     };
-    let candidates: Vec<_> = found["candidates"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|v| {
-            v["component_refinement"]["resolved_state"] == json!(record.intent.requested_state)
-                && v["expected_revision"].is_string()
-        })
-        .cloned()
-        .collect();
+    let record = record.clone();
+    let mut rejected = None;
+    let mut compatible: Vec<ReplaceRequest> = Vec::new();
+    for c in found["candidates"].as_array().into_iter().flatten() {
+        let (Some(library_id), Some(definition_id), Some(expected_revision)) = (
+            c["library_id"].as_str(),
+            c["definition_id"].as_str(),
+            c["expected_revision"].as_str(),
+        ) else {
+            continue;
+        };
+        if c["component_refinement"]["resolved_state"] != json!(record.intent.requested_state) {
+            continue;
+        }
+        let request = ReplaceRequest {
+            continuation_id: id.clone(),
+            library_id: library_id.into(),
+            definition_id: definition_id.into(),
+            expected_revision: expected_revision.into(),
+            preview: false,
+        };
+        // Only releases the commit path would accept are interchangeable.
+        match prepare_replacement(world, &record, &request) {
+            Ok(_) => compatible.push(request),
+            Err(e) => {
+                rejected.get_or_insert(e);
+            }
+        }
+    }
     // Ambiguous interchangeable products are a design choice, not a race won
     // by whichever network response happens to arrive first.
-    if candidates.len() != 1 {
-        if candidates.len() > 1 {
-            set_notice(
-                world,
-                id,
-                "Multiple compatible releases are available. Choose the component to use.".into(),
-            );
-        }
-        return;
-    }
-    let c = &candidates[0];
-    let request = ReplaceRequest {
-        continuation_id: id.clone(),
-        library_id: c["library_id"].as_str().unwrap().into(),
-        definition_id: c["definition_id"].as_str().unwrap().into(),
-        expected_revision: c["expected_revision"].as_str().unwrap().into(),
-        preview: false,
-    };
-    let message = match replace(world, request) {
-        Ok(_) => {
-            "Curated component installed. Validate the model's obligations before promotion.".into()
-        }
-        Err(e) => format!("Component available; re-planning required: {e}"),
+    let message = match (compatible.len(), rejected) {
+        (0, None) => return,
+        (0, Some(e)) => format!("Component available; re-planning required: {e}"),
+        (1, _) => match replace(world, compatible.pop().unwrap()) {
+            Ok(_) => {
+                "Curated component installed. Validate the model's obligations before promotion."
+                    .into()
+            }
+            Err(e) => format!("Component available; re-planning required: {e}"),
+        },
+        _ => "Multiple compatible releases are available. Choose the component to use.".into(),
     };
     set_notice(world, id, message);
 }
