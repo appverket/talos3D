@@ -2260,6 +2260,24 @@ Undoing that replacement restores a paused interim component, including after
 save/reopen. Replanning uses `component.defer` with `continuation_id` after
 inspecting the current project; never replay an obsolete mutation.
 
+### Same-level released-revision upgrade
+
+A replaced component can move to a different installed released revision of the
+same asset (a later revision or a release-declared remedy) at the same or a
+higher refinement state. `component.upgrade_revision` takes
+`{continuation_id | occurrence_ids, expected_revision, preview}`; the revision is
+the exact installed content hash listed in `available_revision_upgrades` of
+`component.continuations` (and `revision_upgrades` of `component.find_fallback`).
+It shares one preparation with provisional replacement (same family and
+compatibility key, compatible controls and hosted requirements, envelope within
+the host void), adopts the revision as a new project Definition with that exact
+hash as provenance, and relinks the occurrences in one undoable edit that keeps
+identities, hosting, placement and overrides. The previous adopted Definition
+remains, so undo restores it. Refusals name the failed check. A replacement that
+was applied through automatic authorization also applies a release whose
+`contract_revision` remedy key equals the revision in use; undo pauses that
+automation and redo restores it.
+
 ### Browser snapshot references
 
 For an agent-driven capture/reopen, call `project_capture` with

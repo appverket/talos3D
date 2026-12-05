@@ -51,6 +51,11 @@ pub struct Continuation {
     pub delivery_receipt: Value,
     pub state: String,
     pub replacement: Option<Value>,
+    /// Set when the replacement itself was applied through a standing automatic
+    /// authorization: later released remedies of the installed revision may then
+    /// be applied automatically through the same shared plan. Undo pauses it.
+    #[serde(default)]
+    pub upgrade_authorized: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "model-api", derive(schemars::JsonSchema))]
@@ -296,6 +301,7 @@ pub fn defer(world: &mut World, request: DeferRequest) -> Result<Value, String> 
         delivery_receipt: receipt,
         state: "waiting".into(),
         replacement: None,
+        upgrade_authorized: false,
     };
     values.insert(id.clone(), record.clone());
     let plan = AuthoredEditPlan::capture(
@@ -508,37 +514,146 @@ struct PreparedReplacement {
     capability: ComponentRefinement,
     before: Vec<BoxedEntity>,
     after: Vec<BoxedEntity>,
+    /// Whether the successor is a release-declared remedy of the revision the
+    /// occurrences currently use (always false for provisional replacement).
+    declared_remedy: bool,
 }
 
-/// Every compatibility check a replacement must pass, without mutating the
-/// model. Automatic continuation uses it to consider only releases the commit
-/// path would accept, so one incompatible sibling release cannot block or
-/// masquerade as a design choice.
-fn prepare_replacement(
+/// What a successor must satisfy beyond the shared compatibility checks
+/// (family identity, controls incl. hosted requirements, reserved envelope).
+enum Transition<'a> {
+    /// Completes an interim continuation: exact family and requested level, must
+    /// resolve additional content, and user edits since planning are fenced.
+    Provisional(&'a Continuation),
+    /// Moves occurrences of an adopted released Definition onto a different
+    /// released revision of the same asset at the same or a higher level.
+    Revision(definition_adoption::AdoptionOrigin),
+}
+impl Transition<'_> {
+    fn check_family(
+        &self,
+        old: Option<&ComponentRefinement>,
+        new: &ComponentRefinement,
+    ) -> Result<(), String> {
+        match self {
+            Self::Provisional(record) => {
+                if new.element_class != record.component.element_class
+                    || new.compatibility_key != record.component.compatibility_key
+                    || new.resolved_state != record.intent.requested_state
+                {
+                    return Err("Release does not match the requested component family and refinement level".into());
+                }
+            }
+            Self::Revision(_) => {
+                let old = old.ok_or("The current component declares no refinement; a revision upgrade cannot establish compatibility")?;
+                if new.element_class != old.element_class
+                    || new.compatibility_key != old.compatibility_key
+                {
+                    return Err("Revision belongs to a different component family; a revision upgrade requires the same element class and compatibility key".into());
+                }
+                if new.resolved_state < old.resolved_state {
+                    return Err(format!(
+                        "Revision would lower the refinement state ({:?} to {:?}); a lower state is never accepted",
+                        old.resolved_state, new.resolved_state
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The exact released revision all `ids` currently use, or why there is none.
+fn revision_source(
     world: &World,
-    record: &Continuation,
-    request: &ReplaceRequest,
-) -> Result<PreparedReplacement, String> {
-    if record.state != "waiting" {
-        return Err("Continuation has already been replaced".into());
+    ids: &[u64],
+) -> Result<definition_adoption::AdoptionOrigin, String> {
+    let own = authored_edit_plan::capture_snapshot_index(world, ids.iter().copied().map(ElementId));
+    if own.is_empty() || own.len() != ids.len() {
+        return Err("An occurrence is missing; re-plan current intent".into());
     }
-    let (current, before, mut definitions) = basis(world, &record.intent.occurrence_ids)?;
-    if current != record.basis {
-        return Err("Provisional component or host was edited. Inspect current state, then call component.defer with continuation_id to re-plan; no user edit was overwritten".into());
+    let mut source = None;
+    for (_, snapshot) in own.values() {
+        let o = occurrence(snapshot)?;
+        let origin = definition_adoption::origin(world, &o.identity.definition_id)
+            .filter(|o| o.revision.is_some())
+            .ok_or("Occurrence is not linked to a Definition adopted from a released revision")?;
+        if source.as_ref().is_some_and(|s| s != &origin) {
+            return Err(
+                "Occurrences use different component revisions; upgrade them separately".into(),
+            );
+        }
+        source = Some(origin);
     }
-    let adopted = definition_adoption::prepare(
+    source.ok_or_else(|| "No occurrences".into())
+}
+
+fn installed_library_revision(
+    world: &World,
+    library_id: &str,
+) -> Option<crate::plugins::refinement::KnowledgeRevisionRef> {
+    #[cfg(feature = "model-api")]
+    return crate::plugins::knowledge_cloud::installed_revision(
         world,
-        &AdoptionRequest {
-            library_id: request.library_id.clone(),
-            definition_id: request.definition_id.clone(),
-            expected_revision: Some(request.expected_revision.clone()),
-            preview: true,
-        },
-    )?;
+        "definition_library.v1",
+        library_id,
+    );
+    #[cfg(not(feature = "model-api"))]
+    {
+        let _ = (world, library_id);
+        None
+    }
+}
+
+/// Every compatibility check a successor must pass, without mutating the
+/// model. Provisional replacement and same-level revision upgrade share this
+/// one preparation, so preview, commit and automatic application cannot drift.
+fn prepare_successor(
+    world: &World,
+    ids: &[u64],
+    adoption: &AdoptionRequest,
+    transition: &Transition,
+) -> Result<PreparedReplacement, String> {
+    let (current, before, mut definitions) = basis(world, ids)?;
+    if let Transition::Provisional(record) = transition {
+        if record.state != "waiting" {
+            return Err("Continuation has already been replaced".into());
+        }
+        if current != record.basis {
+            return Err("Provisional component or host was edited. Inspect current state, then call component.defer with continuation_id to re-plan; no user edit was overwritten".into());
+        }
+    }
+    let adopted = definition_adoption::prepare(world, adoption)?;
     let revision = adopted
         .revision
         .clone()
         .ok_or("Automatic continuation requires a currently admitted governed shared release")?;
+    #[cfg_attr(not(feature = "model-api"), allow(unused_mut))]
+    let mut declared_remedy = false;
+    if let Transition::Revision(from) = transition {
+        let old = from
+            .revision
+            .as_ref()
+            .ok_or("Current revision is unknown")?;
+        if old.asset_id != revision.asset_id {
+            return Err("Revision belongs to a different released asset".into());
+        }
+        if old.content_hash == revision.content_hash {
+            return Err("Occurrences already use this released revision".into());
+        }
+        #[cfg(feature = "model-api")]
+        {
+            declared_remedy = world
+                .get_resource::<crate::plugins::curation::CurationReleaseStore>()
+                .is_some_and(|store| {
+                    store.declares_remedy(
+                        &revision.asset_id,
+                        &revision.content_hash,
+                        &old.content_hash,
+                    )
+                });
+        }
+    }
     for change in &adopted.changes {
         if let Some(d) = &change.after {
             definitions.insert(d.clone());
@@ -574,18 +689,11 @@ fn prepare_replacement(
         .refinement
         .clone()
         .ok_or("Released component has no refinement declaration")?;
-    if capability.element_class != record.component.element_class
-        || capability.compatibility_key != record.component.compatibility_key
-        || capability.resolved_state != record.intent.requested_state
-    {
-        return Err(
-            "Release does not match the requested component family and refinement level".into(),
-        );
-    }
     let mut after = Vec::new();
     for snapshot in &before {
         let old_occurrence = occurrence(snapshot)?;
         let old = definitions.effective_definition(&old_occurrence.identity.definition_id)?;
+        transition.check_family(old.interface.refinement.as_ref(), &capability)?;
         let mut next = old_occurrence.clone();
         compatible_controls(&old, &new, &mut next)?;
         let (old_bounds, old_geometry) =
@@ -593,7 +701,10 @@ fn prepare_replacement(
         next.identity.definition_id = adopted.root.clone();
         next.identity.definition_version = new.definition_version;
         let (new_bounds, new_geometry) = component_geometry_profile(&definitions, &next.identity)?;
-        if old_geometry == new_geometry && new.domain_data == old.domain_data {
+        if matches!(transition, Transition::Provisional(_))
+            && old_geometry == new_geometry
+            && new.domain_data == old.domain_data
+        {
             return Err("Higher refinement must resolve additional content; identical geometry and semantic content cannot complete this replacement".into());
         }
         let unchanged = (old_bounds.min - new_bounds.min).abs().max_element() <= ENVELOPE_TOLERANCE
@@ -617,7 +728,98 @@ fn prepare_replacement(
         capability,
         before,
         after,
+        declared_remedy,
     })
+}
+
+fn prepare_replacement(
+    world: &World,
+    record: &Continuation,
+    request: &ReplaceRequest,
+) -> Result<PreparedReplacement, String> {
+    prepare_successor(
+        world,
+        &record.intent.occurrence_ids,
+        &AdoptionRequest {
+            library_id: request.library_id.clone(),
+            definition_id: request.definition_id.clone(),
+            expected_revision: Some(request.expected_revision.clone()),
+            preview: true,
+        },
+        &Transition::Provisional(record),
+    )
+}
+
+/// Consume a standing automatic authorization in its own undoable step before
+/// the atomic edit it authorizes. Undoing that edit then restores a paused
+/// scope, including across save/reopen, rather than reapplying what the user
+/// just undid. Returns whether the authorization was armed.
+fn consume_authorization(
+    world: &mut World,
+    values: &mut BTreeMap<String, Continuation>,
+    record: &mut Continuation,
+    disarm: fn(&mut Continuation) -> bool,
+) -> Result<bool, String> {
+    if !disarm(record) {
+        return Ok(false);
+    }
+    values.insert(record.id.clone(), record.clone());
+    let consume = AuthoredEditPlan::capture(
+        world,
+        None,
+        world.resource::<History>().revision_token(),
+        context(
+            "component.consume_authorization",
+            "Consume the one-shot provisional replacement authorization",
+        ),
+        vec![],
+        vec![],
+        SemanticPlan::none(),
+    )
+    .map_err(|e| e.to_string())?
+    .with_definition_changes(world, vec![], vec![extension(world, values)?], vec![])
+    .map_err(|e| e.to_string())?;
+    publish(world, consume, false)?;
+    Ok(true)
+}
+
+/// Publish (and unless previewing, commit) a prepared successor together with
+/// the updated continuation record as one undoable edit plan.
+fn submit_successor(
+    world: &mut World,
+    prepared: PreparedReplacement,
+    mut values: BTreeMap<String, Continuation>,
+    record: Option<Continuation>,
+    context: PlanContext,
+    preview: bool,
+) -> Result<Value, String> {
+    let PreparedReplacement {
+        adopted,
+        revision,
+        before,
+        after,
+        ..
+    } = prepared;
+    if let Some(record) = &record {
+        values.insert(record.id.clone(), record.clone());
+    }
+    let mut extensions = adopted.extensions;
+    if record.is_some() {
+        extensions.push(extension(world, &values)?);
+    }
+    let plan = AuthoredEditPlan::capture(
+        world,
+        None,
+        world.resource::<History>().revision_token(),
+        context,
+        before,
+        after,
+        SemanticPlan::none(),
+    )
+    .map_err(|e| e.to_string())?
+    .with_definition_changes(world, adopted.changes, extensions, vec![revision])
+    .map_err(|e| e.to_string())?;
+    publish(world, plan, preview)
 }
 
 pub fn replace(world: &mut World, request: ReplaceRequest) -> Result<Value, String> {
@@ -630,53 +832,214 @@ pub fn replace(world: &mut World, request: ReplaceRequest) -> Result<Value, Stri
     if request.preview && record.intent.auto_replace {
         return Err("Pause automatic replacement with component.defer(auto_replace=false, continuation_id) before requesting a manual preview".into());
     }
-    let PreparedReplacement {
-        adopted,
-        revision,
-        capability,
-        before,
-        after,
-    } = prepare_replacement(world, &record, &request)?;
-    // Consume a standing automatic authorization before the atomic replacement.
-    // Undoing replacement then restores a paused interim scope, including across
-    // save/reopen, rather than immediately reapplying what the user just undid.
-    if !request.preview && record.intent.auto_replace {
-        record.intent.auto_replace = false;
-        values.insert(record.id.clone(), record.clone());
-        let consume = AuthoredEditPlan::capture(
-            world,
-            None,
-            world.resource::<History>().revision_token(),
-            context(
-                "component.consume_authorization",
-                "Consume the one-shot provisional replacement authorization",
-            ),
-            vec![],
-            vec![],
-            SemanticPlan::none(),
-        )
-        .map_err(|e| e.to_string())?
-        .with_definition_changes(world, vec![], vec![extension(world, &values)?], vec![])
-        .map_err(|e| e.to_string())?;
-        publish(world, consume, false)?;
-    }
-    record.state = "replaced".into();
-    record.replacement = Some(
-        json!({"library_id":request.library_id,"definition_id":adopted.root,"revision":revision,"component_refinement":capability,"notice":"The component was replaced. Entity and host refinement claims are unchanged; resolve obligations and validate before promotion."}),
+    let prepared = prepare_replacement(world, &record, &request)?;
+    let (revision, capability, definition_id) = (
+        prepared.revision.clone(),
+        prepared.capability.clone(),
+        prepared.adopted.root.clone(),
     );
-    values.insert(record.id.clone(), record.clone());
-    let mut extensions = adopted.extensions;
-    extensions.push(extension(world, &values)?);
-    let plan=AuthoredEditPlan::capture(world,None,world.resource::<History>().revision_token(),context("component.replace_provisional","Replace unchanged provisional occurrences with an admitted compatible component; preserve identities, controls, placement and relations"),before,after,SemanticPlan::none()).map_err(|e|e.to_string())?
-        .with_definition_changes(world,adopted.changes,extensions,vec![revision]).map_err(|e|e.to_string())?;
-    let plan = publish(world, plan, request.preview)?;
+    let armed = if request.preview {
+        record.intent.auto_replace
+    } else {
+        consume_authorization(world, &mut values, &mut record, |r| {
+            std::mem::take(&mut r.intent.auto_replace)
+        })?
+    };
+    record.state = "replaced".into();
+    // Automatic replacement also authorizes successor revisions of this component.
+    record.upgrade_authorized = armed;
+    record.replacement = Some(
+        json!({"library_id":request.library_id,"definition_id":definition_id,"revision":revision,"component_refinement":capability,"notice":"The component was replaced. Entity and host refinement claims are unchanged; resolve obligations and validate before promotion."}),
+    );
+    let plan = submit_successor(
+        world,
+        prepared,
+        values,
+        Some(record.clone()),
+        context("component.replace_provisional","Replace unchanged provisional occurrences with an admitted compatible component; preserve identities, controls, placement and relations"),
+        request.preview,
+    )?;
     Ok(json!({"continuation":record,"preview":request.preview,"plan":plan}))
+}
+
+/// Move linked occurrences of an adopted released Definition onto a different
+/// released revision of the same asset (a later revision or a declared remedy),
+/// at the same or a higher refinement level.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "model-api", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct UpgradeRequest {
+    /// A replaced continuation whose occurrences should be upgraded.
+    #[serde(default)]
+    pub continuation_id: Option<String>,
+    /// Alternatively, up to 32 linked occurrences that all use one released revision.
+    #[serde(default)]
+    pub occurrence_ids: Vec<u64>,
+    /// The exact installed released revision (content hash) to move to.
+    pub expected_revision: String,
+    /// Return the shared edit plan without changing the model.
+    #[serde(default)]
+    pub preview: bool,
+}
+
+struct PreparedUpgrade {
+    prepared: PreparedReplacement,
+    from: definition_adoption::AdoptionOrigin,
+    values: BTreeMap<String, Continuation>,
+    record: Option<Continuation>,
+}
+
+fn prepare_upgrade(world: &World, request: &UpgradeRequest) -> Result<PreparedUpgrade, String> {
+    let values = records(world)?;
+    let (ids, record) = match &request.continuation_id {
+        Some(id) => {
+            let record = values.get(id).ok_or("Unknown continuation")?;
+            if record.state != "replaced" {
+                return Err("Only a replaced continuation can be upgraded; use component.replace_provisional first".into());
+            }
+            (record.intent.occurrence_ids.clone(), Some(record.clone()))
+        }
+        None => {
+            let wanted: BTreeSet<_> = request.occurrence_ids.iter().copied().collect();
+            if wanted.is_empty()
+                || wanted.len() > 32
+                || wanted.len() != request.occurrence_ids.len()
+            {
+                return Err("Supply a continuation_id or 1-32 distinct occurrence_ids".into());
+            }
+            let record = values
+                .values()
+                .find(|r| {
+                    r.state == "replaced"
+                        && r.intent
+                            .occurrence_ids
+                            .iter()
+                            .copied()
+                            .collect::<BTreeSet<_>>()
+                            == wanted
+                })
+                .cloned();
+            (request.occurrence_ids.clone(), record)
+        }
+    };
+    let from = revision_source(world, &ids)?;
+    let prepared = prepare_successor(
+        world,
+        &ids,
+        &AdoptionRequest {
+            library_id: from.library_id.clone(),
+            definition_id: from.source_definition_id.clone(),
+            expected_revision: Some(request.expected_revision.clone()),
+            preview: true,
+        },
+        &Transition::Revision(from.clone()),
+    )?;
+    Ok(PreparedUpgrade {
+        prepared,
+        from,
+        values,
+        record,
+    })
+}
+
+pub fn upgrade(world: &mut World, request: UpgradeRequest) -> Result<Value, String> {
+    authored_edit_plan::requests::ensure_authored_base(world)?;
+    let PreparedUpgrade {
+        prepared,
+        from,
+        mut values,
+        mut record,
+    } = prepare_upgrade(world, &request)?;
+    let basis = if prepared.declared_remedy {
+        "declared_remedy"
+    } else {
+        "later_revision"
+    };
+    let summary = json!({"library_id":from.library_id,"definition_id":prepared.adopted.root,
+        "revision":prepared.revision,"component_refinement":prepared.capability,
+        "upgraded_from":{"revision":from.revision,"source_definition_id":from.source_definition_id},
+        "upgrade_basis":basis,
+        "notice":"Occurrences moved to a later released revision of the same component. Identities, hosting, placement and overrides are unchanged; resolve obligations and validate before promotion."});
+    if let Some(record) = record.as_mut() {
+        let armed = if request.preview {
+            record.upgrade_authorized
+        } else {
+            consume_authorization(world, &mut values, record, |r| {
+                std::mem::take(&mut r.upgrade_authorized)
+            })?
+        };
+        // Re-armed by the upgrade itself so undo pauses and redo restores automation.
+        record.upgrade_authorized = armed;
+        record.replacement = Some(summary.clone());
+    }
+    let plan = submit_successor(
+        world,
+        prepared,
+        values,
+        record.clone(),
+        context("component.upgrade_revision","Move linked occurrences to a later released revision of the same component; preserve identities, controls, placement and relations"),
+        request.preview,
+    )?;
+    Ok(json!({"continuation":record,"upgrade":summary,"preview":request.preview,"plan":plan}))
+}
+
+/// Replaced continuations whose component has a different installed released
+/// revision, with the outcome of the shared compatibility checks. Bounded.
+pub(super) fn upgrade_candidates(world: &World, element_class: Option<&str>) -> Vec<Value> {
+    let Ok(values) = records(world) else {
+        return vec![];
+    };
+    let mut found = Vec::new();
+    for r in values.values().filter(|r| {
+        r.state == "replaced" && element_class.is_none_or(|c| c == r.component.element_class)
+    }) {
+        let Ok(from) = revision_source(world, &r.intent.occurrence_ids) else {
+            continue;
+        };
+        let Some(installed) = installed_library_revision(world, &from.library_id) else {
+            continue;
+        };
+        if from.revision.as_ref().is_none_or(|old| {
+            old.asset_id != installed.asset_id || old.content_hash == installed.content_hash
+        }) {
+            continue;
+        }
+        let request = UpgradeRequest {
+            continuation_id: Some(r.id.clone()),
+            occurrence_ids: vec![],
+            expected_revision: installed.content_hash.clone(),
+            preview: true,
+        };
+        let outcome = match prepare_upgrade(world, &request) {
+            Ok(p) => json!({"compatible":true,"declared_remedy":p.prepared.declared_remedy}),
+            Err(e) => json!({"compatible":false,"refusal":e}),
+        };
+        found.push(json!({"continuation_id":r.id,"occurrence_ids":r.intent.occurrence_ids,
+            "library_id":from.library_id,"definition_id":from.source_definition_id,
+            "from_revision":from.revision.as_ref().map(|v|&v.content_hash),
+            "expected_revision":installed.content_hash,"outcome":outcome,
+            "next_tool":"component.upgrade_revision",
+            "arguments":{"continuation_id":r.id,"expected_revision":installed.content_hash,"preview":true}}));
+        if found.len() >= 16 {
+            break;
+        }
+    }
+    found
 }
 
 pub fn list(world: &World) -> Result<Value, String> {
     let records = records(world)?;
+    let upgrades = upgrade_candidates(world, None);
+    let mut next_tools = vec![
+        "get_harness_incident_status",
+        "component.find_fallback",
+        "component.replace_provisional",
+    ];
+    if !upgrades.is_empty() {
+        next_tools.push("component.upgrade_revision");
+    }
     Ok(
-        json!({"continuations":records.values().collect::<Vec<_>>(),"notices":records.values().filter_map(|r|current_notice(world,r).map(|n|(r.id.clone(),n))).collect::<BTreeMap<_,_>>(),"release_delivery":super::delivery::status(world),"next_tools":["get_harness_incident_status","component.find_fallback","component.replace_provisional"],"notice":"A submitted curator request may still be researching or under review. Interim component state is distinct from the requested target. Replacement never grants an entity or its host a higher refinement label."}),
+        json!({"continuations":records.values().collect::<Vec<_>>(),"notices":records.values().filter_map(|r|current_notice(world,r).map(|n|(r.id.clone(),n))).collect::<BTreeMap<_,_>>(),"release_delivery":super::delivery::status(world),"available_revision_upgrades":upgrades,"next_tools":next_tools,"notice":"A submitted curator request may still be researching or under review. Interim component state is distinct from the requested target. Replacement never grants an entity or its host a higher refinement label. available_revision_upgrades lists installed later revisions (or remedies) of components already replaced; preview with component.upgrade_revision."}),
     )
 }
 pub fn defer_command(world: &mut World, args: &Value) -> Result<CommandResult, String> {
@@ -695,6 +1058,16 @@ pub fn replace_command(world: &mut World, args: &Value) -> Result<CommandResult,
             world,
             serde_json::from_value(args.clone())
                 .map_err(|e| format!("Invalid replacement: {e}"))?,
+        )?),
+        ..Default::default()
+    })
+}
+pub fn upgrade_command(world: &mut World, args: &Value) -> Result<CommandResult, String> {
+    Ok(CommandResult {
+        output: Some(upgrade(
+            world,
+            serde_json::from_value(args.clone())
+                .map_err(|e| format!("Invalid revision upgrade: {e}"))?,
         )?),
         ..Default::default()
     })
@@ -761,7 +1134,11 @@ pub fn advance(world: &mut World) {
         runtime.observed = Some(key);
         runtime.pending = values
             .values()
-            .filter(|r| r.state == "waiting" && r.intent.auto_replace)
+            .filter(|r| match r.state.as_str() {
+                "waiting" => r.intent.auto_replace,
+                "replaced" => r.upgrade_authorized,
+                _ => false,
+            })
             .map(|r| r.id.clone())
             .collect();
     }
@@ -771,19 +1148,56 @@ pub fn advance(world: &mut World) {
     let Ok(values) = records(world) else {
         return;
     };
-    let Some(record) = values.get(&id) else {
+    let Some(record) = values.get(&id).cloned() else {
         return;
     };
+    let message = if record.state == "replaced" {
+        advance_upgrade(world, &record)
+    } else {
+        advance_replacement(world, &id, &record)
+    };
+    if let Some(message) = message {
+        set_notice(world, id, message);
+    }
+}
+
+/// An authorized replaced component follows a release-declared remedy of the
+/// exact revision it uses. A later revision without that declaration is only
+/// announced; the single candidate is the installed revision of the same asset.
+fn advance_upgrade(world: &mut World, record: &Continuation) -> Option<String> {
+    let from = revision_source(world, &record.intent.occurrence_ids).ok()?;
+    let installed = installed_library_revision(world, &from.library_id)?;
+    let old = from.revision.as_ref()?;
+    if old.asset_id != installed.asset_id || old.content_hash == installed.content_hash {
+        return None;
+    }
+    let request = UpgradeRequest {
+        continuation_id: Some(record.id.clone()),
+        occurrence_ids: vec![],
+        expected_revision: installed.content_hash,
+        preview: false,
+    };
+    let remedy = prepare_upgrade(world, &request)
+        .map(|p| p.prepared.declared_remedy)
+        .map_err(|e| format!("Component revision available; re-planning required: {e}"));
+    match remedy {
+        Err(message) => Some(message),
+        Ok(false) => Some("A later component revision is available. Preview component.upgrade_revision to move to it.".into()),
+        Ok(true) => Some(match upgrade(world, request) {
+            Ok(_) => "Curated remedy installed on the existing component. Validate the model's obligations before promotion.".into(),
+            Err(e) => format!("Component revision available; re-planning required: {e}"),
+        }),
+    }
+}
+
+fn advance_replacement(world: &mut World, id: &str, record: &Continuation) -> Option<String> {
     let search = FindFallbackRequest {
         element_class: record.component.element_class.clone(),
         target_state: record.intent.requested_state,
         compatibility_key: Some(record.component.compatibility_key.clone()),
         controls: BTreeMap::new(),
     };
-    let Ok(found) = find_fallback(world, &search) else {
-        return;
-    };
-    let record = record.clone();
+    let found = find_fallback(world, &search).ok()?;
     let mut rejected = None;
     let mut compatible: Vec<ReplaceRequest> = Vec::new();
     for c in found["candidates"].as_array().into_iter().flatten() {
@@ -798,14 +1212,14 @@ pub fn advance(world: &mut World) {
             continue;
         }
         let request = ReplaceRequest {
-            continuation_id: id.clone(),
+            continuation_id: id.into(),
             library_id: library_id.into(),
             definition_id: definition_id.into(),
             expected_revision: expected_revision.into(),
             preview: false,
         };
         // Only releases the commit path would accept are interchangeable.
-        match prepare_replacement(world, &record, &request) {
+        match prepare_replacement(world, record, &request) {
             Ok(_) => compatible.push(request),
             Err(e) => {
                 rejected.get_or_insert(e);
@@ -814,19 +1228,20 @@ pub fn advance(world: &mut World) {
     }
     // Ambiguous interchangeable products are a design choice, not a race won
     // by whichever network response happens to arrive first.
-    let message = match (compatible.len(), rejected) {
-        (0, None) => return,
-        (0, Some(e)) => format!("Component available; re-planning required: {e}"),
-        (1, _) => match replace(world, compatible.pop().unwrap()) {
+    match (compatible.len(), rejected) {
+        (0, None) => None,
+        (0, Some(e)) => Some(format!("Component available; re-planning required: {e}")),
+        (1, _) => Some(match replace(world, compatible.pop()?) {
             Ok(_) => {
                 "Curated component installed. Validate the model's obligations before promotion."
                     .into()
             }
             Err(e) => format!("Component available; re-planning required: {e}"),
-        },
-        _ => "Multiple compatible releases are available. Choose the component to use.".into(),
-    };
-    set_notice(world, id, message);
+        }),
+        _ => {
+            Some("Multiple compatible releases are available. Choose the component to use.".into())
+        }
+    }
 }
 
 pub fn summary(world: &World) -> (usize, Vec<Value>) {
@@ -841,7 +1256,7 @@ pub fn summary(world: &World) -> (usize, Vec<Value>) {
     let rows=values.values().map(|r|json!({"id":r.id,"occurrence_ids":r.intent.occurrence_ids,"element_class":r.component.element_class,
         "actual_component_state":r.replacement.as_ref().and_then(|v|v.get("component_refinement")).and_then(|v|v.get("resolved_state")).cloned().unwrap_or(json!(r.component.resolved_state)),"requested_state":r.intent.requested_state,
         "state":r.state,"event_id":r.intent.event_id,"curator_submitted":r.delivery_receipt["submitted"],
-        "auto_replace":r.intent.auto_replace,"replacement":r.replacement,"notice":current_notice(world,r)})).collect();
+        "auto_replace":r.intent.auto_replace,"upgrade_authorized":r.upgrade_authorized,"replacement":r.replacement,"notice":current_notice(world,r)})).collect();
     (pending, rows)
 }
 

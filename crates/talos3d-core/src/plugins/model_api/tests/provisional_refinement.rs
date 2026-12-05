@@ -597,3 +597,326 @@ fn overview_reads_definition_maturity_without_inventing_an_entity_claim() {
         .get::<crate::plugins::refinement::RefinementStateComponent>()
         .is_none());
 }
+
+// ---- Same-level released-revision upgrade ----
+
+fn definition_of(w: &World, id: u64) -> String {
+    crate::plugins::authored_edit_plan::capture_snapshot(w, ElementId(id))
+        .unwrap()
+        .0
+        .as_any()
+        .downcast_ref::<crate::plugins::modeling::occurrence::OccurrenceSnapshot>()
+        .unwrap()
+        .identity
+        .definition_id
+        .0
+        .clone()
+}
+/// A signed-manifest equivalent: the release of `revision` declares itself a
+/// remedy of exactly `from`.
+fn declare_remedy(w: &mut World, revision: &str, from: &str) {
+    use crate::plugins::curation::{
+        CurationReleaseStore, ReleaseArtifact, ReleaseManifest, RemedyKey, RELEASE_SCHEMA,
+    };
+    w.init_resource::<CurationReleaseStore>();
+    w.resource::<CurationReleaseStore>()
+        .accept(ReleaseManifest {
+            schema: RELEASE_SCHEMA.into(),
+            sequence: 1,
+            releases: vec![ReleaseArtifact {
+                runtime_required: false,
+                artifact_id: "definition_library.v1:unit-library".into(),
+                revision: revision.into(),
+                remedy_keys: vec![RemedyKey {
+                    capability_id: Some("unit.component".into()),
+                    contract_revision: Some(from.into()),
+                    ..Default::default()
+                }],
+                required_tool_ids: vec![],
+                withdrawn: false,
+                refresh_required: false,
+            }],
+        })
+        .unwrap();
+}
+/// Replace through the continuation; returns (continuation id, R1 hash).
+fn replaced(w: &mut World, id: u64, event: &str, auto: bool) -> (String, String) {
+    let key = deferred(w, id, event, auto);
+    let r1 = release(w, true);
+    if auto {
+        continuation::advance(w);
+    } else {
+        continuation::replace(w, replace_request(&key, &r1, false)).unwrap();
+    }
+    assert_eq!(
+        continuation::list(w).unwrap()["continuations"][0]["state"],
+        "replaced"
+    );
+    (key, r1)
+}
+/// R2: same asset and family, only the root's semantic content changed.
+fn remedy_release(w: &mut World, customize: impl FnOnce(&mut Definition)) -> String {
+    remedy_release_with(w, true, customize)
+}
+fn remedy_release_with(
+    w: &mut World,
+    changed: bool,
+    customize: impl FnOnce(&mut Definition),
+) -> String {
+    release_library(w, "unit-library", "", changed, |root| {
+        root.domain_data = json!({"remedy":"inverted-toggle-fixed"});
+        customize(root);
+    })
+}
+fn upgrade_request(key: &str, revision: &str, preview: bool) -> continuation::UpgradeRequest {
+    continuation::UpgradeRequest {
+        continuation_id: Some(key.into()),
+        occurrence_ids: vec![],
+        expected_revision: revision.into(),
+        preview,
+    }
+}
+
+#[test]
+fn declared_remedy_of_the_exact_revision_auto_applies_and_undo_pauses_it() {
+    let (mut w, id, event) = fixture();
+    let (key, r1) = replaced(&mut w, id, &event, true);
+    assert_eq!(
+        continuation::list(&w).unwrap()["continuations"][0]["upgrade_authorized"],
+        true
+    );
+    handle_set_property(&mut w, id, "width", json!(1.2)).unwrap();
+    let before_def = definition_of(&w, id);
+    let before = get_entity_snapshot(&w, ElementId(id)).unwrap();
+    let r2 = remedy_release(&mut w, |_| {});
+    declare_remedy(&mut w, &r2, &r1);
+    continuation::advance(&mut w);
+    let state = continuation::list(&w).unwrap();
+    let rec = &state["continuations"][0];
+    assert_eq!(
+        rec["replacement"]["revision"]["content_hash"], r2,
+        "{state}"
+    );
+    assert_eq!(rec["replacement"]["upgrade_basis"], "declared_remedy");
+    assert_eq!(
+        rec["replacement"]["upgraded_from"]["revision"]["content_hash"],
+        r1
+    );
+    assert_eq!(rec["state"], "replaced");
+    assert_eq!(rec["upgrade_authorized"], true);
+    assert!(state["notices"][&key].is_string(), "{state}");
+    let after_def = definition_of(&w, id);
+    assert_ne!(after_def, before_def);
+    // Identity and the user's override survive; the old adopted Definition stays.
+    let snap = crate::plugins::authored_edit_plan::capture_snapshot(&w, ElementId(id)).unwrap();
+    let occ = snap
+        .0
+        .as_any()
+        .downcast_ref::<crate::plugins::modeling::occurrence::OccurrenceSnapshot>()
+        .unwrap();
+    assert_eq!(occ.element_id, ElementId(id));
+    assert_eq!(occ.identity.overrides.0["width"], json!(1.2));
+    assert!(w
+        .definitions()
+        .get(&crate::plugins::modeling::definition::DefinitionId(
+            before_def.clone()
+        ))
+        .is_some());
+    // Provenance is the exact content hash of R2 and survives save/reopen.
+    let origin = |w: &World, d: &str| {
+        crate::plugins::definition_adoption::origin(
+            w,
+            &crate::plugins::modeling::definition::DefinitionId(d.into()),
+        )
+        .unwrap()
+    };
+    assert_eq!(origin(&w, &after_def).revision.unwrap().content_hash, r2);
+    let encoded = serde_json::to_vec(
+        &w.resource::<crate::plugins::persistence::ProjectExtensions>()
+            .0,
+    )
+    .unwrap();
+    let mut reopened = init_model_api_test_world();
+    reopened.insert_resource(crate::plugins::persistence::ProjectExtensions(
+        serde_json::from_slice(&encoded).unwrap(),
+    ));
+    assert_eq!(
+        origin(&reopened, &after_def).revision.unwrap().content_hash,
+        r2
+    );
+    let reopened_state = continuation::list(&reopened).unwrap();
+    assert_eq!(
+        reopened_state["continuations"][0]["replacement"]["revision"]["content_hash"],
+        r2
+    );
+    assert_eq!(
+        reopened_state["continuations"][0]["upgrade_authorized"],
+        true
+    );
+
+    // Undo restores R1 exactly and automation stays paused.
+    w.resource_mut::<PendingCommandQueue>().queue_undo();
+    flush_model_api_write_pipeline(&mut w);
+    assert_eq!(get_entity_snapshot(&w, ElementId(id)).unwrap(), before);
+    assert_eq!(definition_of(&w, id), before_def);
+    continuation::advance(&mut w);
+    let undone = continuation::list(&w).unwrap();
+    assert_eq!(undone["continuations"][0]["upgrade_authorized"], false);
+    assert_eq!(
+        undone["continuations"][0]["replacement"]["revision"]["content_hash"],
+        r1
+    );
+    assert_eq!(definition_of(&w, id), before_def);
+    // Redo restores R2 (and the re-armed automation).
+    let after = {
+        w.resource_mut::<PendingCommandQueue>().queue_redo();
+        flush_model_api_write_pipeline(&mut w);
+        definition_of(&w, id)
+    };
+    assert_eq!(after, after_def);
+    assert_eq!(
+        continuation::list(&w).unwrap()["continuations"][0]["upgrade_authorized"],
+        true
+    );
+}
+
+#[test]
+fn a_remedy_of_another_revision_or_a_plain_later_revision_is_not_applied_automatically() {
+    let (mut w, id, event) = fixture();
+    let (_, r1) = replaced(&mut w, id, &event, true);
+    let before = definition_of(&w, id);
+    let r2 = remedy_release(&mut w, |_| {});
+    declare_remedy(&mut w, &r2, &"0".repeat(64));
+    continuation::advance(&mut w);
+    assert_eq!(definition_of(&w, id), before);
+    let state = continuation::list(&w).unwrap();
+    assert!(state["notices"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .contains("component.upgrade_revision"));
+    let candidate = &state["available_revision_upgrades"][0];
+    assert_eq!(candidate["expected_revision"], r2);
+    assert_eq!(candidate["from_revision"], r1);
+    assert_eq!(candidate["outcome"]["compatible"], true);
+    assert_eq!(candidate["outcome"]["declared_remedy"], false);
+    assert!(state["next_tools"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("component.upgrade_revision")));
+    let fallback = provisional::find_fallback(
+        &w,
+        &provisional::FindFallbackRequest {
+            element_class: "test_component".into(),
+            target_state: RefinementState::Schematic,
+            compatibility_key: None,
+            controls: Default::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(fallback["revision_upgrades"][0]["expected_revision"], r2);
+}
+
+#[test]
+fn manual_upgrade_preview_matches_commit_and_never_needs_prior_authorization() {
+    let (mut w, id, event) = fixture();
+    let (key, _) = replaced(&mut w, id, &event, false);
+    let before_def = definition_of(&w, id);
+    let before = get_entity_snapshot(&w, ElementId(id)).unwrap();
+    let r2 = remedy_release(&mut w, |_| {});
+    let mut preview = continuation::upgrade(&mut w, upgrade_request(&key, &r2, true)).unwrap();
+    assert_eq!(preview["upgrade"]["upgrade_basis"], "later_revision");
+    assert_eq!(get_entity_snapshot(&w, ElementId(id)).unwrap(), before);
+    assert_eq!(definition_of(&w, id), before_def);
+    let mut commit = continuation::upgrade(&mut w, upgrade_request(&key, &r2, false)).unwrap();
+    assert_ne!(definition_of(&w, id), before_def);
+    for v in [&mut preview, &mut commit] {
+        v["plan"].as_object_mut().unwrap().remove("plan_id");
+        v.as_object_mut().unwrap().remove("preview");
+    }
+    assert_eq!(preview, commit);
+    // The same occurrences can be addressed without a continuation id.
+    assert!(continuation::upgrade(
+        &mut w,
+        continuation::UpgradeRequest {
+            continuation_id: None,
+            occurrence_ids: vec![id],
+            expected_revision: r2.clone(),
+            preview: true
+        }
+    )
+    .unwrap_err()
+    .contains("already use"));
+}
+
+#[test]
+fn incompatible_successors_and_lower_states_are_refused_naming_the_check() {
+    let refused = |customize: fn(&mut Definition), hosted: bool, needle: &str| {
+        // A projecting part must replace (not be overridden by) the plain child slot.
+        let projecting = needle == "reserved envelope";
+        let (mut w, id, event) = if hosted { hosted_fixture() } else { fixture() };
+        let (key, _) = replaced(&mut w, id, &event, false);
+        let before_def = definition_of(&w, id);
+        let r2 = remedy_release_with(&mut w, !projecting, customize);
+        let error = continuation::upgrade(&mut w, upgrade_request(&key, &r2, false))
+            .err()
+            .unwrap_or_else(|| panic!("expected refusal: {needle}"));
+        assert!(error.contains(needle), "{error}");
+        assert_eq!(definition_of(&w, id), before_def);
+    };
+    refused(
+        |r| r.interface.refinement.as_mut().unwrap().resolved_state = RefinementState::Conceptual,
+        false,
+        "lower state",
+    );
+    refused(
+        |r| r.interface.refinement.as_mut().unwrap().compatibility_key = "other-family".into(),
+        false,
+        "different component family",
+    );
+    refused(
+        |r| r.interface.parameters.0.retain(|p| p.name != "height"),
+        false,
+        "missing control height",
+    );
+    refused(projecting_part, false, "reserved envelope");
+    refused(through_opening, false, "not hosted");
+    refused(
+        |r| {
+            r.interface.hosted_requirements = vec![serde_json::from_value(
+                json!({"requirement_id":"x","required_host_obligations":["some.obligation"]}),
+            )
+            .unwrap()]
+        },
+        true,
+        "host obligations",
+    );
+    // Growth into the void the host already reserves is accepted.
+    let (mut w, id, event) = hosted_fixture();
+    let (key, _) = replaced(&mut w, id, &event, false);
+    let r2 = remedy_release_with(&mut w, false, projecting_part);
+    continuation::upgrade(&mut w, upgrade_request(&key, &r2, false)).unwrap();
+}
+
+#[test]
+fn a_higher_state_revision_is_accepted_and_a_changed_hosting_interface_is_not() {
+    let (mut w, id, event) = hosted_fixture();
+    let (key, _) = replaced(&mut w, id, &event, false);
+    let r2 = remedy_release(&mut w, |r| {
+        r.interface.refinement.as_mut().unwrap().resolved_state = RefinementState::Constructible
+    });
+    continuation::upgrade(&mut w, upgrade_request(&key, &r2, false)).unwrap();
+
+    let (mut w, id, event) = hosted_fixture();
+    let (key, _) = replaced(&mut w, id, &event, false);
+    let r2 = remedy_release(&mut w, |r| {
+        r.interface.host_capabilities =
+            vec![serde_json::from_value(json!({"capability_id":"changed.interface"})).unwrap()];
+    });
+    let error = continuation::upgrade(&mut w, upgrade_request(&key, &r2, false)).unwrap_err();
+    assert!(error.contains("Hosting interface changed"), "{error}");
+}

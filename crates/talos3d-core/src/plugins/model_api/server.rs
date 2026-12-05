@@ -11410,6 +11410,26 @@ reports the active frame. Returns the updated editing context. Call exit_group w
     }
 
     #[tool(
+        name = "component.upgrade_revision",
+        description = "Preview or apply a move of already placed component occurrences (a replaced continuation via continuation_id, or occurrence_ids that share one released revision) onto a different installed released revision of the same asset, at the same or a higher refinement state: a later revision or a release-declared remedy. Adopts the revision as a new project Definition and relinks the occurrences in one undoable edit, preserving identities, hosting, placement and overrides; the previous adopted Definition stays so undo restores it. Refuses, naming the failed check, on a different family, a lower state, changed hosting interface, incompatible controls or an envelope outside the host void. expected_revision is the exact installed content hash (see available_revision_upgrades in component.continuations). preview=true returns the shared edit plan without changing the model."
+    )]
+    pub(super) async fn component_upgrade_tool(
+        &self,
+        Parameters(params): Parameters<
+            crate::plugins::provisional_refinement::continuation::UpgradeRequest,
+        >,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self
+            .request_invoke_command(
+                "component.upgrade_revision".into(),
+                serde_json::to_value(params).unwrap(),
+            )
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        json_tool_result(result.get("output").cloned().unwrap_or(result))
+    }
+
+    #[tool(
         name = "component.set_automatic",
         description = "Pause automatic provisional replacement, or resume it only if the original component/host basis remains unchanged. This is the human provisional panel toggle; it does not re-plan user edits."
     )]

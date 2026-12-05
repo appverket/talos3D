@@ -48,6 +48,13 @@ impl Plugin for ProvisionalRefinementPlugin {
             )
             .register_command(
                 descriptor(
+                    "component.upgrade_revision",
+                    "Move replaced components to a later released revision of the same asset",
+                ),
+                continuation::upgrade_command,
+            )
+            .register_command(
+                descriptor(
                     "component.continuations",
                     "Inspect provisional components and curator continuation",
                 ),
@@ -206,6 +213,7 @@ pub fn find_fallback(world: &World, request: &FindFallbackRequest) -> Result<Val
     Ok(
         json!({"requested_state":request.target_state, "best_available_state":best,
         "candidates":results,"candidate_count":total,"truncated":total>64,
+        "revision_upgrades":continuation::upgrade_candidates(world,Some(&request.element_class)),
         "definitions_with_undeclared_refinement":unknown,
         "state":if best.is_some(){"available"}else{"CorpusGap"},
         "curator_next_tool":"request_corpus_expansion",

@@ -407,6 +407,29 @@ pub(crate) fn released_library_for_execution(world: &World, definition_id: &str)
     Some(library_id.into())
 }
 
+/// Where an adopted project Definition came from, read from the pinned
+/// adoption lock. `revision` is None for a private (non-released) library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AdoptionOrigin {
+    pub library_id: String,
+    pub source_definition_id: String,
+    pub revision: Option<crate::plugins::refinement::KnowledgeRevisionRef>,
+}
+
+/// The pinned origin of an adopted Definition, if it was adopted from a library.
+pub(crate) fn origin(world: &World, definition_id: &DefinitionId) -> Option<AdoptionOrigin> {
+    let origin = world
+        .get_resource::<ProjectExtensions>()?
+        .0
+        .get(LOCK_KEY)?
+        .get(&definition_id.0)?;
+    Some(AdoptionOrigin {
+        library_id: origin["library_id"].as_str()?.into(),
+        source_definition_id: origin["source_definition_id"].as_str()?.into(),
+        revision: serde_json::from_value(origin["shared_revision"].clone()).ok(),
+    })
+}
+
 #[cfg(test)]
 mod tests;
 

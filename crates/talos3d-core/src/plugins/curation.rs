@@ -530,6 +530,27 @@ impl CurationReleaseStore {
                 .tombstones
                 .contains(&(artifact_id.into(), revision.into()))
     }
+    /// True when an active (not withdrawn) release of `asset_id` at `revision`
+    /// declares itself a remedy of exactly `from_revision` (its
+    /// `contract_revision` remedy key). Release artifact ids may be namespaced
+    /// (`kind:asset`), so the asset id is matched as the full id or its suffix.
+    /// Absence of release evidence is never a remedy.
+    pub fn declares_remedy(&self, asset_id: &str, revision: &str, from_revision: &str) -> bool {
+        let state = self.0.lock().expect("curation state poisoned");
+        let suffix = format!(":{asset_id}");
+        !state.overflow
+            && state.manifest.iter().flat_map(|m| &m.releases).any(|r| {
+                !r.withdrawn
+                    && r.revision == revision
+                    && (r.artifact_id == asset_id || r.artifact_id.ends_with(&suffix))
+                    && r.remedy_keys
+                        .iter()
+                        .any(|k| k.contract_revision.as_deref() == Some(from_revision))
+            })
+            && !state
+                .tombstones
+                .contains(&(asset_id.to_string(), revision.to_string()))
+    }
     pub fn status(
         &self,
         configured: bool,

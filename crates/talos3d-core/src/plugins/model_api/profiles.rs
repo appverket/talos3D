@@ -412,6 +412,7 @@ pub(super) const TOOL_CATEGORIES: &[(&str, ToolCategory)] = &[
         "component.replace_provisional",
         ToolCategory::ModelingExtended,
     ),
+    ("component.upgrade_revision", ToolCategory::ModelingExtended),
     ("component.continuations", ToolCategory::Inspection),
     ("get_refinement_overview", ToolCategory::Inspection),
     ("definition.instantiate_hosted", ToolCategory::Definitions),
