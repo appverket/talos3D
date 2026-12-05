@@ -1428,6 +1428,11 @@ pub struct ChildSlotDef {
     pub parameter_bindings: Vec<ParameterBinding>,
     #[serde(default)]
     pub transform_binding: TransformBinding,
+    /// Presence condition, despite the historical name: the slot's child is
+    /// generated only when this predicate evaluates true and omitted when it
+    /// is false. For an optional part controlled by a boolean `has_x`, use the
+    /// predicate `has_x` itself, not its negation. Omit for an always-present
+    /// slot. Not allowed on Collection slots; set their `count` instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suppression_expr: Option<BodyExpr>,
     /// PP-097 slice 1: whether this slot stands for a single child

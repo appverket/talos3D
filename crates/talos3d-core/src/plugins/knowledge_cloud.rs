@@ -1832,6 +1832,17 @@ mod tests {
     }
 
     #[test]
+    fn definition_schema_states_that_slot_conditions_mean_presence() {
+        let response = payload_schema(&World::new(), "definition_library.v1").unwrap();
+        let slot = &response["payload_schema"]["$defs"]["ChildSlotDef"]["properties"];
+        let text = slot["suppression_expr"]["description"].as_str().unwrap();
+        assert!(
+            text.contains("generated only when this predicate evaluates true"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn portable_payload_schemas_resolve_every_reference_and_stay_bounded() {
         fn check_refs(value: &Value, root: &Value) {
             match value {
