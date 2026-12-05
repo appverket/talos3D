@@ -1162,3 +1162,49 @@ fn plain_click_on_a_grip_keeps_selection_and_starts_no_drag() {
         .is_busy());
     assert!(world.resource::<InputOwnership>().is_idle());
 }
+
+/// A line-like authored entity (here a polyline standing in for a wall) has
+/// endpoint grips with their own drag that coincide with the aggregate corner
+/// grips at both ends. Each end must drag its endpoint, deterministically.
+#[test]
+fn coincident_endpoint_grips_win_over_corner_grips_at_both_ends() {
+    use crate::plugins::modeling::{
+        primitives::Polyline,
+        snapshots::{PolylineFactory, PolylineSnapshot},
+    };
+    for pitch in [0.0_f32, -0.25] {
+        for (grip_index, end_point) in [(0usize, Vec3::ZERO), (1, Vec3::new(2.4, 0., 0.))] {
+            let (mut world, box_entity, mut schedule) = select_mode_pointer_world(pitch);
+            world.despawn(box_entity);
+            world
+                .resource_mut::<CapabilityRegistry>()
+                .register_factory(PolylineFactory);
+            let line: BoxedEntity = PolylineSnapshot {
+                element_id: ElementId(9),
+                primitive: Polyline {
+                    points: vec![Vec3::ZERO, Vec3::new(2.4, 0., 0.)],
+                },
+                layer: None,
+                elevation_metadata: None,
+                material_assignment: None,
+            }
+            .into();
+            line.apply_to(&mut world);
+            let entity = find_entity_by_element_id_readonly(&world, ElementId(9)).unwrap();
+            world.entity_mut(entity).insert(Selected);
+            let at = grip_screen_position(&mut world, end_point);
+            set_cursor(&mut world, at.x, at.y);
+            crate::plugins::selection::inject_press_edge_for_test(&mut world, at);
+            schedule.run(&mut world);
+            set_cursor(&mut world, at.x, at.y - 60.);
+            schedule.run(&mut world);
+            assert!(
+                world
+                    .resource::<crate::plugins::handles::HandleInteractionState>()
+                    .property_drag_active(),
+                "pitch {pitch} grip {grip_index}: endpoint drag must start (not a corner move)"
+            );
+            assert!(world.resource::<TransformState>().is_idle());
+        }
+    }
+}

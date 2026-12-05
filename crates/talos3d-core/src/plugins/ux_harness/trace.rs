@@ -56,6 +56,9 @@ struct InputStamp {
     started: Instant,
     action: &'static str,
     release_plan: Option<Arc<AuthoredEditPlan>>,
+    /// An authored-handle drag presented at release, and the revision it must
+    /// advance by exactly one.
+    release_property: Option<(crate::plugins::handles::PropertyDragTrace, ModelRevision)>,
 }
 #[derive(Resource, Clone)]
 struct RenderStamp {
@@ -137,11 +140,20 @@ pub(super) fn input(world: &mut World, step: &UxStep) {
                 .and_then(|p| p.plan.clone())
         })
         .flatten();
+    let release_property = (action == "release")
+        .then(|| {
+            let trace = world
+                .get_resource::<crate::plugins::handles::HandleInteractionState>()?
+                .property_drag_trace()?;
+            Some((trace, world.get_resource::<History>()?.revision_token()))
+        })
+        .flatten();
     world.resource_mut::<TraceState>().pending = Some(InputStamp {
         sequence: step.sequence,
         started,
         action,
         release_plan,
+        release_property,
     });
 }
 fn record_main_frame(world: &mut World) {
@@ -158,7 +170,24 @@ fn record_main_frame(world: &mut World) {
         .release_plan
         .clone()
         .or_else(|| active.and_then(|p| p.plan.clone()));
-    let committed = stamp.release_plan.as_ref().map(|plan| {
+    let property = stamp
+        .release_property
+        .as_ref()
+        .map(|(t, _)| t.clone())
+        .or_else(|| {
+            world
+                .get_resource::<crate::plugins::handles::HandleInteractionState>()?
+                .property_drag_trace()
+        });
+    let property_committed = stamp.release_property.as_ref().map(|(trace, base)| {
+        let id = trace.after.element_id();
+        revision.document_id == base.document_id
+            && revision.revision == base.revision + 1
+            && capture_snapshot_index(world, [id])
+                .get(&id)
+                .is_some_and(|(_, actual)| *actual == trace.after)
+    });
+    let committed = property_committed.or(stamp.release_plan.as_ref().map(|plan| {
         let captured =
             capture_snapshot_index(world, plan.after_snapshots().iter().map(|s| s.element_id()));
         revision.document_id == plan.base_model_revision().document_id
@@ -168,7 +197,7 @@ fn record_main_frame(world: &mut World) {
                     .get(&after.element_id())
                     .is_some_and(|(_, actual)| actual == after)
             })
-    });
+    }));
     let elapsed = stamp.started.elapsed().as_secs_f64() * 1000.;
     let sample = UxDragTraceSample {
         index: 0,
@@ -176,6 +205,7 @@ fn record_main_frame(world: &mut World) {
         grab_anchor: world
             .get_resource::<crate::plugins::transform::TransformState>()
             .and_then(|s| s.initial_cursor)
+            .or(property.as_ref().map(|p| p.anchor))
             .map(|p| p.to_array()),
         snap_label: world
             .get_resource::<crate::plugins::inference::InferenceEngine>()
@@ -185,8 +215,14 @@ fn record_main_frame(world: &mut World) {
             .get_resource::<crate::plugins::snap::SnapResult>()
             .and_then(|s| s.target)
             .map(|p| p.to_array()),
-        plan_id: plan.as_ref().map(|p| p.plan_id().0.clone()),
-        digest: plan.as_ref().map(|p| p.digest().into()),
+        plan_id: plan
+            .as_ref()
+            .map(|p| p.plan_id().0.clone())
+            .or(property.as_ref().map(|p| p.identity().0)),
+        digest: plan
+            .as_ref()
+            .map(|p| p.digest().into())
+            .or(property.as_ref().map(|p| p.identity().1)),
         after_entity_ids: plan
             .as_ref()
             .map(|p| {
@@ -195,6 +231,7 @@ fn record_main_frame(world: &mut World) {
                     .map(|s| s.element_id().0)
                     .collect()
             })
+            .or(property.as_ref().map(|p| vec![p.after.element_id().0]))
             .unwrap_or_default(),
         model_revision: revision,
         main_frame_ms: elapsed,
@@ -361,6 +398,108 @@ mod tests {
                 observe(&world).unwrap().samples.is_empty(),
                 "old input cannot leak into a new trace"
             );
+        }
+    }
+
+    #[test]
+    fn property_handle_drag_records_anchor_candidate_and_exact_commit() {
+        for commit in [false, true] {
+            let mut world = World::new();
+            let mut registry = CapabilityRegistry::default();
+            registry.register_factory(PrimitiveFactory::<BoxPrimitive>::new());
+            world.insert_resource(registry);
+            world.init_resource::<History>();
+            world.init_resource::<TraceState>();
+            world.init_resource::<ActiveTransformPreview>();
+            world.init_resource::<AuthoredEditPlanRegistry>();
+            world.init_resource::<PendingCommandQueue>();
+            world.init_resource::<SemanticEnforcement>();
+            world.init_resource::<ElementIdAllocator>();
+            world.init_resource::<crate::plugins::handles::HandleInteractionState>();
+            let before: BoxedEntity = PrimitiveSnapshot {
+                element_id: ElementId(1),
+                primitive: BoxPrimitive {
+                    centre: Vec3::ZERO,
+                    half_extents: Vec3::splat(0.5),
+                },
+                rotation: ShapeRotation::default(),
+                layer: None,
+                material_assignment: None,
+                opening_context: None,
+                subobject_display_overrides: None,
+            }
+            .into();
+            before.apply_to(&mut world);
+            let after = before.translate_by(Vec3::X);
+            let anchor = Vec3::new(0.5, 0.0, 0.0);
+            crate::plugins::handles::set_property_drag_for_test(
+                &mut world,
+                before.clone(),
+                after.clone(),
+                "start",
+                anchor,
+            );
+            begin(&mut world, 1);
+            // A mid-drag sample already carries the candidate identity.
+            input(
+                &mut world,
+                &UxStep {
+                    sequence: 1,
+                    action: UxStepAction::MovePointer(Vec2::ZERO),
+                },
+            );
+            record_main_frame(&mut world);
+            let live = observe(&world).unwrap().samples[0].clone();
+            assert_eq!(live.grab_anchor, Some(anchor.to_array()));
+            assert_eq!(live.after_entity_ids, vec![1]);
+            assert!(live
+                .plan_id
+                .as_deref()
+                .unwrap()
+                .starts_with("property-drag:1:start:"));
+            assert!(live.digest.is_some());
+            assert_eq!(live.committed_exact_candidate, None);
+            input(
+                &mut world,
+                &UxStep {
+                    sequence: 1,
+                    action: UxStepAction::MouseButton {
+                        position: Vec2::ZERO,
+                        button: MouseButton::Left,
+                        state: ButtonState::Released,
+                    },
+                },
+            );
+            // The release ends the drag; the commit applies the presented after.
+            world
+                .resource_mut::<crate::plugins::handles::HandleInteractionState>()
+                .clear_property_drag_for_test();
+            if commit {
+                let plan = AuthoredEditPlan::capture(
+                    &world,
+                    None,
+                    world.resource::<History>().revision_token(),
+                    PlanContext::default(),
+                    vec![before],
+                    vec![after],
+                    Default::default(),
+                )
+                .unwrap();
+                let plan = world
+                    .resource_mut::<AuthoredEditPlanRegistry>()
+                    .publish(plan)
+                    .unwrap();
+                queue_captured_plan(&mut world, plan.plan_id()).unwrap();
+                apply_pending_history_commands_for_test(&mut world);
+            }
+            record_main_frame(&mut world);
+            let samples = observe(&world).unwrap().samples;
+            let release = samples.last().unwrap();
+            assert_eq!(release.action, "release");
+            assert_eq!(release.committed_exact_candidate, Some(commit));
+            assert_eq!(release.plan_id, live.plan_id);
+            assert_eq!(release.digest, live.digest);
+            assert_eq!(release.release_to_commit_ms.is_some(), commit);
         }
     }
 }
