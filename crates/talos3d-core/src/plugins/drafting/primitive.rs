@@ -11,9 +11,9 @@ use serde_json::{json, Value};
 
 use crate::{
     authored_entity::{
-        invalid_property_error, property_field_with, read_only_property_field, AuthoredEntity,
-        BoxedEntity, EntityBounds, EntityScope, HandleInfo, HandleKind, PropertyFieldDef,
-        PropertyValue, PropertyValueKind,
+        invalid_property_error, property_field_with, read_only_property_field, scalar_from_json,
+        AuthoredEntity, BoxedEntity, EntityBounds, EntityScope, HandleInfo, HandleKind,
+        PropertyFieldDef, PropertyValue, PropertyValueKind,
     },
     capability_registry::{
         AuthoredEntityFactory, CapabilityRegistryAppExt, HitCandidate, SnapPoint,
@@ -203,6 +203,111 @@ impl DraftPrimitiveGeometry {
             }
         }
         Ok(())
+    }
+
+    /// Names of the geometry properties this kind exposes through the normal
+    /// property path (`set_property` / `get_entity_details`). Coordinates are
+    /// plane coordinates `[u, v]` in model units, exactly as at creation.
+    #[must_use]
+    pub fn property_names(&self) -> &'static [&'static str] {
+        match self {
+            Self::Line(_) => &["a", "b"],
+            Self::Polyline(_) => &["points", "closed"],
+            Self::Rectangle(_) => &["center", "size", "rotation_rad"],
+            Self::Circle(_) => &["center", "radius"],
+            Self::Text(_) => &["anchor", "content", "rotation_rad"],
+        }
+    }
+
+    /// Editable geometry fields for the inspector and `get_entity_details`.
+    #[must_use]
+    pub fn property_fields(&self) -> Vec<PropertyFieldDef> {
+        let point = |name, label, value| {
+            property_field_with(
+                name,
+                label,
+                PropertyValueKind::Vec2,
+                Some(PropertyValue::Vec2(value)),
+                true,
+            )
+        };
+        let scalar = |name, label, value| {
+            property_field_with(
+                name,
+                label,
+                PropertyValueKind::Scalar,
+                Some(PropertyValue::Scalar(value)),
+                true,
+            )
+        };
+        let text = |name, label, value: String| {
+            property_field_with(
+                name,
+                label,
+                PropertyValueKind::Text,
+                Some(PropertyValue::Text(value)),
+                true,
+            )
+        };
+        match self {
+            Self::Line(line) => vec![point("a", "Start", line.a), point("b", "End", line.b)],
+            Self::Polyline(polyline) => vec![
+                text(
+                    "points",
+                    "Points",
+                    serde_json::to_string(&polyline.points).unwrap_or_default(),
+                ),
+                text("closed", "Closed", polyline.closed.to_string()),
+            ],
+            Self::Rectangle(rectangle) => vec![
+                point("center", "Center", rectangle.center),
+                point("size", "Size", rectangle.half_extents * 2.0),
+                scalar("rotation_rad", "Rotation (rad)", rectangle.rotation_rad),
+            ],
+            Self::Circle(circle) => vec![
+                point("center", "Center", circle.center),
+                scalar("radius", "Radius", circle.radius),
+            ],
+            Self::Text(draft_text) => vec![
+                point("anchor", "Anchor", draft_text.anchor),
+                text("content", "Content", draft_text.content.clone()),
+                scalar("rotation_rad", "Rotation (rad)", draft_text.rotation_rad),
+            ],
+        }
+    }
+
+    /// Set one geometry property. Returns `Ok(false)` when `name` is not a
+    /// geometry property of this kind, so the caller can report the full list
+    /// of valid names. The caller validates the resulting geometry.
+    ///
+    /// # Errors
+    /// The value has the wrong shape for the named property.
+    pub fn set_property(&mut self, name: &str, value: &Value) -> Result<bool, String> {
+        match (&mut *self, name) {
+            (Self::Line(line), "a") => line.a = vec2_from_json(value)?,
+            (Self::Line(line), "b") => line.b = vec2_from_json(value)?,
+            (Self::Polyline(polyline), "points") => polyline.points = points_from_json(value)?,
+            (Self::Polyline(polyline), "closed") => polyline.closed = bool_from_json(value, name)?,
+            (Self::Rectangle(rectangle), "center") => rectangle.center = vec2_from_json(value)?,
+            (Self::Rectangle(rectangle), "size") => {
+                rectangle.half_extents = vec2_from_json(value)? * 0.5;
+            }
+            (Self::Rectangle(rectangle), "rotation_rad") => {
+                rectangle.rotation_rad = scalar_from_json(value)?;
+            }
+            (Self::Circle(circle), "center") => circle.center = vec2_from_json(value)?,
+            (Self::Circle(circle), "radius") => circle.radius = scalar_from_json(value)?,
+            (Self::Text(text), "anchor") => text.anchor = vec2_from_json(value)?,
+            (Self::Text(text), "content") => {
+                text.content = value
+                    .as_str()
+                    .ok_or_else(|| "content must be a string".to_string())?
+                    .to_owned();
+            }
+            (Self::Text(text), "rotation_rad") => text.rotation_rad = scalar_from_json(value)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
 
     pub fn center(&self) -> Vec2 {
@@ -461,7 +566,7 @@ impl AuthoredEntity for DraftPrimitiveSnapshot {
     }
 
     fn property_fields(&self) -> Vec<PropertyFieldDef> {
-        vec![
+        let mut fields = vec![
             read_only_property_field(
                 "kind",
                 "Kind",
@@ -489,7 +594,9 @@ impl AuthoredEntity for DraftPrimitiveSnapshot {
                 Some(PropertyValue::Text(self.node.visible.to_string())),
                 true,
             ),
-        ]
+        ];
+        fields.extend(self.node.geometry.property_fields());
+        fields
     }
 
     fn set_property_json(&self, property_name: &str, value: &Value) -> Result<BoxedEntity, String> {
@@ -497,17 +604,15 @@ impl AuthoredEntity for DraftPrimitiveSnapshot {
         match property_name {
             "layer" => next.node.layer = required_string(value, "layer")?,
             "style" => next.node.style_name = required_string(value, "style")?,
-            "visible" => {
-                next.node.visible = value
-                    .as_bool()
-                    .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-                    .ok_or_else(|| "visible must be a boolean".to_string())?;
-            }
+            "visible" => next.node.visible = bool_from_json(value, "visible")?,
             _ => {
-                return Err(invalid_property_error(
-                    self.type_name(),
-                    &["layer", "style", "visible"],
-                ));
+                if !next.node.geometry.set_property(property_name, value)? {
+                    let valid: Vec<&str> = ["layer", "style", "visible"]
+                        .into_iter()
+                        .chain(self.node.geometry.property_names().iter().copied())
+                        .collect();
+                    return Err(invalid_property_error(self.type_name(), &valid));
+                }
             }
         }
         next.node.validate()?;
@@ -1224,6 +1329,33 @@ fn vec2_from_json(value: &Value) -> Result<Vec2, String> {
         return Err("plane coordinates must be finite".to_string());
     }
     Ok(point)
+}
+
+fn bool_from_json(value: &Value, field: &str) -> Result<bool, String> {
+    value
+        .as_bool()
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+        .ok_or_else(|| format!("{field} must be a boolean"))
+}
+
+/// Polyline points as `[[u, v], ...]`, or the same encoded in a JSON string
+/// (the form the inspector shows for a text field).
+fn points_from_json(value: &Value) -> Result<Vec<Vec2>, String> {
+    let decoded;
+    let value = match value.as_str() {
+        Some(text) => {
+            decoded = serde_json::from_str::<Value>(text)
+                .map_err(|_| "points must be an array of [u, v] pairs".to_string())?;
+            &decoded
+        }
+        None => value,
+    };
+    value
+        .as_array()
+        .ok_or_else(|| "points must be an array of [u, v] pairs".to_string())?
+        .iter()
+        .map(vec2_from_json)
+        .collect()
 }
 
 fn required_string(value: &Value, field: &str) -> Result<String, String> {

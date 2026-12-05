@@ -137,7 +137,7 @@ fn list_entities(world: &mut World) -> Value {
         entries.push(json!({
             "element_id": snapshot.element_id().0,
             "entity_type": snapshot.type_name(),
-            "label": snapshot.label(),
+            "label": crate::plugins::entity_labels::snapshot_label(&entity_ref, &snapshot),
         }));
     }
 

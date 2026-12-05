@@ -16255,6 +16255,7 @@ mod guidance_relevance;
 
 #[cfg(feature = "model-api")]
 mod drafting_gaps;
+mod drafting_polish;
 
 #[cfg(feature = "model-api")]
 #[tokio::test]

@@ -8977,7 +8977,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "export_drawing",
-        description = "Export the current cropped drawing viewport to PNG, PDF, or SVG. SVG is also accepted via the legacy `svd` file extension alias. Returns the saved path plus a receipt on native (bytes, blake3 digest, content summary; verify later with inspect_drawing_export); browsers return transport=browser_memory, mime_type and data_base64. Browser drawing exports require an orthographic camera."
+        description = "VIEW export: write the current drawing view to PNG, PDF, DXF or SVG. The page is the drawn content plus margin (view-fitted), NOT the Draft paper, so a small drawing gives a small page. To write the Draft paper size (for example A4) use export_drafting_sheet. SVG is also accepted via the legacy `svd` file extension alias. Returns the saved path plus a receipt on native (bytes, blake3 digest, content summary, and summary.page stating the extent written; verify later with inspect_drawing_export); browsers return transport=browser_memory, mime_type and data_base64. Browser drawing exports require an orthographic camera."
     )]
     pub(super) async fn export_drawing_tool(
         &self,
@@ -8992,7 +8992,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "export_drafting_sheet",
-        description = "Capture the current orthographic camera into a paper-mm DraftingSheet and export it. Extension selects the writer: .svg (paper-mm native), .pdf, .dxf (mm), or .png. Optional `scale_denominator` sets the drawing scale (1:N), defaulting to 1:50. Refuses perspective cameras. Native returns path plus a receipt (bytes, blake3 digest, content summary; see inspect_drawing_export); browsers return transport=browser_memory, mime_type and data_base64."
+        description = "PAPER export: capture the current orthographic camera into a paper-mm DraftingSheet and export it. With an active Draft the page is that Draft's paper size (for example A4 297 x 210 mm) with the content centred at the Draft's scale; with no active Draft there is no paper, so the page is the content plus margin. summary.page reports the extent written, the Draft paper, and whether the content fits it. Extension selects the writer: .svg (paper-mm native), .pdf, .dxf (mm), or .png. Optional `scale_denominator` overrides the Draft scale (1:N), defaulting to the Draft scale, else 1:50. Refuses perspective cameras. Native returns path plus a receipt (bytes, blake3 digest, content summary; see inspect_drawing_export); browsers return transport=browser_memory, mime_type and data_base64. export_drawing is the view-fitted export instead."
     )]
     pub(super) async fn export_drafting_sheet_tool(
         &self,

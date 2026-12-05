@@ -158,9 +158,12 @@ pub struct DrawingExportSummary {
     pub draft_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scale_denominator: Option<f32>,
-    /// Paper bounds (including margin) in millimetres.
+    /// Size of the page that was written, in millimetres.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sheet_mm: Option<[f32; 2]>,
+    /// Which page extent was written and how it relates to the Draft paper.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<ExtentFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projection: Option<ProjectionSummary>,
     /// Draft member counts in `drafting.inspect_drafts` vocabulary.
@@ -170,9 +173,102 @@ pub struct DrawingExportSummary {
     pub output: OutputInspection,
 }
 
+/// How an export's page relates to the drawn content and the Draft paper.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ExtentFacts {
+    /// `view_content` or `draft_paper`: which page extent was written.
+    pub extent: &'static str,
+    /// The active Draft's paper size in millimetres, when a Draft is active.
+    /// Reported on every export so a view export shows what the paper is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_paper_mm: Option<[f32; 2]>,
+    /// The drawn content plus margin in millimetres.
+    pub content_mm: [f32; 2],
+    /// Whether the content plus margin fits inside the Draft paper.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_fits_paper: Option<bool>,
+    /// Plain statement of which export does what.
+    pub note: String,
+    #[serde(skip)]
+    page_override: Option<[f32; 2]>,
+}
+
+impl ExtentFacts {
+    /// Resolve the requested extent against the active Draft layout.
+    #[must_use]
+    pub fn resolve(
+        requested: super::ExportExtent,
+        layout: Option<&crate::plugins::drafting::DraftLayout>,
+        scale_denominator: f32,
+        content: super::SheetBounds,
+    ) -> Self {
+        use super::ExportExtent;
+        let content_mm = if content.is_valid() {
+            [content.width(), content.height()]
+        } else {
+            [0.0, 0.0]
+        };
+        let paper = layout.map(|layout| [layout.paper_width_mm, layout.paper_height_mm]);
+        let fits = paper.map(|paper| content_mm[0] <= paper[0] && content_mm[1] <= paper[1]);
+        let (extent, page_override, note) = match (requested, paper) {
+            (ExportExtent::DraftPaper, Some(paper)) => (
+                ExportExtent::DraftPaper,
+                content.is_valid().then_some(paper),
+                format!(
+                    "export_drafting_sheet: the page is the Draft paper ({} x {} mm) with the \
+                     content centred at 1:{}.{}",
+                    paper[0],
+                    paper[1],
+                    scale_denominator,
+                    if fits == Some(false) {
+                        " The content plus margin is larger than the paper and is clipped; \
+                         raise scale_denominator or enlarge the Draft paper."
+                    } else {
+                        ""
+                    }
+                ),
+            ),
+            (ExportExtent::DraftPaper, None) => (
+                ExportExtent::ViewContent,
+                None,
+                "export_drafting_sheet: no Draft is active, so there is no paper size; the page \
+                 is the drawn content plus margin."
+                    .to_string(),
+            ),
+            (ExportExtent::ViewContent, Some(_)) => (
+                ExportExtent::ViewContent,
+                None,
+                "export_drawing: the page is the drawn content plus margin, not the Draft paper. \
+                 Use export_drafting_sheet to write the Draft paper size."
+                    .to_string(),
+            ),
+            (ExportExtent::ViewContent, None) => (
+                ExportExtent::ViewContent,
+                None,
+                "export_drawing: the page is the drawn content plus margin.".to_string(),
+            ),
+        };
+        Self {
+            extent: extent.as_str(),
+            draft_paper_mm: paper,
+            content_mm,
+            content_fits_paper: fits,
+            note,
+            page_override,
+        }
+    }
+
+    /// The fixed page size to write instead of the content bounds, if any.
+    #[must_use]
+    pub fn page_override(&self) -> Option<[f32; 2]> {
+        self.page_override
+    }
+}
+
 /// What `export_sheet_to_bytes` knows about the sheet before it is serialized.
 #[derive(Debug, Clone)]
 pub struct SheetExportFacts {
+    pub extent: ExtentFacts,
     pub projection: ProjectionSummary,
     pub draft_id: Option<u64>,
     pub draft_member_counts: Option<Value>,
@@ -185,9 +281,15 @@ pub struct SheetExportFacts {
 impl SheetExportFacts {
     /// Gather the pre-serialization facts from the scene and its sheet.
     #[must_use]
-    pub fn gather(world: &World, scene: &DrawingScene, sheet: &DraftingSheet) -> Self {
+    pub fn gather(
+        world: &World,
+        scene: &DrawingScene,
+        sheet: &DraftingSheet,
+        extent: ExtentFacts,
+    ) -> Self {
         let draft = crate::plugins::drafting::active_draft_snapshot(world);
         Self {
+            extent,
             projection: ProjectionSummary::from_scene(world, scene),
             draft_id: scene.draft_id.map(|id| id.0),
             draft_member_counts: draft
@@ -249,6 +351,7 @@ impl DrawingExportSummary {
             draft_id: facts.draft_id,
             scale_denominator: Some(facts.scale_denominator),
             sheet_mm: Some(facts.sheet_mm),
+            page: Some(facts.extent),
             projection: Some(facts.projection),
             draft_member_counts: facts.draft_member_counts,
             layers,
@@ -266,6 +369,7 @@ impl DrawingExportSummary {
             draft_id: None,
             scale_denominator: None,
             sheet_mm: None,
+            page: None,
             projection: None,
             draft_member_counts: None,
             layers: Vec::new(),
@@ -888,6 +992,12 @@ mod tests {
     fn receipt_carries_size_digest_and_summary() {
         let bytes = sheet_to_svg(&sample_sheet());
         let facts = SheetExportFacts {
+            extent: ExtentFacts::resolve(
+                crate::plugins::drafting_sheet::ExportExtent::ViewContent,
+                None,
+                50.0,
+                crate::plugins::drafting_sheet::SheetBounds::empty(),
+            ),
             projection: ProjectionSummary::default(),
             draft_id: None,
             draft_member_counts: None,

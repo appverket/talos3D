@@ -1208,3 +1208,67 @@ fn coincident_endpoint_grips_win_over_corner_grips_at_both_ends() {
         }
     }
 }
+
+#[test]
+fn viewport_move_commit_names_the_edit_in_history_and_the_edit_menu() {
+    use crate::plugins::command_registry::{
+        refresh_command_toggle_states, CommandCategory, CommandDescriptor, CommandRegistry,
+        CommandRegistryAppExt, CommandToggleStates,
+    };
+    let mut world = fixture();
+    update_transform_preview(&mut world);
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Enter);
+    confirm_transform(&mut world);
+    drain(&mut world);
+    assert_eq!(
+        world.resource::<History>().next_undo_label().as_deref(),
+        Some("Move box")
+    );
+
+    let mut app = App::new();
+    app.init_resource::<CommandRegistry>().register_command(
+        CommandDescriptor {
+            id: "core.undo".into(),
+            label: "Undo".into(),
+            description: String::new(),
+            category: CommandCategory::Edit,
+            parameters: None,
+            default_shortcut: None,
+            icon: None,
+            hint: None,
+            requires_selection: false,
+            show_in_menu: true,
+            version: 1,
+            activates_tool: None,
+            capability_id: None,
+        },
+        |_, _| Ok(Default::default()),
+    );
+    let descriptor = app
+        .world()
+        .resource::<CommandRegistry>()
+        .commands()
+        .next()
+        .cloned()
+        .unwrap();
+    let registry = app
+        .world_mut()
+        .remove_resource::<CommandRegistry>()
+        .unwrap();
+    world.insert_resource(registry);
+    refresh_command_toggle_states(&mut world);
+    assert_eq!(
+        world
+            .resource::<CommandToggleStates>()
+            .label_for(&descriptor),
+        "Undo Move box"
+    );
+    world.resource_mut::<PendingCommandQueue>().queue_undo();
+    drain(&mut world);
+    assert_eq!(
+        world.resource::<History>().next_redo_label().as_deref(),
+        Some("Move box")
+    );
+}

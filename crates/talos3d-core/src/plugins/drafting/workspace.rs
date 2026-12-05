@@ -136,6 +136,10 @@ pub(crate) fn execute_toggle_drafting_workspace(
         exit_drafting(world)?;
         set_feedback(world, "Drafting disabled");
     }
+    // The transition changed the paper-fill setting. Apply the resulting
+    // surface overrides now so the report below (and any read right after this
+    // command) describes the settled state, not the previous frame's.
+    crate::plugins::render_pipeline::settle_surface_display_materials(world);
 
     Ok(workspace_result(world, requested))
 }
@@ -388,6 +392,16 @@ fn snap_to_default_plan_without_draft(world: &mut World) {
         return;
     }
     let plane = super::draft::default_plan_plane();
+    // The coordinate authority must describe the view the camera now has. The
+    // ground plane's normal is +Y, which would make the reported authoring
+    // frame grow *away* from this top-down viewer and mirror 2D screen-up;
+    // the default plan plane (normal = view direction, -Y) is the same plane
+    // seen from above. Exit restores the saved plane from the baseline.
+    if let Some(mut drawing_plane) = world.get_resource_mut::<DrawingPlane>() {
+        if *drawing_plane != plane {
+            *drawing_plane = plane.clone();
+        }
+    }
     let mut query = world.query::<(&mut OrbitCamera, &mut Transform, &mut Projection)>();
     if let Some((orbit, transform, projection)) = query.iter_mut(world).next() {
         align_camera_to_draft_plane(orbit, transform, projection, &plane);
@@ -732,5 +746,39 @@ mod tests {
         let camera = query.single(app.world()).expect("camera");
         assert!(camera.translation.y > 0.0);
         assert!((camera.rotation * Vec3::NEG_Z).dot(Vec3::NEG_Y) > 0.9999);
+    }
+
+    #[test]
+    fn pre_draft_authoring_frame_grows_toward_the_top_down_viewer() {
+        let mut app = test_app();
+        execute_toggle_drafting_workspace(app.world_mut(), &json!({"enabled": true})).unwrap();
+        let state = execute_inspect_drafting_workspace(app.world_mut(), &Value::Null)
+            .unwrap()
+            .output
+            .unwrap();
+        let frame = &state["authoring"];
+        assert_eq!(frame["frame"], "draft_plane");
+        let y = frame["y_axis"]
+            .as_array()
+            .expect("y axis")
+            .iter()
+            .map(|v| v.as_f64().unwrap() as f32)
+            .collect::<Vec<_>>();
+        let y_axis = Vec3::new(y[0], y[1], y[2]);
+        // The contract says y_axis grows toward the viewer: the camera side.
+        let mut query = app.world_mut().query::<&Transform>();
+        let camera = query.single(app.world()).expect("camera");
+        assert!(y_axis.dot(camera.translation.normalize()) > 0.99);
+        assert_eq!(y_axis, Vec3::Y);
+        // Identity frame: the same as an explicit default plan Draft.
+        assert_eq!(frame["x_axis"], json!([1.0, 0.0, 0.0]));
+        assert_eq!(frame["z_axis"], json!([0.0, 0.0, 1.0]));
+
+        execute_toggle_drafting_workspace(app.world_mut(), &json!({"enabled": false})).unwrap();
+        assert_eq!(
+            *app.world().resource::<DrawingPlane>(),
+            DrawingPlane::ground(),
+            "exit restores the saved plane"
+        );
     }
 }
