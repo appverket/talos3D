@@ -16255,6 +16255,8 @@ mod guidance_relevance;
 
 #[cfg(feature = "model-api")]
 mod drafting_gaps;
+
+#[cfg(feature = "model-api")]
 mod drafting_polish;
 
 #[cfg(feature = "model-api")]
