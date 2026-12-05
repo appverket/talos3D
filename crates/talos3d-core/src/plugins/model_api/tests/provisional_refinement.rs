@@ -60,23 +60,19 @@ fn deferred(w: &mut World, id: u64, event: &str, auto: bool) -> String {
         .into()
 }
 fn release(w: &mut World, changed: bool) -> String {
-    release_library(w, "unit-library", "", changed, 1.0)
+    release_library(w, "unit-library", "", changed, |_| {})
 }
-/// Installs a governed Schematic release. A `width` other than the interim's
-/// 1.0 is locked, so the release cannot honour the occurrence's control.
+/// Installs a governed Schematic release whose root `customize` may make
+/// incompatible or more fully resolved.
 fn release_library(
     w: &mut World,
     library: &str,
     prefix: &str,
     changed: bool,
-    width: f64,
+    customize: impl FnOnce(&mut Definition),
 ) -> String {
     let mut root = definition(&format!("{prefix}resolved"), RefinementState::Schematic);
-    if width != 1.0 {
-        root.interface.parameters.0[0].default_value = json!(width);
-        root.interface.parameters.0[0].override_policy =
-            crate::plugins::modeling::definition::OverridePolicy::Locked;
-    }
+    customize(&mut root);
     let part_id = format!("{prefix}part");
     let mut part = definition(&part_id, RefinementState::Conceptual);
     part.visibility = crate::plugins::modeling::definition::DefinitionVisibility::InternalPart;
@@ -196,7 +192,12 @@ fn continuation_is_durable_and_local_capture_is_not_curator_intake() {
 fn automatic_replacement_ignores_incompatible_sibling_releases() {
     let (mut w, id, event) = fixture();
     deferred(&mut w, id, &event, true);
-    release_library(&mut w, "wide-library", "wide-", true, 2.0);
+    release_library(&mut w, "wide-library", "wide-", true, |root| {
+        // A locked control the occurrence cannot honour.
+        let width = &mut root.interface.parameters.0[0];
+        width.default_value = json!(2.0);
+        width.override_policy = crate::plugins::modeling::definition::OverridePolicy::Locked;
+    });
     continuation::advance(&mut w);
     let state = continuation::list(&w).unwrap();
     assert_eq!(state["continuations"][0]["state"], "waiting", "{state}");
@@ -221,6 +222,54 @@ fn automatic_replacement_ignores_incompatible_sibling_releases() {
         state["continuations"][0]["replacement"]["library_id"],
         "unit-library"
     );
+}
+fn through_opening(root: &mut Definition) {
+    root.interface.hosted_requirements = vec![serde_json::from_value(json!({"requirement_id":"through_opening","interaction_kinds":["through_penetration"],"penetration":{"feature_role":"opening","requires_void_declaration":true,"clearance_parameters":["width","height"]}})).unwrap()];
+}
+#[test]
+fn declared_hosted_requirement_needs_a_satisfying_current_placement() {
+    let (mut w, id, event) = fixture();
+    deferred(&mut w, id, &event, true);
+    release_library(&mut w, "unit-library", "", true, through_opening);
+    continuation::advance(&mut w);
+    let state = continuation::list(&w).unwrap();
+    assert_eq!(state["continuations"][0]["state"], "waiting", "{state}");
+    let notice = state["notices"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert!(notice.as_str().unwrap().contains("not hosted"), "{notice}");
+
+    let (mut w, id, event) = fixture();
+    // Stand-in host and host feature; only the existing hosting relation matters.
+    let [host, opening] = [0., 5.].map(|x| {
+        handle_place_occurrence(
+            &mut w,
+            json!({"definition_id":"interim","offset":[x,9.,0.]}),
+        )
+        .unwrap()
+    });
+    let mut q = w.query::<(
+        &ElementId,
+        &mut crate::plugins::modeling::occurrence::OccurrenceIdentity,
+    )>();
+    for (eid, mut identity) in q.iter_mut(&mut w) {
+        if eid.0 == id {
+            identity.hosting = Some(
+                serde_json::from_value(
+                    json!({"host_element_id":host,"opening_element_id":opening,"anchors":[]}),
+                )
+                .unwrap(),
+            );
+        }
+    }
+    deferred(&mut w, id, &event, true);
+    release_library(&mut w, "unit-library", "", true, through_opening);
+    continuation::advance(&mut w);
+    let state = continuation::list(&w).unwrap();
+    assert_eq!(state["continuations"][0]["state"], "replaced", "{state}");
 }
 #[test]
 fn automatic_replacement_preserves_identity_placement_and_undo_pauses_it() {

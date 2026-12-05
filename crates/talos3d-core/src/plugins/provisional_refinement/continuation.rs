@@ -319,6 +319,83 @@ pub fn defer(world: &mut World, request: DeferRequest) -> Result<Value, String> 
     )
 }
 
+/// A successor may declare hosted requirements its predecessor left implicit,
+/// but only ones the occurrence's current hosting already satisfies. Existing
+/// requirements must be kept unchanged; anything unverifiable needs a new plan.
+fn hosted_requirements_met(
+    old: &crate::plugins::modeling::definition::Interface,
+    new: &crate::plugins::modeling::definition::Interface,
+    o: &OccurrenceSnapshot,
+) -> Result<(), String> {
+    if old
+        .hosted_requirements
+        .iter()
+        .any(|r| !new.hosted_requirements.contains(r))
+    {
+        return Err("Hosting interface changed; a new hosted placement plan is required".into());
+    }
+    let hosting = o.identity.hosting.as_ref();
+    let binding = hosting.and_then(|h| h.binding.as_ref());
+    for r in new
+        .hosted_requirements
+        .iter()
+        .filter(|r| !old.hosted_requirements.contains(r))
+    {
+        let unmet = |why: &str| {
+            Err(format!(
+                "Replacement adds hosted requirement {} that the current placement does not satisfy ({why}); a new hosted placement plan is required",
+                r.requirement_id
+            ))
+        };
+        let Some(h) = hosting.filter(|h| h.host_element_id.is_some()) else {
+            return unmet("not hosted");
+        };
+        if !r.accepted_contract_kinds.is_empty()
+            && !binding
+                .and_then(|b| b.contract_kind.as_ref())
+                .is_some_and(|k| r.accepted_contract_kinds.contains(k))
+        {
+            return unmet("contract kind");
+        }
+        if !r.accepted_capability_ids.is_empty()
+            && !binding
+                .and_then(|b| b.host_capability_id.as_ref())
+                .is_some_and(|c| r.accepted_capability_ids.contains(c))
+        {
+            return unmet("host capability");
+        }
+        if binding
+            .and_then(|b| b.interaction_kind)
+            .is_some_and(|k| !r.supports_interaction(k))
+        {
+            return unmet("interaction kind");
+        }
+        if !r.required_host_obligations.is_empty() {
+            return unmet("host obligations");
+        }
+        let feature = h
+            .opening_element_id
+            .or(binding.and_then(|b| b.host_feature_element_id));
+        if r.interaction_kinds
+            .iter()
+            .any(|k| k.requires_host_feature())
+            && feature.is_none()
+        {
+            return unmet("no host feature");
+        }
+        if let Some(p) = &r.penetration {
+            if let Some(c) = p
+                .clearance_parameters
+                .iter()
+                .find(|c| new.parameters.get(c).is_none())
+            {
+                return unmet(&format!("missing clearance control {c}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn compatible_controls(
     old: &Definition,
     new: &Definition,
@@ -326,13 +403,14 @@ fn compatible_controls(
 ) -> Result<(), String> {
     let mut old_host = serde_json::to_value(&old.interface).unwrap();
     let mut new_host = serde_json::to_value(&new.interface).unwrap();
-    for key in ["parameters", "refinement"] {
+    for key in ["parameters", "refinement", "hosted_requirements"] {
         old_host.as_object_mut().unwrap().remove(key);
         new_host.as_object_mut().unwrap().remove(key);
     }
     if old_host != new_host {
         return Err("Hosting interface changed; a new hosted placement plan is required".into());
     }
+    hosted_requirements_met(&old.interface, &new.interface, o)?;
     for p in &old.interface.parameters.0 {
         let n = new
             .interface
