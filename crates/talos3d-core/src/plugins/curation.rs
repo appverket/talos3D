@@ -15,6 +15,9 @@ mod native;
 #[cfg(all(feature = "model-api", not(target_arch = "wasm32")))]
 pub use native::CurationSubscriber;
 
+#[cfg(all(feature = "model-api", target_arch = "wasm32"))]
+pub(crate) mod browser_flush;
+pub mod outbox_storage;
 pub mod reporting;
 
 pub const RELEASE_SCHEMA: &str = "talos3d.curation-release.v1";

@@ -302,6 +302,11 @@ fn install_browser_model_api(app: &mut App) {
         });
     register_shared_model_api_harness(app);
     app.add_systems(First, poll_model_api_requests);
+    #[cfg(feature = "model-api")]
+    app.add_systems(
+        Update,
+        crate::plugins::curation::browser_flush::flush_browser_outbox,
+    );
 }
 
 #[cfg(feature = "model-api")]
