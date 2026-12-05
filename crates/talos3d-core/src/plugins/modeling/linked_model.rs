@@ -889,6 +889,37 @@ pub fn execute_refresh_linked_models(
     })
 }
 
+/// Refresh every linked instance whose source changed on disk since it was
+/// last loaded, through the same `refresh_linked_group` path used by
+/// `modeling.refresh_linked_models`. Unchanged sources are not touched.
+///
+/// Used by the periodic watcher and by project load, so a host document always
+/// reveals saved source edits without an explicit refresh. Failures are
+/// returned (and logged) per group; one broken link never blocks the others.
+/// When anything was refreshed the document is marked dirty, because the
+/// in-memory host no longer matches the host file on disk.
+pub fn refresh_changed_linked_models(world: &mut World) -> Vec<ElementId> {
+    let mut refreshed = Vec::new();
+    for group_id in linked_group_ids(world) {
+        match refresh_linked_group(world, group_id, false) {
+            Ok(Some(_)) => refreshed.push(group_id),
+            Ok(None) => {}
+            Err(error) => warn!(
+                "Failed to refresh linked model group {}: {}",
+                group_id.0, error
+            ),
+        }
+    }
+    if !refreshed.is_empty() {
+        if let Some(mut document) =
+            world.get_resource_mut::<crate::plugins::document_state::DocumentState>()
+        {
+            document.mark_dirty();
+        }
+    }
+    refreshed
+}
+
 pub fn reload_linked_models_system(world: &mut World) {
     let delta = world.resource::<Time>().delta_secs();
     {
@@ -899,15 +930,7 @@ pub fn reload_linked_models_system(world: &mut World) {
         }
         state.elapsed = 0.0;
     }
-
-    for group_id in linked_group_ids(world) {
-        if let Err(error) = refresh_linked_group(world, group_id, false) {
-            warn!(
-                "Failed to refresh linked model group {}: {}",
-                group_id.0, error
-            );
-        }
-    }
+    refresh_changed_linked_models(world);
 }
 
 fn inspect_linked_group_ids(world: &mut World, params: &Value) -> Result<Vec<ElementId>, String> {
@@ -3414,6 +3437,50 @@ mod tests {
             (body.centre.y - 5.0).abs() < 1e-5,
             "local body y=3 should compose with scene origin y=2"
         );
+    }
+
+    #[test]
+    fn watcher_and_load_helper_share_the_refresh_path_and_skip_unchanged_sources() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let path = tempdir.path().join("house.talos3d");
+        let mut source = test_world();
+        let g = spawn_house_group(&mut source);
+        execute_create_linked_model(
+            &mut source,
+            &json!({"group_id": g.0, "path": path.to_string_lossy()}),
+        )
+        .unwrap();
+        let mut host = test_world();
+        let root = placed_house(&mut host, &path);
+        assert!(refresh_changed_linked_models(&mut host).is_empty());
+
+        let (next_id, mut records) =
+            deserialize_project_entity_records(&std::fs::read(&path).unwrap()).unwrap();
+        records
+            .iter_mut()
+            .find(|r| r.data.get("element_id") == Some(&json!(2)))
+            .unwrap()
+            .data["centre"] = json!([0.0, 9.0, 0.0]);
+        std::fs::write(
+            &path,
+            serialize_entity_records_as_project(&host, next_id, records).unwrap(),
+        )
+        .unwrap();
+
+        host.init_resource::<Time>();
+        host.init_resource::<LinkedModelReloadState>();
+        host.resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs(2));
+        reload_linked_models_system(&mut host);
+        let state = execute_inspect_linked_models(&mut host, &json!({"group_id": root.0}))
+            .unwrap()
+            .output
+            .unwrap();
+        assert_eq!(
+            state["relationships"][0]["source_state"]["status"],
+            "current"
+        );
+        assert!(refresh_changed_linked_models(&mut host).is_empty());
     }
 
     #[test]

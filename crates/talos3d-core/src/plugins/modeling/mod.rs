@@ -502,7 +502,7 @@ impl Plugin for ModelingPlugin {
                 CommandDescriptor {
                     id: "modeling.refresh_linked_models".to_string(),
                     label: "Refresh Linked Models".to_string(),
-                    description: "Reload linked model instances from their external files".to_string(),
+                    description: "Reload linked model instances from their external files (changed sources are also refreshed automatically on project load and periodically)".to_string(),
                     category: CommandCategory::Edit,
                     parameters: Some(serde_json::json!({
                         "type": "object",
