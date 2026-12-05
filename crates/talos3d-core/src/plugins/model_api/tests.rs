@@ -18087,3 +18087,91 @@ mod export_command_agent_invocation {
         let _ = fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(feature = "model-api")]
+fn validate_published_definition(
+    world: &World,
+    definition_id: &str,
+) -> super::types::DefinitionValidationResult {
+    handle_validate_definition(world, json!({ "definition_id": definition_id }))
+        .expect("definition.validate should answer")
+}
+
+#[cfg(feature = "model-api")]
+#[test]
+fn definition_validate_passes_a_body_that_evaluates_with_its_defaults() {
+    use super::types::DefaultEvaluation;
+
+    let mut world = init_model_api_test_world();
+    let child = handle_create_definition(&mut world, make_locked_member_request())
+        .expect("child definition");
+    let compound = handle_create_definition(
+        &mut world,
+        make_compound_window_request(&child.definition_id),
+    )
+    .expect("compound definition");
+
+    let validation = validate_published_definition(&world, &compound.definition_id);
+    assert!(validation.ok, "{:?}", validation.errors);
+    assert!(matches!(
+        validation.default_evaluation,
+        Some(DefaultEvaluation::Passed { part_count }) if part_count > 0
+    ));
+}
+
+#[cfg(feature = "model-api")]
+#[test]
+fn definition_validate_rejects_a_body_whose_defaults_cannot_evaluate() {
+    use super::types::DefaultEvaluation;
+
+    let mut world = init_model_api_test_world();
+    let child = handle_create_definition(&mut world, make_locked_member_request())
+        .expect("child definition");
+    // Both parameters carry a length unit, so scaling one by the other is a
+    // compound unit the evaluator does not model. Structure alone is valid.
+    let mut request = make_compound_window_request(&child.definition_id);
+    request["compound"]["child_slots"][0]["parameter_bindings"][0]["expr"] = json!({
+        "kind": "mul",
+        "left": { "kind": "param_ref", "path": "overall_width" },
+        "right": { "kind": "param_ref", "path": "overall_height" }
+    });
+    let compound =
+        handle_create_definition(&mut world, request).expect("structurally valid definition");
+
+    let validation = validate_published_definition(&world, &compound.definition_id);
+    assert!(!validation.ok);
+    let message = validation.errors.join("\n");
+    assert!(message.contains("Default evaluation failed"), "{message}");
+    assert!(message.contains("child slot 'frame'"), "{message}");
+    assert!(message.contains("compound units"), "{message}");
+    assert!(matches!(
+        validation.default_evaluation,
+        Some(DefaultEvaluation::Failed { .. })
+    ));
+    // The instantiation the validator predicted really is refused.
+    let placed = handle_place_occurrence(
+        &mut world,
+        json!({ "definition_id": compound.definition_id }),
+    );
+    assert!(placed.is_err());
+}
+
+#[cfg(feature = "model-api")]
+#[test]
+fn definition_validate_skips_default_evaluation_when_a_required_parameter_has_no_default() {
+    use super::types::DefaultEvaluation;
+
+    let mut world = init_model_api_test_world();
+    let mut request = make_rect_extrusion_request();
+    request["parameters"][0] = json!({
+        "name": "width", "param_type": "Numeric", "default_value": null, "override_policy": "Required"
+    });
+    let definition = handle_create_definition(&mut world, request).expect("definition");
+
+    let validation = validate_published_definition(&world, &definition.definition_id);
+    assert!(validation.ok, "{:?}", validation.errors);
+    assert!(matches!(
+        validation.default_evaluation,
+        Some(DefaultEvaluation::Skipped { .. })
+    ));
+}

@@ -55,6 +55,14 @@ pub enum EvalError {
         lhs: Unit,
         rhs: Unit,
     },
+    /// `mul`/`div` of two unit-bearing quantities. Compound units (area, rate)
+    /// are not modelled, so the operation is refused with an actionable message
+    /// instead of an apparently equal-unit "mismatch".
+    UnsupportedCompoundUnit {
+        op: &'static str,
+        lhs: Unit,
+        rhs: Unit,
+    },
     /// A required unit was not satisfied (e.g. trig needs an angle).
     ExpectedUnit {
         op: &'static str,
@@ -73,6 +81,10 @@ impl std::fmt::Display for EvalError {
             Self::UnitMismatch { op, lhs, rhs } => {
                 write!(f, "unit mismatch in {op}: {lhs:?} vs {rhs:?}")
             }
+            Self::UnsupportedCompoundUnit { op, lhs, rhs } => write!(
+                f,
+                "cannot {op} {lhs:?} by {rhs:?}: only a dimensionless or ratio factor can scale a unit-bearing quantity (compound units such as area are not modelled); declare a scale factor with unit ratio/dimensionless"
+            ),
             Self::ExpectedUnit { op, got, want } => {
                 write!(f, "{op} expected {want:?}, got {got:?}")
             }
@@ -120,7 +132,7 @@ fn mul(a: Quantity, b: Quantity) -> Result<Quantity, EvalError> {
         (Unit::Dimensionless | Unit::Ratio, u) => u,
         // length*length (area) etc. are not modelled in this bounded layer.
         (lhs, rhs) => {
-            return Err(EvalError::UnitMismatch {
+            return Err(EvalError::UnsupportedCompoundUnit {
                 op: "mul",
                 lhs,
                 rhs,
@@ -141,7 +153,7 @@ fn div(a: Quantity, b: Quantity) -> Result<Quantity, EvalError> {
         (x, y) if x == y => Unit::Dimensionless, // mm/mm, deg/deg -> number
         (u, Unit::Dimensionless | Unit::Ratio) => u,
         (lhs, rhs) => {
-            return Err(EvalError::UnitMismatch {
+            return Err(EvalError::UnsupportedCompoundUnit {
                 op: "div",
                 lhs,
                 rhs,
@@ -611,6 +623,30 @@ mod tests {
         assert!(matches!(
             t.eval(&Env::new()).unwrap_err(),
             EvalError::ExpectedUnit { .. }
+        ));
+    }
+
+    #[test]
+    fn scaling_a_length_by_a_length_names_the_unsupported_compound_unit() {
+        let metres = Quantity {
+            value: 2.0,
+            unit: Unit::M,
+        };
+        let error = mul(metres, metres).unwrap_err();
+        assert_eq!(
+            error,
+            EvalError::UnsupportedCompoundUnit {
+                op: "mul",
+                lhs: Unit::M,
+                rhs: Unit::M
+            }
+        );
+        let message = error.to_string();
+        assert!(message.contains("compound units"), "{message}");
+        assert!(!message.contains("mismatch"), "{message}");
+        assert!(matches!(
+            div(metres, Quantity::mm(1.0)).unwrap_err(),
+            EvalError::UnsupportedCompoundUnit { op: "div", .. }
         ));
     }
 

@@ -1556,6 +1556,31 @@ pub struct DefinitionValidationResult {
     pub ok: bool,
     pub errors: Vec<String>,
     pub effective_full: Option<Value>,
+    /// Outcome of evaluating the body with the Definition's own defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_evaluation: Option<DefaultEvaluation>,
+}
+
+/// Result of evaluating a Definition body with no occurrence overrides.
+#[cfg_attr(feature = "model-api", derive(JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DefaultEvaluation {
+    /// Every expression, binding and child slot resolved.
+    Passed {
+        /// Number of generated geometry parts.
+        part_count: usize,
+    },
+    /// The body cannot be evaluated with its defaults.
+    Failed {
+        /// Evaluator diagnostic naming the failing expression.
+        error: String,
+    },
+    /// Defaults are insufficient by design (required parameters).
+    Skipped {
+        /// Why no default evaluation was attempted.
+        reason: String,
+    },
 }
 
 #[cfg_attr(feature = "model-api", derive(JsonSchema))]

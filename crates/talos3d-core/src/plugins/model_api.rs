@@ -7741,18 +7741,15 @@ pub fn handle_validate_definition(
                 draft_id.to_string(),
             ))
             .ok_or_else(|| format!("Definition draft '{}' not found", draft_id))?;
-        match crate::plugins::definition_authoring::validate_draft(&definitions, libraries, draft) {
-            Ok(effective) => Ok(DefinitionValidationResult {
-                ok: true,
-                errors: Vec::new(),
-                effective_full: Some(serde_json::to_value(effective).unwrap_or(Value::Null)),
-            }),
-            Err(error) => Ok(DefinitionValidationResult {
-                ok: false,
-                errors: vec![error],
-                effective_full: None,
-            }),
-        }
+        let preview = crate::plugins::definition_authoring::preview_registry_for_draft(
+            &definitions,
+            libraries,
+            draft,
+        )?;
+        Ok(definition_validation_outcome(
+            &preview,
+            crate::plugins::definition_authoring::validate_draft(&definitions, libraries, draft),
+        ))
     } else {
         let definition_id = object
             .get("definition_id")
@@ -7780,21 +7777,78 @@ pub fn handle_validate_definition(
                 preview.insert(library_definition.clone());
             }
         }
-        match preview
+        let validated = preview
             .validate_definition(&definition)
-            .and_then(|_| preview.effective_definition(&definition.id))
-        {
-            Ok(effective) => Ok(DefinitionValidationResult {
-                ok: true,
-                errors: Vec::new(),
-                effective_full: Some(serde_json::to_value(effective).unwrap_or(Value::Null)),
-            }),
-            Err(error) => Ok(DefinitionValidationResult {
+            .and_then(|_| preview.effective_definition(&definition.id));
+        Ok(definition_validation_outcome(&preview, validated))
+    }
+}
+
+/// Fold structural validation and a default-parameter evaluation into one
+/// result. A Definition that validates structurally but cannot evaluate its own
+/// defaults (unit mismatch, unresolved reference, ...) must not report `ok`:
+/// consumers would otherwise discover and instantiate a body that fails.
+#[cfg(feature = "model-api")]
+fn definition_validation_outcome(
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
+    validated: Result<crate::plugins::modeling::definition::Definition, String>,
+) -> DefinitionValidationResult {
+    let effective = match validated {
+        Ok(effective) => effective,
+        Err(error) => {
+            return DefinitionValidationResult {
                 ok: false,
                 errors: vec![error],
                 effective_full: None,
-            }),
+                default_evaluation: None,
+            }
         }
+    };
+    let default_evaluation = evaluate_definition_defaults(registry, &effective);
+    let errors = match &default_evaluation {
+        DefaultEvaluation::Failed { error } => vec![format!(
+            "Default evaluation failed (definition.instantiate with no overrides would be refused): {error}"
+        )],
+        DefaultEvaluation::Passed { .. } | DefaultEvaluation::Skipped { .. } => Vec::new(),
+    };
+    DefinitionValidationResult {
+        ok: errors.is_empty(),
+        errors,
+        effective_full: Some(serde_json::to_value(effective).unwrap_or(Value::Null)),
+        default_evaluation: Some(default_evaluation),
+    }
+}
+
+/// Evaluate the complete body (derived parameters, constraints, child-slot
+/// bindings and transforms) with the Definition's own defaults.
+#[cfg(feature = "model-api")]
+fn evaluate_definition_defaults(
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
+    effective: &crate::plugins::modeling::definition::Definition,
+) -> DefaultEvaluation {
+    use crate::plugins::modeling::definition::OverridePolicy;
+    if let Some(parameter) = effective
+        .interface
+        .parameters
+        .0
+        .iter()
+        .find(|p| p.override_policy == OverridePolicy::Required && p.default_value.is_null())
+    {
+        return DefaultEvaluation::Skipped {
+            reason: format!(
+                "parameter '{}' is required and has no default; evaluate it through definition.instantiate with an override",
+                parameter.name
+            ),
+        };
+    }
+    let identity = crate::plugins::modeling::occurrence::OccurrenceIdentity::new(
+        effective.id.clone(),
+        effective.definition_version,
+    );
+    match crate::plugins::modeling::occurrence::occurrence_geometry_part_count(registry, &identity)
+    {
+        Ok(part_count) => DefaultEvaluation::Passed { part_count },
+        Err(error) => DefaultEvaluation::Failed { error },
     }
 }
 

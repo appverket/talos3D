@@ -1730,7 +1730,13 @@ fn prepare_compound_slot_instance(
 
     let mut child_overrides = OverrideMap::default();
     for binding in &slot.parameter_bindings {
-        let value = evaluate_expr(&binding.expr, &parent_state.values, &parent_state.units)?;
+        let value = evaluate_expr(&binding.expr, &parent_state.values, &parent_state.units)
+            .map_err(|error| {
+                format!(
+                    "child slot '{}' binding for '{}.{}': {error}",
+                    slot.slot_id, slot.definition_id, binding.target_param
+                )
+            })?;
         child_overrides.set(binding.target_param.clone(), value);
     }
 
@@ -1742,7 +1748,8 @@ fn prepare_compound_slot_instance(
     // Evaluate the slot's local rotation (if any). Expressed in the parent's
     // local frame, so we pre-multiply the parent rotation.
     let local_rotation =
-        evaluate_rotation_euler_deg(slot, &parent_state.values, &parent_state.units)?
+        evaluate_rotation_euler_deg(slot, &parent_state.values, &parent_state.units)
+            .map_err(|error| format!("child slot '{}' rotation: {error}", slot.slot_id))?
             .unwrap_or(Quat::IDENTITY);
     let composed_rotation = context.parent_rotation * local_rotation;
 
@@ -1751,8 +1758,10 @@ fn prepare_compound_slot_instance(
     // parent is itself rotated. The slot's own translation is in parent-local
     // space, so it is also rotated by parent_rotation before being added to
     // the parent world translation.
-    let local_translation = evaluate_translation(slot, &parent_state.values, &parent_state.units)?
-        + context.local_translation_offset;
+    let local_translation = evaluate_translation(slot, &parent_state.values, &parent_state.units)
+        .map_err(|error| {
+        format!("child slot '{}' translation: {error}", slot.slot_id)
+    })? + context.local_translation_offset;
     let world_translation =
         context.parent_translation + context.parent_rotation * local_translation;
 
@@ -2039,7 +2048,8 @@ fn evaluate_definition_state(
 
     if let Some(compound) = &definition.body.compound {
         for derived in &compound.derived_parameters {
-            let value = evaluate_expr(&derived.expr, &values, &units)?;
+            let value = evaluate_expr(&derived.expr, &values, &units)
+                .map_err(|error| format!("derived parameter '{}': {error}", derived.name))?;
             validate_value_against_param_type(
                 &derived.param_type,
                 &value,
