@@ -530,26 +530,29 @@ impl CurationReleaseStore {
                 .tombstones
                 .contains(&(artifact_id.into(), revision.into()))
     }
-    /// True when an active (not withdrawn) release of `asset_id` at `revision`
-    /// declares itself a remedy of exactly `from_revision` (its
-    /// `contract_revision` remedy key). Release artifact ids may be namespaced
-    /// (`kind:asset`), so the asset id is matched as the full id or its suffix.
-    /// Absence of release evidence is never a remedy.
+    /// True when an active (not withdrawn, not tombstoned) release at
+    /// `revision` declares itself a remedy of exactly `from_revision` for
+    /// `asset_id`. A remedy key names its asset through `capability_id`;
+    /// curator releases use opaque content-addressed artifact ids
+    /// (`knowledge:<hash>`), so the artifact id is only a fallback match
+    /// (full id or `kind:asset` suffix). Absence of release evidence is never
+    /// a remedy.
     pub fn declares_remedy(&self, asset_id: &str, revision: &str, from_revision: &str) -> bool {
         let state = self.0.lock().expect("curation state poisoned");
         let suffix = format!(":{asset_id}");
         !state.overflow
             && state.manifest.iter().flat_map(|m| &m.releases).any(|r| {
+                let names_asset = r.artifact_id == asset_id || r.artifact_id.ends_with(&suffix);
                 !r.withdrawn
                     && r.revision == revision
-                    && (r.artifact_id == asset_id || r.artifact_id.ends_with(&suffix))
-                    && r.remedy_keys
-                        .iter()
-                        .any(|k| k.contract_revision.as_deref() == Some(from_revision))
+                    && !state
+                        .tombstones
+                        .contains(&(r.artifact_id.clone(), r.revision.clone()))
+                    && r.remedy_keys.iter().any(|k| {
+                        k.contract_revision.as_deref() == Some(from_revision)
+                            && (names_asset || k.capability_id.as_deref() == Some(asset_id))
+                    })
             })
-            && !state
-                .tombstones
-                .contains(&(asset_id.to_string(), revision.to_string()))
     }
     pub fn status(
         &self,
@@ -776,6 +779,33 @@ mod tests {
             .releases
             .push(release("skill:core.test", "r2", true));
         assert!(contradictory.validate().is_err());
+    }
+
+    #[test]
+    fn remedy_is_matched_by_capability_key_on_content_addressed_releases() {
+        // Shape of a real curator release: opaque artifact id, asset named by
+        // the remedy key, revision = installed library content hash.
+        let remedy = |withdrawn| {
+            let mut r = release("knowledge:d6312ba2", "r2", withdrawn);
+            r.refresh_required = false;
+            r.remedy_keys = vec![RemedyKey {
+                capability_id: Some("window.fixed-glazed-schematic".into()),
+                contract_revision: Some("r1".into()),
+                ..Default::default()
+            }];
+            r
+        };
+        let store = CurationReleaseStore::default();
+        store.accept(manifest(1, vec![remedy(false)])).unwrap();
+        assert!(store.declares_remedy("window.fixed-glazed-schematic", "r2", "r1"));
+        assert!(!store.declares_remedy("window.other", "r2", "r1"));
+        assert!(!store.declares_remedy("window.fixed-glazed-schematic", "r2", "r0"));
+        assert!(!store.declares_remedy("window.fixed-glazed-schematic", "r3", "r1"));
+        // A later withdrawal tombstones the release by its own artifact key.
+        let mut withdrawn = remedy(true);
+        withdrawn.refresh_required = true;
+        store.accept(manifest(2, vec![withdrawn])).unwrap();
+        assert!(!store.declares_remedy("window.fixed-glazed-schematic", "r2", "r1"));
     }
 
     #[test]

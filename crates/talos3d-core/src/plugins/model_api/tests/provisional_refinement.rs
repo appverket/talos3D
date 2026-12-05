@@ -625,10 +625,12 @@ fn declare_remedy(w: &mut World, revision: &str, from: &str) {
             sequence: 1,
             releases: vec![ReleaseArtifact {
                 runtime_required: false,
-                artifact_id: "definition_library.v1:unit-library".into(),
+                // Curator releases are content-addressed: the artifact id does
+                // not name the asset; the remedy key's capability_id does.
+                artifact_id: format!("knowledge:{}", "d6".repeat(32)),
                 revision: revision.into(),
                 remedy_keys: vec![RemedyKey {
-                    capability_id: Some("unit.component".into()),
+                    capability_id: Some("unit-library".into()),
                     contract_revision: Some(from.into()),
                     ..Default::default()
                 }],
