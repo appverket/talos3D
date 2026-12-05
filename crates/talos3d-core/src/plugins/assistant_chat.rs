@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::plugins::authoring_guidance::AuthoringGuidance;
 use crate::plugins::document_properties::DocumentProperties;
 use crate::plugins::egui_chrome::show_top_level_panel;
+use crate::secrets::Secret;
 
 pub const ASSISTANT_PANEL_DEFAULT_WIDTH: f32 = 440.0;
 pub const ASSISTANT_PANEL_MIN_WIDTH: f32 = 360.0;
@@ -228,7 +229,14 @@ pub struct AssistantConnectionProfile {
     pub provider: AssistantProviderKind,
     pub protocol: AssistantProtocolKind,
     pub endpoint: String,
-    pub api_key: String,
+    /// Runtime-only credential. It serializes as an empty string, so it is
+    /// never written to document or project state or returned over MCP; it is
+    /// seeded from the environment or typed into the settings panel.
+    pub api_key: Secret,
+    /// Non-secret marker persisted in its place: a credential is configured
+    /// for this session (from the environment or the settings panel).
+    #[serde(default)]
+    pub api_key_configured: bool,
     pub model: String,
 }
 
@@ -247,7 +255,8 @@ impl AssistantConnectionProfile {
             provider,
             protocol: provider.default_protocol(),
             endpoint: endpoint.into(),
-            api_key: api_key.into(),
+            api_key: Secret::new(api_key.into()),
+            api_key_configured: false,
             model: model.into(),
         };
         profile.normalize();
@@ -255,6 +264,7 @@ impl AssistantConnectionProfile {
     }
 
     fn normalize(&mut self) {
+        self.api_key_configured = !self.api_key.is_empty();
         if !self.provider.supported_protocols().contains(&self.protocol) {
             self.protocol = self.provider.default_protocol();
         }
@@ -378,6 +388,20 @@ impl AssistantPreferences {
         self.profiles.get_mut(index)
     }
 
+    /// Credentials are session state, not document state: a profile adopted
+    /// from a document keeps the key this session already holds for the same
+    /// profile id.
+    fn inherit_secrets_from(&mut self, runtime: &AssistantPreferences) {
+        for profile in &mut self.profiles {
+            if profile.api_key.is_empty() {
+                if let Some(held) = runtime.profiles.iter().find(|held| held.id == profile.id) {
+                    profile.api_key = held.api_key.clone();
+                }
+            }
+        }
+        self.normalize();
+    }
+
     fn next_profile_id(&self) -> String {
         let mut next = self.profiles.len() + 1;
         loop {
@@ -489,17 +513,17 @@ fn default_assistant_preferences() -> AssistantPreferences {
         "managed-relay".to_string()
     } else if profiles
         .iter()
-        .any(|profile| profile.id == "openai" && !profile.api_key.trim().is_empty())
+        .any(|profile| profile.id == "openai" && !profile.api_key.is_empty())
     {
         "openai".to_string()
     } else if profiles
         .iter()
-        .any(|profile| profile.id == "anthropic" && !profile.api_key.trim().is_empty())
+        .any(|profile| profile.id == "anthropic" && !profile.api_key.is_empty())
     {
         "anthropic".to_string()
     } else if profiles
         .iter()
-        .any(|profile| profile.id == "gemini" && !profile.api_key.trim().is_empty())
+        .any(|profile| profile.id == "gemini" && !profile.api_key.is_empty())
     {
         "gemini".to_string()
     } else {
@@ -520,6 +544,10 @@ fn serialize_assistant_preferences(preferences: &AssistantPreferences) -> serde_
 
 fn deserialize_assistant_preferences(value: &serde_json::Value) -> Option<AssistantPreferences> {
     let mut preferences: AssistantPreferences = serde_json::from_value(value.clone()).ok()?;
+    // A document is never a source of credentials, even a legacy one.
+    for profile in &mut preferences.profiles {
+        profile.api_key = Secret::default();
+    }
     preferences.normalize();
     Some(preferences)
 }
@@ -534,8 +562,10 @@ fn sync_assistant_preferences(
         .get(ASSISTANT_PREFERENCES_KEY)
         .cloned();
     if saved != *last_serialized {
-        if let Some(saved_preferences) = saved.as_ref().and_then(deserialize_assistant_preferences)
+        if let Some(mut saved_preferences) =
+            saved.as_ref().and_then(deserialize_assistant_preferences)
         {
+            saved_preferences.inherit_secrets_from(&state.preferences);
             if state.preferences != saved_preferences {
                 state.preferences = saved_preferences;
                 state.sync_editor_if_clean();
@@ -1118,7 +1148,7 @@ fn draw_assistant_settings_panel(ui: &mut egui::Ui, state: &mut AssistantChatSta
                         assistant_field_label(ui, profile.protocol.api_key_label(profile.provider));
                         let _ = assistant_full_width_text_edit(
                             ui,
-                            &mut profile.api_key,
+                            profile.api_key.expose_mut(),
                             "Enter a credential or leave blank if optional",
                             true,
                         );
@@ -1544,7 +1574,7 @@ fn validate_assistant_config(config: &AssistantRuntimeConfig) -> Result<(), Stri
             profile.protocol.endpoint_label()
         ));
     }
-    if profile.protocol.api_key_required(profile.provider) && profile.api_key.trim().is_empty() {
+    if profile.protocol.api_key_required(profile.provider) && profile.api_key.is_empty() {
         return Err(format!(
             "{} is not configured",
             profile.protocol.api_key_label(profile.provider)
@@ -1575,7 +1605,7 @@ fn run_assistant_turn(
             &bridge,
             sender,
             &config.profile.endpoint,
-            &config.profile.api_key,
+            config.profile.api_key.expose(),
             &config.profile.model,
         ),
         AssistantProtocolKind::OpenAiChatCompletions => run_openai_chat_completions_turn(
@@ -1584,7 +1614,7 @@ fn run_assistant_turn(
             &bridge,
             sender,
             &config.profile.endpoint,
-            &config.profile.api_key,
+            config.profile.api_key.expose(),
             &config.profile.model,
         ),
         AssistantProtocolKind::AnthropicMessages => run_anthropic_turn(
@@ -1593,7 +1623,7 @@ fn run_assistant_turn(
             &bridge,
             sender,
             &config.profile.endpoint,
-            &config.profile.api_key,
+            config.profile.api_key.expose(),
             &config.profile.model,
         ),
         AssistantProtocolKind::GeminiGenerateContent => run_gemini_turn(
@@ -1602,7 +1632,7 @@ fn run_assistant_turn(
             &bridge,
             sender,
             &config.profile.endpoint,
-            &config.profile.api_key,
+            config.profile.api_key.expose(),
             &config.profile.model,
         ),
     }
@@ -2652,7 +2682,7 @@ mod tests {
         let original_key = state
             .preferences
             .active_profile()
-            .map(|profile| profile.api_key.clone())
+            .map(|profile| profile.api_key.expose().to_owned())
             .unwrap_or_default();
         let edited_key = if original_key.is_empty() {
             "test-api-key".to_string()
@@ -2665,7 +2695,7 @@ mod tests {
             .draft
             .active_profile_mut()
             .expect("assistant profile should exist")
-            .api_key = edited_key.clone();
+            .api_key = Secret::new(edited_key.clone());
 
         assert!(!state.settings_editor.dirty);
 
@@ -2678,7 +2708,8 @@ mod tests {
                 .draft
                 .active_profile()
                 .expect("assistant profile should exist")
-                .api_key,
+                .api_key
+                .expose(),
             edited_key
         );
         assert_eq!(
@@ -2686,9 +2717,151 @@ mod tests {
                 .preferences
                 .active_profile()
                 .expect("assistant profile should exist")
-                .api_key,
+                .api_key
+                .expose(),
             original_key
         );
+    }
+
+    const TEST_CREDENTIAL: &str = "sk-regression-credential-0123456789";
+
+    fn state_with_runtime_key() -> AssistantChatState {
+        let mut state = AssistantChatState::from_environment();
+        let profile = state
+            .preferences
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.id == "openai")
+            .expect("openai profile");
+        profile.api_key = Secret::new(TEST_CREDENTIAL);
+        state.preferences.normalize();
+        state
+            .settings_editor
+            .sync_from_preferences(&state.preferences);
+        state
+    }
+
+    fn sync_app(state: AssistantChatState, doc_props: DocumentProperties) -> App {
+        let mut app = App::new();
+        app.insert_resource(state)
+            .insert_resource(doc_props)
+            .add_systems(Update, sync_assistant_preferences);
+        app.update();
+        app
+    }
+
+    fn runtime_key(app: &App) -> String {
+        app.world()
+            .resource::<AssistantChatState>()
+            .preferences
+            .profiles
+            .iter()
+            .find(|profile| profile.id == "openai")
+            .map(|profile| profile.api_key.expose().to_owned())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn runtime_key_never_reaches_document_properties_or_their_serialization() {
+        let app = sync_app(state_with_runtime_key(), DocumentProperties::default());
+        let props = app.world().resource::<DocumentProperties>();
+
+        // In-memory document state, its Debug output, and every serde view
+        // (save, MCP get_document_properties, project sync, export).
+        let rendered = [
+            format!("{props:?}"),
+            serde_json::to_string(props).expect("serialize"),
+            serde_json::to_value(props).expect("value").to_string(),
+            serde_json::to_string(&props.domain_defaults).expect("map"),
+        ];
+        for text in rendered {
+            assert!(!text.contains(TEST_CREDENTIAL), "credential leaked");
+        }
+
+        let stored = &props.domain_defaults[ASSISTANT_PREFERENCES_KEY];
+        let profile = stored["profiles"]
+            .as_array()
+            .expect("profiles")
+            .iter()
+            .find(|profile| profile["id"] == "openai")
+            .expect("openai profile");
+        assert_eq!(profile["api_key"], json!(""));
+        assert_eq!(profile["api_key_configured"], json!(true));
+    }
+
+    #[test]
+    fn runtime_key_survives_sync_and_ui_entered_key_still_works() {
+        let mut app = sync_app(state_with_runtime_key(), DocumentProperties::default());
+        // A second frame re-reads the (credential-free) document state.
+        app.update();
+        assert_eq!(runtime_key(&app), TEST_CREDENTIAL);
+
+        // Key typed in the settings panel and saved goes to runtime memory only.
+        {
+            let mut state = app.world_mut().resource_mut::<AssistantChatState>();
+            let profile = state
+                .settings_editor
+                .draft
+                .profiles
+                .iter_mut()
+                .find(|profile| profile.id == "openai")
+                .expect("openai profile");
+            *profile.api_key.expose_mut() = "sk-typed-in-ui".to_string();
+            state.save_settings_changes();
+        }
+        app.update();
+        assert_eq!(runtime_key(&app), "sk-typed-in-ui");
+        let config = app
+            .world()
+            .resource::<AssistantChatState>()
+            .runtime_config(String::new())
+            .expect("runtime config");
+        assert_eq!(config.profile.api_key.expose(), "sk-typed-in-ui");
+        let serialized =
+            serde_json::to_string(app.world().resource::<DocumentProperties>()).expect("serialize");
+        assert!(!serialized.contains("sk-typed-in-ui"));
+    }
+
+    #[test]
+    fn legacy_document_with_embedded_key_is_scrubbed_on_load_and_not_adopted() {
+        crate::secrets::take_scrubbed_count();
+        let legacy = json!({
+            "name": "Legacy", "description": "", "display_unit": "Millimetres",
+            "precision": 0, "snap_increment": 0.1,
+            "grid_minor_spacing": 1.0, "grid_major_spacing": 5.0,
+            "domain_defaults": {
+                ASSISTANT_PREFERENCES_KEY: {
+                    "active_panel_tab": "chat", "mcp_url": "", "active_profile_id": "openai",
+                    "profiles": [{
+                        "id": "openai", "name": "OpenAI", "provider": "open_ai",
+                        "protocol": "open_ai_responses", "endpoint": "",
+                        "api_key": TEST_CREDENTIAL, "model": "m"
+                    }]
+                }
+            }
+        });
+        let props: DocumentProperties = serde_json::from_value(legacy).expect("legacy document");
+        assert_eq!(crate::secrets::take_scrubbed_count(), 1);
+        assert!(!serde_json::to_string(&props.domain_defaults)
+            .expect("serialize")
+            .contains(TEST_CREDENTIAL));
+        assert!(!format!("{props:?}").contains(TEST_CREDENTIAL));
+
+        // The assistant does not adopt a credential from a document.
+        let app = sync_app(AssistantChatState::from_environment(), props);
+        assert_ne!(runtime_key(&app), TEST_CREDENTIAL);
+
+        // Even a payload that bypassed the document boundary is not adopted.
+        let decoded = deserialize_assistant_preferences(&json!({
+            "active_panel_tab": "chat", "mcp_url": "", "active_profile_id": "openai",
+            "profiles": [{
+                "id": "openai", "name": "OpenAI", "provider": "open_ai",
+                "protocol": "open_ai_responses", "endpoint": "",
+                "api_key": TEST_CREDENTIAL, "model": "m"
+            }]
+        }))
+        .expect("decode");
+        assert!(decoded.profiles[0].api_key.is_empty());
     }
 
     #[test]

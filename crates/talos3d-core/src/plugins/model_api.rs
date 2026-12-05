@@ -12115,6 +12115,13 @@ fn handle_set_toolbar_layout(
     Ok(toolbar_details_from_resources(&registry, layout_state))
 }
 
+/// Document properties as served to agents. Serialization redacts credentials
+/// at the serde boundary (`crate::secrets`), so this cannot disclose one.
+#[cfg(feature = "model-api")]
+fn handle_get_document_properties(world: &World) -> serde_json::Value {
+    serde_json::to_value(world.resource::<DocumentProperties>()).unwrap_or_default()
+}
+
 #[cfg(feature = "model-api")]
 fn handle_set_document_properties(
     world: &mut World,

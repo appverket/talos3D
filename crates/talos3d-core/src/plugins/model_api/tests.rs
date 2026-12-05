@@ -18377,3 +18377,33 @@ fn level_datum_and_membership_mcp_contract() {
         1
     );
 }
+
+#[cfg(feature = "model-api")]
+#[test]
+fn document_properties_over_mcp_never_disclose_credentials() {
+    const CRED: &str = "sk-mcp-regression-0123456789";
+    let mut world = init_model_api_test_world();
+    world
+        .resource_mut::<DocumentProperties>()
+        .domain_defaults
+        .insert(
+            "assistant_chat_preferences".into(),
+            serde_json::json!({"profiles": [{"id": "openai", "api_key_configured": true}]}),
+        );
+
+    // An agent that tries to plant a credential through set_document_properties.
+    let set = handle_set_document_properties(
+        &mut world,
+        serde_json::json!({"domain_defaults": {"other": {"relay_token": CRED}}}),
+    )
+    .expect("set_document_properties");
+    assert!(!set.to_string().contains(CRED));
+
+    let got = handle_get_document_properties(&world);
+    assert!(!got.to_string().contains(CRED));
+    assert!(!format!("{:?}", world.resource::<DocumentProperties>()).contains(CRED));
+    assert_eq!(
+        got["domain_defaults"]["assistant_chat_preferences"]["profiles"][0]["api_key_configured"],
+        serde_json::json!(true)
+    );
+}

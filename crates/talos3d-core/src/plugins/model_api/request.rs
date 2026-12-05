@@ -1584,9 +1584,7 @@ pub(super) fn handle_model_api_request(world: &mut World, request: ModelApiReque
             let _ = response.send(handle_bim_spatial_list_kind_registry(world));
         }
         ModelApiRequest::GetDocumentProperties(response) => {
-            let props = world.resource::<DocumentProperties>();
-            let json = serde_json::to_value(props.clone()).unwrap_or_default();
-            let _ = response.send(json);
+            let _ = response.send(handle_get_document_properties(world));
         }
         ModelApiRequest::SetDocumentProperties { partial, response } => {
             let _ = response.send(handle_set_document_properties(world, partial));

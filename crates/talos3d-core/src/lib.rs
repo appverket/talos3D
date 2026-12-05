@@ -10,6 +10,7 @@ pub mod curation;
 pub mod importers;
 pub mod plugins;
 pub mod relational;
+pub mod secrets;
 pub mod semantics;
 pub mod storage;
 

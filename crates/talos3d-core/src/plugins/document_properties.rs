@@ -14,6 +14,14 @@ pub struct DocumentProperties {
     pub snap_increment: f32,
     pub grid_minor_spacing: f32,
     pub grid_major_spacing: f32,
+    /// Free-form per-domain settings. Credentials never enter or leave this map:
+    /// the serde boundary redacts them in both directions (see
+    /// [`crate::secrets`]), which covers save, autosave, project sync, MCP and
+    /// exports through one mechanism.
+    #[serde(
+        serialize_with = "crate::secrets::serialize_redacted_map",
+        deserialize_with = "crate::secrets::deserialize_scrubbed_map"
+    )]
     pub domain_defaults: HashMap<String, serde_json::Value>,
 }
 

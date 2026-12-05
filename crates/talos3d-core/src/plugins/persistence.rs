@@ -643,7 +643,15 @@ pub fn open_recent_project(world: &mut World, path: PathBuf) -> Result<PathBuf, 
 /// explicitly saves it.
 pub fn recover_project_from_path(world: &mut World, path: PathBuf) -> Result<PathBuf, String> {
     let bytes = fs::read(&path).map_err(|error| error.to_string())?;
+    crate::secrets::take_scrubbed_count();
     let project: ProjectFile = crate::plugins::project_codec::decode(&bytes)?;
+    let scrubbed = crate::secrets::take_scrubbed_count();
+    if scrubbed > 0 {
+        warn!(
+            count = scrubbed,
+            "Dropped stored credentials while recovering a document"
+        );
+    }
     let recovery = recovery_record_from_disk(&path)
         .ok_or_else(|| format!("'{}' is not a recovery project", path.display()))?;
     load_project(world, project)?;
@@ -933,9 +941,20 @@ pub fn capture_project_file_bytes(world: &mut World) -> Result<Vec<u8>, String> 
 }
 
 pub fn open_project_bytes(world: &mut World, bytes: &[u8]) -> Result<(), String> {
+    crate::secrets::take_scrubbed_count();
     let project: ProjectFile = crate::plugins::project_codec::decode(bytes)?;
+    let scrubbed = crate::secrets::take_scrubbed_count();
     load_project(world, project)?;
     world.resource_mut::<DocumentState>().reset();
+    if scrubbed > 0 {
+        // The caller owns the stored bytes; marking the document dirty makes
+        // the next save or autosave persist the scrubbed state.
+        warn!(
+            count = scrubbed,
+            "Dropped stored credentials while opening a document"
+        );
+        world.resource_mut::<DocumentState>().dirty = true;
+    }
     restore_or_frame_camera_on_document_open(world);
     if let Some(mut autosave) = world.get_resource_mut::<RecoveryAutosaveState>() {
         autosave.rotate_document();
@@ -1173,7 +1192,9 @@ fn load_from_path(world: &mut World, path: &Path) -> Result<(), String> {
     let contents = world.resource::<Storage>().0.load(&key)?;
     let bytes = contents.len();
     let read_elapsed = started.elapsed();
+    crate::secrets::take_scrubbed_count();
     let project: ProjectFile = crate::plugins::project_codec::decode(&contents)?;
+    let scrubbed = crate::secrets::take_scrubbed_count();
     // The parsed project owns its data. Release the potentially large source
     // buffer before restoring entities and building their derived geometry.
     drop(contents);
@@ -1192,6 +1213,18 @@ fn load_from_path(world: &mut World, path: &Path) -> Result<(), String> {
     let mut doc_state = world.resource_mut::<DocumentState>();
     doc_state.mark_saved(path.to_path_buf());
     drop(doc_state);
+
+    if scrubbed > 0 {
+        // Persist the scrub: rewrite the opened file without the credential.
+        warn!(
+            count = scrubbed,
+            "Dropped stored credentials while opening a document; rewriting it"
+        );
+        if let Err(error) = save_to_path(world, path) {
+            warn!("Could not rewrite the scrubbed document: {error}");
+            world.resource_mut::<DocumentState>().dirty = true;
+        }
+    }
 
     // A host opened (or returned to after editing a linked source) must show
     // the saved source content immediately, not on the next watcher tick or an
@@ -5847,6 +5880,70 @@ mod tests {
             source_member_snapshot_ref: None,
             source_relation_snapshot_ref: None,
         };
+    }
+
+    /// Credentials are never document state: not on save, and a legacy
+    /// document that already holds one is scrubbed on open and rewritten.
+    #[test]
+    fn stored_credentials_are_never_saved_and_are_scrubbed_and_rewritten_on_load() {
+        use crate::plugins::storage::{LocalFileBackend, Storage};
+        const CRED: &str = "sk-persistence-regression-0123456789";
+
+        fn secret_world() -> World {
+            let mut w = shell_world();
+            w.insert_resource(Storage(Box::new(LocalFileBackend)));
+            w.init_resource::<PropertyEditState>();
+            w.init_resource::<TransformState>();
+            w.init_resource::<Assets<Mesh>>();
+            w.insert_resource(State::new(ActiveTool::Select));
+            w.init_resource::<NextState<ActiveTool>>();
+            w
+        }
+        fn legacy_bytes(world: &mut World) -> Vec<u8> {
+            let mut value: Value =
+                serde_json::from_slice(&capture_project_bytes(world).unwrap()).unwrap();
+            value["document_properties"]["domain_defaults"]["assistant_chat_preferences"] =
+                serde_json::json!({"profiles": [{"id": "openai", "api_key": CRED}]});
+            serde_json::to_vec(&value).unwrap()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.talos3d");
+
+        // Save: even an in-memory credential cannot reach the file or any
+        // captured byte stream (sync, recovery, export all use these).
+        let mut world = secret_world();
+        world
+            .resource_mut::<DocumentProperties>()
+            .domain_defaults
+            .insert("other".into(), serde_json::json!({"api_key": CRED}));
+        save_to_path(&mut world, &path).unwrap();
+        for bytes in [
+            std::fs::read(&path).unwrap(),
+            capture_project_bytes(&mut world).unwrap(),
+            capture_project_file_bytes(&mut world).unwrap(),
+        ] {
+            assert!(!String::from_utf8_lossy(&bytes).contains(CRED));
+        }
+
+        // Load: a legacy file holding a key is scrubbed and rewritten.
+        let legacy = legacy_bytes(&mut secret_world());
+        assert!(String::from_utf8_lossy(&legacy).contains(CRED));
+        std::fs::write(&path, &legacy).unwrap();
+        let mut loaded = secret_world();
+        load_project_from_path(&mut loaded, path.clone()).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(CRED));
+        assert!(!format!("{:?}", loaded.resource::<DocumentProperties>()).contains(CRED));
+        assert!(!loaded.resource::<DocumentState>().dirty);
+
+        // Bytes opened by a shell: scrubbed, and flagged so the next save persists it.
+        let mut opened = secret_world();
+        open_project_bytes(&mut opened, &legacy).unwrap();
+        assert!(!format!("{:?}", opened.resource::<DocumentProperties>()).contains(CRED));
+        assert!(opened.resource::<DocumentState>().dirty);
+        assert!(
+            !String::from_utf8_lossy(&capture_project_bytes(&mut opened).unwrap()).contains(CRED)
+        );
     }
 
     #[test]
