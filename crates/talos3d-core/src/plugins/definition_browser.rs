@@ -19,7 +19,6 @@ use crate::{
         command_registry::{
             queue_command_invocation_resource, CommandResult, PendingCommandInvocations,
         },
-        commands::enqueue_create_boxed_entity,
         cursor::CursorWorldPos,
         definition_authoring::{
             apply_patch_to_draft, blank_definition, preview_registry_for_draft, validate_draft,
@@ -557,10 +556,13 @@ pub fn execute_instantiate_definition(
             snapshot.rotation = rotation;
         }
     }
-    enqueue_create_boxed_entity(world, snapshot.into());
-    apply_pending_history_commands(world);
+    let mut creations: Vec<crate::authored_entity::BoxedEntity> = vec![snapshot.into()];
     created.push(element_id.0);
 
+    let host_element = hosted.as_ref().and_then(|context| context.host_element_id);
+    let opening_element = hosted
+        .as_ref()
+        .and_then(|context| context.opening_element_id);
     if let Some(host_context) = hosted {
         if let Some(wall_id) = host_context.host_element_id {
             let relation_type = world
@@ -582,8 +584,7 @@ pub fn execute_instantiate_definition(
                     parameters[parameter] = json!(position);
                 }
             }
-            enqueue_create_boxed_entity(
-                world,
+            creations.push(
                 RelationSnapshot {
                     element_id: relation_id,
                     relation: SemanticRelation {
@@ -595,11 +596,21 @@ pub fn execute_instantiate_definition(
                 }
                 .into(),
             );
-            apply_pending_history_commands(world);
             relation_ids.push(relation_id.0);
             created.push(relation_id.0);
         }
     }
+
+    // One atomic, policy-checked step shared with the MCP hosted placement: a
+    // refusal reports why and leaves the model untouched.
+    crate::plugins::hosting_contracts::commit_hosted_placement(
+        world,
+        "Instantiate hosted definition",
+        host_element,
+        opening_element,
+        creations,
+        |_| {},
+    )?;
 
     if let Some(mut status) = world.get_resource_mut::<StatusBarData>() {
         status.set_feedback(format!("Instantiated '{}'", definition.name), 2.0);

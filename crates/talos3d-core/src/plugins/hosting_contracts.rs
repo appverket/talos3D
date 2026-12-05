@@ -584,4 +584,59 @@ impl HostedGeometryPolicies {
             .values()
             .find(|policy| policy.contract_kind == contract)
     }
+    /// Resolve a name that is either a contract kind or the relation type the
+    /// contract governs.
+    pub fn for_contract_or_relation(&self, name: &str) -> Option<&HostedGeometryPolicy> {
+        self.for_contract(name).or_else(|| self.for_relation(name))
+    }
+    /// The contract kinds these policies govern.
+    pub fn contract_kinds(&self) -> impl Iterator<Item = &str> {
+        self.policies
+            .values()
+            .map(|policy| policy.contract_kind.as_str())
+    }
+}
+
+/// Commit a hosted placement as one atomic, policy-checked step.
+///
+/// The one path both the MCP `definition.instantiate_hosted` handler and the
+/// interactive Definitions browser use, so they share admission, atomicity and
+/// undo. `creations` (the occurrence and its relations) are preflighted under a
+/// [`CreationOrigin::HostedPlacement`] before anything is queued: a refusal
+/// returns a structured error and leaves the model and History untouched. The
+/// creations and `extra` (for example a void placement that marks the opening
+/// filled) form one undo group, and a refusal at commit time is an error, never
+/// a success carrying ids of elements that do not exist.
+pub fn commit_hosted_placement(
+    world: &mut World,
+    label: &'static str,
+    host: Option<ElementId>,
+    opening: Option<ElementId>,
+    creations: Vec<crate::authored_entity::BoxedEntity>,
+    extra: impl FnOnce(&mut World),
+) -> Result<(), String> {
+    use crate::plugins::{
+        commands::{enqueue_create_boxed_entity, flush_queued_commands_checked},
+        drafting::{refuse_creation_batch, with_creation_origin, CreationOrigin},
+        history::PendingCommandQueue,
+    };
+    let origin = host.map(|host| CreationOrigin::HostedPlacement { host, opening });
+    if let Some(refusal) = refuse_creation_batch(world, origin.as_ref(), &creations) {
+        return Err(refusal.to_error_message());
+    }
+    let commit = move |world: &mut World| {
+        world
+            .resource_mut::<PendingCommandQueue>()
+            .begin_group(label);
+        for creation in creations {
+            enqueue_create_boxed_entity(world, creation);
+        }
+        extra(world);
+        world.resource_mut::<PendingCommandQueue>().end_group();
+        flush_queued_commands_checked(world)
+    };
+    match origin {
+        Some(origin) => with_creation_origin(world, origin, commit),
+        None => commit(world),
+    }
 }

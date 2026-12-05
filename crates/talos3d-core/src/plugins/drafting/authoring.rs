@@ -619,6 +619,26 @@ mod tests {
                 super::super::policy::GenericCreation::Refuse
             }
         }
+        /// Hosted placement is governed only for host 1 and only for boxes;
+        /// curated recipes are always admitted.
+        fn admit_creation(
+            &self,
+            _world: &World,
+            _scope: &Value,
+            origin: &super::super::policy::CreationOrigin,
+            entity_type: &str,
+        ) -> super::super::policy::GenericCreation {
+            use super::super::policy::{CreationOrigin, GenericCreation};
+            match origin {
+                CreationOrigin::HostedPlacement { host, .. }
+                    if *host == ElementId(1) && entity_type == "box" =>
+                {
+                    GenericCreation::Allow
+                }
+                CreationOrigin::CuratedRecipe { .. } => GenericCreation::Allow,
+                CreationOrigin::HostedPlacement { .. } => GenericCreation::Refuse,
+            }
+        }
         fn bind(
             &self,
             _world: &World,
@@ -639,6 +659,19 @@ mod tests {
                 super::super::policy::PolicyRefusal::new("test", "test"),
             )
         }
+    }
+
+    fn stray_polyline(element_id: ElementId) -> BoxedEntity {
+        crate::plugins::modeling::snapshots::PolylineSnapshot {
+            element_id,
+            primitive: crate::plugins::modeling::primitives::Polyline {
+                points: vec![Vec3::ZERO, Vec3::X],
+            },
+            layer: None,
+            elevation_metadata: None,
+            material_assignment: None,
+        }
+        .into()
     }
 
     /// Enter Drafting on a Draft bound to [`GatePolicy`].
@@ -714,6 +747,139 @@ mod tests {
         assert!(error.contains("'thing'"), "{error}");
         assert_eq!(box_count(app.world_mut()), 0);
         assert_eq!(app.world().resource::<History>().revision_token(), revision);
+    }
+
+    #[test]
+    fn policy_admits_governed_hosted_placement_as_one_undo_step() {
+        use crate::plugins::hosting_contracts::commit_hosted_placement;
+        let mut app = drafting_app();
+        enter_policy_drafting(&mut app);
+        app.update();
+        let revision = app.world().resource::<History>().revision_token();
+        commit_hosted_placement(
+            app.world_mut(),
+            "Instantiate hosted definition",
+            Some(ElementId(1)),
+            Some(ElementId(2)),
+            vec![
+                unit_box(ElementId(910), Vec3::ZERO),
+                unit_box(ElementId(911), Vec3::X),
+            ],
+            |_| {},
+        )
+        .expect("a governed hosted placement is admitted");
+        assert_eq!(box_count(app.world_mut()), 2, "the elements must exist");
+        assert_ne!(app.world().resource::<History>().revision_token(), revision);
+        app.world_mut()
+            .resource_mut::<PendingCommandQueue>()
+            .queue_undo();
+        app.update();
+        assert_eq!(
+            box_count(app.world_mut()),
+            0,
+            "one undo removes the placement"
+        );
+    }
+
+    #[test]
+    fn policy_refuses_ungoverned_hosted_placement_before_any_mutation() {
+        use crate::plugins::hosting_contracts::commit_hosted_placement;
+        let mut app = drafting_app();
+        enter_policy_drafting(&mut app);
+        app.update();
+        let revision = app.world().resource::<History>().revision_token();
+        // An ungoverned host, and a governed host with a type the policy does
+        // not admit: both refuse the WHOLE operation, even the admitted box.
+        for (host, creations) in [
+            (ElementId(9), vec![unit_box(ElementId(920), Vec3::ZERO)]),
+            (
+                ElementId(1),
+                vec![
+                    unit_box(ElementId(921), Vec3::ZERO),
+                    stray_polyline(ElementId(922)),
+                ],
+            ),
+        ] {
+            let error = commit_hosted_placement(
+                app.world_mut(),
+                "Instantiate hosted definition",
+                Some(host),
+                None,
+                creations,
+                |_| panic!("no follow-up command may be queued after a refusal"),
+            )
+            .expect_err("must refuse");
+            assert!(error.contains("generic_creation_refused"), "{error}");
+            assert_eq!(box_count(app.world_mut()), 0);
+            assert_eq!(app.world().resource::<History>().revision_token(), revision);
+        }
+    }
+
+    /// Backstop: a creation refused at the choke point rejects its whole
+    /// enclosing command group instead of vanishing while siblings apply.
+    #[test]
+    fn refused_creation_inside_a_group_rejects_the_whole_group() {
+        let mut app = drafting_app();
+        enter_policy_drafting(&mut app);
+        app.update();
+        let revision = app.world().resource::<History>().revision_token();
+        // The dimension is drawing metadata and would apply on its own.
+        let [dimension, _] = dimension_snapshots(930);
+        app.world_mut()
+            .resource_mut::<PendingCommandQueue>()
+            .begin_group("mixed");
+        crate::plugins::commands::enqueue_create_boxed_entity(app.world_mut(), dimension);
+        crate::plugins::commands::enqueue_create_boxed_entity(
+            app.world_mut(),
+            unit_box(ElementId(931), Vec3::ZERO),
+        );
+        app.world_mut()
+            .resource_mut::<PendingCommandQueue>()
+            .end_group();
+        let result = crate::plugins::commands::flush_queued_commands_checked(app.world_mut());
+        let error = result.expect_err("the refusal must be reported");
+        assert!(error.contains("refused"), "{error}");
+        assert_eq!(box_count(app.world_mut()), 0);
+        assert_eq!(app.world().resource::<History>().revision_token(), revision);
+        assert!(
+            draft_members(app.world(), ElementId(900)).is_empty(),
+            "the sibling dimension must not have joined the Draft"
+        );
+    }
+
+    #[test]
+    fn policy_admits_curated_recipe_creation_but_not_primitives() {
+        use super::super::policy::{with_creation_origin, CreationOrigin};
+        let mut app = drafting_app();
+        enter_policy_drafting(&mut app);
+        app.update();
+        with_creation_origin(
+            app.world_mut(),
+            CreationOrigin::CuratedRecipe {
+                recipe_id: "recipe.x".into(),
+            },
+            |world| {
+                enqueue_create_box(
+                    world,
+                    CreateBoxCommand {
+                        centre: Vec3::ZERO,
+                        half_extents: Vec3::splat(0.5),
+                    },
+                );
+                crate::plugins::commands::flush_queued_commands(world);
+            },
+        );
+        assert_eq!(box_count(app.world_mut()), 1);
+        // The origin is scoped: the same call afterwards is generic again.
+        enqueue_create_box(
+            app.world_mut(),
+            CreateBoxCommand {
+                centre: Vec3::ZERO,
+                half_extents: Vec3::splat(0.5),
+            },
+        );
+        app.update();
+        assert_eq!(box_count(app.world_mut()), 1, "generic boxes stay refused");
     }
 
     #[test]

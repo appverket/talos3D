@@ -113,7 +113,7 @@ impl DraftingWorkspaceState {
 ///
 /// `enabled` is optional: omitting it toggles, while supplying it makes the
 /// request idempotent for agents and remote clients.
-pub(crate) fn execute_toggle_drafting_workspace(
+pub fn execute_toggle_drafting_workspace(
     world: &mut World,
     params: &Value,
 ) -> Result<CommandResult, String> {

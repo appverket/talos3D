@@ -573,9 +573,10 @@ fn record_refusals(world: &mut World, label: &str, refusals: Vec<Refusal>) {
         .map(|refusal| format!("{label} refused: {}", refusal.summary()))
         .unwrap_or_else(|| format!("{label} refused."));
 
-    if let Some(mut enforcement) = world.get_resource_mut::<SemanticEnforcement>() {
-        enforcement.refusals.extend(refusals);
-    }
+    world
+        .get_resource_or_insert_with(SemanticEnforcement::default)
+        .refusals
+        .extend(refusals);
     set_feedback(world, message);
 }
 

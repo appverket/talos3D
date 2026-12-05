@@ -259,6 +259,17 @@ pub struct PolicyRefusal {
 }
 
 impl PolicyRefusal {
+    /// One-string rendering for error channels: the message followed by the
+    /// full structured refusal as JSON.
+    #[must_use]
+    pub fn to_error_message(&self) -> String {
+        format!(
+            "{} {}",
+            self.message,
+            serde_json::to_string(self).unwrap_or_default()
+        )
+    }
+
     /// A refusal with only a code and message.
     #[must_use]
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
@@ -302,6 +313,69 @@ pub enum GenericCreation {
     Refuse,
 }
 
+/// A governed reason for model-bearing creation that is not generic freeform
+/// authoring.
+///
+/// A caller declares the origin around the creations it queues
+/// ([`with_creation_origin`]) and the active policy decides, through
+/// [`DraftPolicy::admit_creation`], whether it governs that placement. Core only
+/// carries the facts; the domain policy owns what they mean.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreationOrigin {
+    /// A Definition occurrence (and its relations) placed into an existing
+    /// host feature.
+    HostedPlacement {
+        /// The host element the product is hosted on.
+        host: ElementId,
+        /// The existing host feature (opening) the product fills, if any.
+        opening: Option<ElementId>,
+    },
+    /// Execution of a curated, installed recipe.
+    CuratedRecipe {
+        /// Recipe family or recipe identity being executed.
+        recipe_id: String,
+    },
+}
+
+impl CreationOrigin {
+    /// Stable machine name used in refusals and diagnostics.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::HostedPlacement { .. } => "hosted_placement",
+            Self::CuratedRecipe { .. } => "curated_recipe",
+        }
+    }
+}
+
+/// The [`CreationOrigin`] in force for the creations being queued right now.
+#[derive(Resource, Debug, Default, Clone)]
+pub struct ActiveCreationOrigin(Option<CreationOrigin>);
+
+impl ActiveCreationOrigin {
+    /// The declared origin, if any.
+    #[must_use]
+    pub fn get(&self) -> Option<&CreationOrigin> {
+        self.0.as_ref()
+    }
+}
+
+/// Run `f` with `origin` declared for every creation it queues or flushes.
+/// Nested scopes restore the enclosing origin.
+pub fn with_creation_origin<R>(
+    world: &mut World,
+    origin: CreationOrigin,
+    f: impl FnOnce(&mut World) -> R,
+) -> R {
+    let previous = world
+        .get_resource_or_insert_with(ActiveCreationOrigin::default)
+        .0
+        .replace(origin);
+    let result = f(world);
+    world.resource_mut::<ActiveCreationOrigin>().0 = previous;
+    result
+}
+
 /// A domain's meaning for model-bearing strokes in a Draft.
 pub trait DraftPolicy: Send + Sync {
     /// Stable identifier persisted on Drafts.
@@ -316,6 +390,20 @@ pub trait DraftPolicy: Send + Sync {
     /// are not model content. The default refuses every model entity, so
     /// floorplan content can only arrive through the typed intents.
     fn generic_creation(&self, _entity_type: &str) -> GenericCreation {
+        GenericCreation::Refuse
+    }
+    /// Whether `entity_type` may be created under a declared [`CreationOrigin`]
+    /// while this policy's Draft is active, for example a product placed into a
+    /// host feature the policy governs. `scope` is the Draft's bound scope.
+    /// Consulted before [`generic_creation`](Self::generic_creation); the default
+    /// admits nothing, so an origin never widens a policy that did not opt in.
+    fn admit_creation(
+        &self,
+        _world: &World,
+        _scope: &Value,
+        _origin: &CreationOrigin,
+        _entity_type: &str,
+    ) -> GenericCreation {
         GenericCreation::Refuse
     }
     /// Authored elements this policy's Draft scopes into its drawing scene, in
@@ -557,10 +645,38 @@ pub fn active_policy_intents(world: &World) -> Vec<DraftIntentDescriptor> {
 /// agent `create_entity` surface and every other creation entry point, so a
 /// model-bearing shape cannot bypass the policy through a generic route.
 /// Drawing metadata (labels, dimensions, plane primitives) is never refused.
+/// Honors the [`ActiveCreationOrigin`] declared by the caller.
 /// Pure: it never mutates.
 #[must_use]
 pub fn refuse_generic_creation(
     world: &World,
+    snapshot: &crate::authored_entity::BoxedEntity,
+) -> Option<PolicyRefusal> {
+    let origin = world
+        .get_resource::<ActiveCreationOrigin>()
+        .and_then(ActiveCreationOrigin::get);
+    refuse_creation_under(world, origin, snapshot)
+}
+
+/// Preflight a whole multi-creation operation under `origin`: the first
+/// refusal of any snapshot, or `None` when every creation is admitted.
+///
+/// Callers that return ids for what they create run this before queuing the
+/// first command, so a refusal never leaves a partial operation behind.
+#[must_use]
+pub fn refuse_creation_batch<'a>(
+    world: &World,
+    origin: Option<&CreationOrigin>,
+    snapshots: impl IntoIterator<Item = &'a crate::authored_entity::BoxedEntity>,
+) -> Option<PolicyRefusal> {
+    snapshots
+        .into_iter()
+        .find_map(|snapshot| refuse_creation_under(world, origin, snapshot))
+}
+
+fn refuse_creation_under(
+    world: &World,
+    origin: Option<&CreationOrigin>,
     snapshot: &crate::authored_entity::BoxedEntity,
 ) -> Option<PolicyRefusal> {
     if snapshot.scope() == crate::authored_entity::EntityScope::DrawingMetadata {
@@ -583,6 +699,11 @@ pub fn refuse_generic_creation(
             ),
         ));
     };
+    if origin.is_some_and(|origin| {
+        policy.admit_creation(world, &binding.scope, origin, entity_type) == GenericCreation::Allow
+    }) {
+        return None;
+    }
     if policy.generic_creation(entity_type) == GenericCreation::Allow {
         return None;
     }
@@ -594,6 +715,12 @@ pub fn refuse_generic_creation(
             binding.policy_id
         ),
     );
+    if let Some(origin) = origin {
+        refusal.assumptions.push(format!(
+            "creation origin '{}' is not governed by this Draft's scope",
+            origin.kind()
+        ));
+    }
     refusal.alternatives = intents
         .iter()
         .map(|i| {

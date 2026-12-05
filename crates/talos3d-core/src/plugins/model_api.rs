@@ -9377,8 +9377,7 @@ pub fn handle_instantiate_hosted_definition(
     world: &mut World,
     request: Value,
 ) -> ApiResult<InstantiateDefinitionResult> {
-    use crate::plugins::commands::{enqueue_apply_void_placement, enqueue_create_boxed_entity};
-    use crate::plugins::history::PendingCommandQueue;
+    use crate::plugins::commands::enqueue_apply_void_placement;
     use crate::plugins::modeling::definition::DefinitionId;
     use crate::plugins::modeling::occurrence::HostedOccurrenceContext;
     use crate::plugins::modeling::void_declaration::plan_void_placement;
@@ -9443,11 +9442,14 @@ pub fn handle_instantiate_hosted_definition(
         } else {
             Vec::new()
         };
-    let relation_ids = relation_snapshots
+    let relation_ids: Vec<u64> = relation_snapshots
         .iter()
         .map(|(relation_id, _)| relation_id.0)
         .collect();
-
+    let relation_entities: Vec<BoxedEntity> = relation_snapshots
+        .into_iter()
+        .map(|(_, relation_snapshot)| relation_snapshot.into())
+        .collect();
     let void_outcome = match (
         hosted_context.host_element_id,
         hosted_context.opening_element_id,
@@ -9473,18 +9475,25 @@ pub fn handle_instantiate_hosted_definition(
         _ => None,
     };
 
-    world
-        .resource_mut::<PendingCommandQueue>()
-        .begin_group("Instantiate hosted definition");
-    enqueue_create_boxed_entity(world, occurrence_snapshot);
-    for (_, relation_snapshot) in relation_snapshots {
-        enqueue_create_boxed_entity(world, relation_snapshot.into());
-    }
-    if let Some(outcome) = void_outcome {
-        enqueue_apply_void_placement(world, outcome);
-    }
-    world.resource_mut::<PendingCommandQueue>().end_group();
-    flush_model_api_write_pipeline(world);
+    // Admission, atomicity and undo are shared with the interactive path: a
+    // governed Draft admits this placement through its policy, and a refusal
+    // leaves the model and History untouched instead of reporting ids for
+    // elements that were never created.
+    let creations: Vec<BoxedEntity> = std::iter::once(occurrence_snapshot)
+        .chain(relation_entities)
+        .collect();
+    crate::plugins::hosting_contracts::commit_hosted_placement(
+        world,
+        "Instantiate hosted definition",
+        hosted_context.host_element_id,
+        hosted_context.opening_element_id,
+        creations,
+        |world| {
+            if let Some(outcome) = void_outcome {
+                enqueue_apply_void_placement(world, outcome);
+            }
+        },
+    )?;
 
     Ok(InstantiateDefinitionResult {
         element_id,
@@ -9496,11 +9505,22 @@ pub fn handle_instantiate_hosted_definition(
 
 #[cfg(feature = "model-api")]
 pub fn handle_place_occurrence(world: &mut World, request: Value) -> ApiResult<u64> {
-    use crate::plugins::commands::enqueue_create_boxed_entity;
+    use crate::plugins::modeling::occurrence::HostedOccurrenceContext;
 
+    let hosting = request
+        .get("hosting")
+        .and_then(|value| serde_json::from_value::<HostedOccurrenceContext>(value.clone()).ok());
     let (result_id, snapshot) = build_occurrence_snapshot_for_place(world, request)?;
-    enqueue_create_boxed_entity(world, snapshot);
-    flush_model_api_write_pipeline(world);
+    crate::plugins::hosting_contracts::commit_hosted_placement(
+        world,
+        "Place occurrence",
+        hosting.as_ref().and_then(|context| context.host_element_id),
+        hosting
+            .as_ref()
+            .and_then(|context| context.opening_element_id),
+        vec![snapshot],
+        |_| {},
+    )?;
     Ok(result_id)
 }
 
@@ -10054,10 +10074,17 @@ pub fn handle_occurrence_validate_host_fit(
         return Ok((descriptor.validator)(validation_request, world));
     }
 
+    // A relation type such as `hosted_on` is the name hosted placements are
+    // recorded under, so agents naturally validate with it; it resolves to the
+    // contract that governs that relation.
     if let Some(policy) = world
         .get_resource::<crate::plugins::hosting_contracts::HostedGeometryPolicies>()
-        .and_then(|policies| policies.for_contract(&contract_kind.0))
+        .and_then(|policies| policies.for_contract_or_relation(&contract_kind.0))
     {
+        let validation_request = HostingValidationRequest {
+            contract_kind: HostingContractKindId(policy.contract_kind.clone()),
+            ..validation_request
+        };
         let opening_id = opening_id_from_contract_parameters(
             &validation_request.contract_parameters,
         )
@@ -10078,9 +10105,33 @@ pub fn handle_occurrence_validate_host_fit(
     }
 
     Err(format!(
-        "Hosting contract '{}' is not registered",
-        contract_kind.0
+        "Hosting contract '{}' is not registered. Registered contract kinds: [{}]",
+        contract_kind.0,
+        registered_hosting_contract_kinds(world).join(", ")
     ))
+}
+
+/// Every hosting contract kind a validation request can name, sorted.
+#[cfg(feature = "model-api")]
+fn registered_hosting_contract_kinds(world: &World) -> Vec<String> {
+    let mut kinds: Vec<String> = world
+        .get_resource::<CapabilityRegistry>()
+        .map(|registry| {
+            registry
+                .hosting_contract_descriptors()
+                .into_iter()
+                .map(|info| info.kind.0)
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(policies) =
+        world.get_resource::<crate::plugins::hosting_contracts::HostedGeometryPolicies>()
+    {
+        kinds.extend(policies.contract_kinds().map(str::to_string));
+    }
+    kinds.sort();
+    kinds.dedup();
+    kinds
 }
 
 #[cfg(feature = "model-api")]
@@ -10995,11 +11046,7 @@ pub fn handle_create_entity(world: &mut World, json: Value) -> Result<u64, Strin
     })?;
     let snapshot = factory.from_create_request(world, &request_json)?;
     if let Some(refusal) = crate::plugins::drafting::refuse_generic_creation(world, &snapshot) {
-        return Err(format!(
-            "{} {}",
-            refusal.message,
-            serde_json::to_string(&refusal).unwrap_or_default()
-        ));
+        return Err(refusal.to_error_message());
     }
     let snapshot = match (semantic_annotation, validated_semantic) {
         (Some(annotation), Some(validated)) => crate::authored_material::with_refinement(
@@ -12983,14 +13030,25 @@ fn promote_refinement_structured(
     }
     let transaction =
         crate::plugins::history::HistoryTransaction::begin(world).map_err(PromoteError::Other)?;
-    let result = promote_refinement_in_transaction(
-        world,
-        element_id,
-        target_state_str,
-        recipe_id,
-        overrides,
-    );
-    flush_model_api_write_pipeline(world);
+    let run = |world: &mut World| {
+        let result = promote_refinement_in_transaction(
+            world,
+            element_id,
+            target_state_str,
+            recipe_id.clone(),
+            overrides,
+        );
+        flush_model_api_write_pipeline(world);
+        result
+    };
+    let result = match recipe_id.clone() {
+        Some(recipe_id) => crate::plugins::drafting::with_creation_origin(
+            world,
+            crate::plugins::drafting::CreationOrigin::CuratedRecipe { recipe_id },
+            run,
+        ),
+        None => run(world),
+    };
     // An obligation block deliberately retains discoverable obligations and any
     // explicitly reported partial result. Other failures roll back all effects.
     let retain =
@@ -13380,7 +13438,14 @@ fn handle_instantiate_recipe(
         return Err("Pending user command events must finish before recipe creation".into());
     }
     let transaction = crate::plugins::history::HistoryTransaction::begin(world)?;
-    let result = instantiate_recipe_in_transaction(world, request);
+    // Executing an installed curated recipe is governed corpus content, not
+    // freeform creation: declare it so an active Draft policy may admit it.
+    let origin = crate::plugins::drafting::CreationOrigin::CuratedRecipe {
+        recipe_id: request.family_id.clone(),
+    };
+    let result = crate::plugins::drafting::with_creation_origin(world, origin, |world| {
+        instantiate_recipe_in_transaction(world, request)
+    });
     transaction.finish_named(world, result.is_ok(), "Instantiate recipe");
     result
 }

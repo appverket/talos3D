@@ -639,6 +639,38 @@ pub fn flush_queued_commands(world: &mut World) {
     super::history::apply_pending_history_commands(world);
 }
 
+/// Flush queued commands and fail when history refused any of them.
+///
+/// Callers that report ids for what they queued use this so a refusal (Draft
+/// policy, semantic kernel, constraint) is never reported as success. A refused
+/// command group applied nothing, so the error is the whole story.
+pub fn flush_queued_commands_checked(world: &mut World) -> Result<(), String> {
+    use crate::plugins::history::SemanticEnforcement;
+    let seen = world
+        .get_resource::<SemanticEnforcement>()
+        .map_or(0, |enforcement| enforcement.refusals.len());
+    flush_queued_commands(world);
+    let refusals: Vec<String> = world
+        .get_resource::<SemanticEnforcement>()
+        .map(|enforcement| {
+            enforcement
+                .refusals
+                .iter()
+                .skip(seen)
+                .map(crate::semantics::Refusal::summary)
+                .collect()
+        })
+        .unwrap_or_default();
+    if refusals.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Operation refused before any change was committed: {}",
+            refusals.join("; ")
+        ))
+    }
+}
+
 pub(crate) fn queue_command_events(world: &mut World) {
     queue_begin_command_groups(world);
     queue_create_entity_commands(world);
@@ -797,6 +829,42 @@ pub fn enqueue_create_world_entity(world: &mut World, snapshot: BoxedEntity) {
     enqueue_create_entity_in_frame(world, snapshot, false);
 }
 
+/// Record a refused creation as a command whose preflight refuses.
+///
+/// A refused creation must never vanish quietly: inside an enclosing command
+/// group it rejects the whole group before anything applies, and on its own it
+/// records the refusal for the caller. Either way the History revision is
+/// untouched and the caller can read why.
+fn enqueue_refused_creation(world: &mut World, reason: String) {
+    world
+        .resource_mut::<PendingCommandQueue>()
+        .push_command(Box::new(RefusedCreationHistoryCommand { reason }));
+}
+
+struct RefusedCreationHistoryCommand {
+    reason: String,
+}
+
+impl EditorCommand for RefusedCreationHistoryCommand {
+    fn label(&self) -> &'static str {
+        "Create"
+    }
+
+    fn preflight(&self, _world: &World) -> Option<crate::semantics::Refusal> {
+        Some(crate::semantics::Refusal {
+            violated: None,
+            reason: self.reason.clone(),
+            observed: "creation refused".into(),
+            repair: "Use the active Draft policy's typed intents, or leave the Draft.".into(),
+            contrasts: Vec::new(),
+        })
+    }
+
+    fn apply(&mut self, _world: &mut World) {}
+
+    fn undo(&mut self, _world: &mut World) {}
+}
+
 fn enqueue_create_entity_in_frame(world: &mut World, snapshot: BoxedEntity, local: bool) {
     // The edit-context resource is absent in minimal worlds (e.g. unit tests that
     // don't add the selection plugin); treat that as "at root" (identity frame).
@@ -818,12 +886,21 @@ fn enqueue_create_entity_in_frame(world: &mut World, snapshot: BoxedEntity, loca
                 // Refuse explicitly rather than create an entity whose
                 // orientation silently ignores the authoring frame.
                 warn!("refused to create entity in rotated authoring frame: {error}");
+                enqueue_refused_creation(world, error.to_string());
                 return;
             }
         }
     };
     if let Some(refusal) = crate::plugins::drafting::refuse_generic_creation(world, &snapshot) {
         crate::plugins::drafting::report_creation_refusal(world, &refusal);
+        enqueue_refused_creation(
+            world,
+            format!(
+                "{} {}",
+                refusal.message,
+                serde_json::to_string(&refusal).unwrap_or_default()
+            ),
+        );
         return;
     }
     let new_id = snapshot.element_id();
