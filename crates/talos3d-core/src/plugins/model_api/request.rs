@@ -426,6 +426,16 @@ pub(super) enum ModelApiRequest {
         scale_denominator: Option<f32>,
         response: oneshot::Sender<ApiResult<String>>,
     },
+    /// Receipt (bytes, digest, content summary) of an export just produced.
+    DrawingExportReceipt {
+        path: String,
+        response: oneshot::Sender<ApiResult<Option<Value>>>,
+    },
+    /// Read-only inspection of an export this session wrote.
+    InspectDrawingExport {
+        path: String,
+        response: oneshot::Sender<ApiResult<Value>>,
+    },
     PlaceSheetDimension {
         request: PlaceSheetDimensionRequest,
         response: oneshot::Sender<ApiResult<u64>>,
@@ -1943,6 +1953,19 @@ pub(super) fn handle_model_api_request(world: &mut World, request: ModelApiReque
                 &path,
                 scale_denominator,
             ));
+        }
+        ModelApiRequest::DrawingExportReceipt { path, response } => {
+            let _ = response.send(Ok(
+                crate::plugins::drafting_sheet::export_receipt::receipt_for_export(world, &path),
+            ));
+        }
+        ModelApiRequest::InspectDrawingExport { path, response } => {
+            let _ = response.send(
+                crate::plugins::drafting_sheet::export_receipt::inspect_registered_export(
+                    world, &path,
+                )
+                .map_err(|error| error.to_string()),
+            );
         }
         ModelApiRequest::PlaceSheetDimension { request, response } => {
             let _ = response.send(handle_place_sheet_dimension(world, request));

@@ -49,6 +49,7 @@ pub struct DrawingExportPlugin;
 impl Plugin for DrawingExportPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ViewportExportState>()
+            .init_resource::<crate::plugins::drafting_sheet::export_receipt::DrawingExportRegistry>()
             .init_resource::<PrimaryWindowPresentation>()
             .add_systems(Update, track_primary_window_presentation)
             .add_systems(
@@ -1411,8 +1412,17 @@ fn run_export_command(
         },
     };
     set_export_feedback(world, &path);
+    let mut output = serde_json::json!({ "path": path.to_string_lossy() });
+    // Sheet exports are verifiable immediately; the viewport raster fallback is
+    // written asynchronously and is receipted when the file exists.
+    if let Some(receipt) = crate::plugins::drafting_sheet::export_receipt::receipt_for_export(
+        world,
+        &path.to_string_lossy(),
+    ) {
+        output["receipt"] = receipt;
+    }
     Ok(CommandResult {
-        output: Some(serde_json::json!({ "path": path.to_string_lossy() })),
+        output: Some(output),
         ..CommandResult::empty()
     })
 }
@@ -1835,5 +1845,33 @@ mod tests {
             offscreen_screenshot_size(Some(capture)),
             UVec2::new(812, 457)
         );
+    }
+
+    #[test]
+    fn export_command_returns_a_verifiable_receipt() {
+        use crate::plugins::drafting_sheet::export_receipt::test_support::mixed_draft_world;
+
+        let mut world = mixed_draft_world();
+        let dir = std::env::temp_dir().join(format!("talos-export-{}", std::process::id()));
+        let path = dir.join("cmd.svg");
+        let result = run_export_command(
+            &mut world,
+            &serde_json::json!({ "path": path.to_string_lossy() }),
+            Some(ViewportExportFormat::Svg),
+        )
+        .expect("export command");
+        let output = result.output.expect("output");
+        let receipt = &output["receipt"];
+        assert_eq!(receipt["format"], "svg");
+        assert_eq!(
+            receipt["bytes"].as_u64(),
+            Some(std::fs::metadata(&path).expect("file").len())
+        );
+        assert!(receipt["digest"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("blake3:"));
+        assert_eq!(receipt["summary"]["projection"]["annotation_count"], 2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

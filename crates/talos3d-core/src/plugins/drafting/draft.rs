@@ -112,6 +112,20 @@ pub struct DraftNode {
     pub policy: Option<super::policy::DraftPolicyBinding>,
 }
 
+/// The plane a new Draft rests on, and the view Drafting snaps to when it is
+/// entered before any Draft exists: a camera-aligned top (plan) view. The
+/// normal is the camera's view direction, so it points down (-Y) while the
+/// camera looks down from +Y.
+#[must_use]
+pub fn default_plan_plane() -> DraftPlane {
+    DraftPlane {
+        origin: Vec3::ZERO,
+        normal: Vec3::NEG_Y,
+        tangent: Vec3::X,
+        bitangent: Vec3::NEG_Z,
+    }
+}
+
 impl DraftNode {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -120,12 +134,7 @@ impl DraftNode {
             // forward/view direction, while +X/+Y are tangent/bitangent.
             // This remains the same DrawingPlane frame used by tools; it is
             // intentionally not the upward extrusion normal of `ground()`.
-            plane: DraftPlane {
-                origin: Vec3::ZERO,
-                normal: Vec3::NEG_Y,
-                tangent: Vec3::X,
-                bitangent: Vec3::NEG_Z,
-            },
+            plane: default_plan_plane(),
             layout: DraftLayout::default(),
             defaults: DraftDefaults::default(),
             members: Vec::new(),
@@ -934,7 +943,41 @@ pub fn inspect_active_draft(world: &World) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn inspect_snapshot(world: &World, snapshot: &DraftSnapshot) -> Value {
+/// Per-scope and per-authored-type counts of resolved Draft members. Shared by
+/// `drafting.inspect_drafts` and the drawing-export content summary, so an
+/// agent can compare the two without translating vocabularies.
+fn member_counts(members: &[Value]) -> Value {
+    let mut by_type = std::collections::BTreeMap::<String, usize>::new();
+    let (mut model_3d, mut annotation_2d) = (0usize, 0usize);
+    for member in members.iter().filter(|m| m["status"] == "resolved") {
+        match member["scope"].as_str() {
+            Some("authored_model_3d") => model_3d += 1,
+            Some("drawing_annotation_2d") => annotation_2d += 1,
+            _ => {}
+        }
+        if let Some(type_name) = member["type_name"].as_str() {
+            *by_type.entry(type_name.to_string()).or_default() += 1;
+        }
+    }
+    json!({"model_3d": model_3d, "annotation_2d": annotation_2d, "by_type": by_type})
+}
+
+/// The Draft plane in viewer terms. `plane.normal` is the camera's view
+/// direction (the camera sits at `origin - normal * d` and looks along it), so
+/// it points away from the viewer, into the sheet. `toward_viewer` is its
+/// negation, the direction a solid grows out of the sheet.
+fn plane_view(plane: &DraftPlane) -> Value {
+    let v = |p: Vec3| json!([p.x, p.y, p.z]);
+    json!({
+        "convention": "plane.normal is the view direction (away from the viewer); toward_viewer = -normal",
+        "view_direction": v(plane.normal),
+        "toward_viewer": v(-plane.normal),
+        "screen_right": v(plane.tangent),
+        "screen_up": v(plane.bitangent),
+    })
+}
+
+pub(crate) fn inspect_snapshot(world: &World, snapshot: &DraftSnapshot) -> Value {
     let registry = world.get_resource::<CapabilityRegistry>();
     let members = snapshot
         .node
@@ -972,8 +1015,10 @@ fn inspect_snapshot(world: &World, snapshot: &DraftSnapshot) -> Value {
         "draft_id": snapshot.element_id.0,
         "name": snapshot.node.name,
         "plane": snapshot.node.plane,
+        "plane_view": plane_view(&snapshot.node.plane),
         "layout": snapshot.node.layout,
         "defaults": snapshot.node.defaults,
+        "member_counts": member_counts(&members),
         "members": members,
         "member_count": snapshot.node.members.len(),
         "stale_member_count": stale_count,

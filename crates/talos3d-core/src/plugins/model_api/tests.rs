@@ -6440,9 +6440,11 @@ fn drawing_result_returns_browser_bytes_without_a_filesystem_path() {
     use base64::Engine as _;
     let bytes = b"%PDF-1.4\nfixture";
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-    let result =
-        super::server::drawing_export_tool_result(format!("data:application/pdf;base64,{data}"))
-            .unwrap();
+    let result = super::server::drawing_export_tool_result(
+        format!("data:application/pdf;base64,{data}"),
+        None,
+    )
+    .unwrap();
     let encoded = serde_json::to_value(result).unwrap();
     let payload: serde_json::Value =
         serde_json::from_str(encoded["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -6455,7 +6457,7 @@ fn drawing_result_returns_browser_bytes_without_a_filesystem_path() {
             .unwrap(),
         bytes
     );
-    let native = super::server::drawing_export_tool_result("drawing.pdf".into()).unwrap();
+    let native = super::server::drawing_export_tool_result("drawing.pdf".into(), None).unwrap();
     let encoded = serde_json::to_value(native).unwrap();
     let payload: serde_json::Value =
         serde_json::from_str(encoded["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -16250,6 +16252,9 @@ mod curation;
 
 #[cfg(feature = "model-api")]
 mod guidance_relevance;
+
+#[cfg(feature = "model-api")]
+mod drafting_gaps;
 
 #[cfg(feature = "model-api")]
 #[tokio::test]

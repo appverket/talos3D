@@ -1,0 +1,82 @@
+//! Compiled, domain-neutral MCP guidance for the Drafting workspace.
+//!
+//! This is meta knowledge: how to operate Talos's own drafting tools. It is
+//! served through the ordinary guidance-card path (`get_guidance_card`,
+//! `list_guidance_cards`, the agent guidance packet's required/optional
+//! manifest, the capability snapshot and `search_corpus_knowledge`), so a
+//! production agent needs no source checkout. Domain drafting intents belong
+//! to domain packs' own cards, which are discovered with `list_guidance_cards`.
+
+use bevy::prelude::*;
+
+use crate::plugins::authoring_guidance::{GuidanceCardInfo, GuidanceCardRegistry};
+
+/// Id of the core Drafting guidance card.
+pub const DRAFTING_GUIDANCE_CARD_ID: &str = "dkg.drafting.workspace";
+
+const BODY: &str = r#"Drafting is one workspace over durable Drafts. Operate it only through the tools named here; list_commands gives each command's parameter schema.
+
+ENTER / EXIT
+- invoke_command drafting.toggle {"enabled": true} enters; {"enabled": false} exits. Both are idempotent. drafting.inspect reports the authoritative state (active, projection, surface, active_draft, authoring frame, drawing_scene counters).
+- Entering saves the camera, render settings, compass, annotation visibility and drawing plane, then shows an orthographic black-on-white view. Exiting restores every one of them exactly. There is no second modal state: tools, undo and save work as in 3D.
+- With no Draft yet, entry snaps once to the default plan view (looking down, camera at +Y). Nothing constrains the camera afterwards until a Draft is created or selected; then the camera aligns to that Draft's plane and set_camera cannot leave it.
+
+DRAFTS AND MEMBERSHIP
+- A Draft is a durable container: a plane, a paper layout (scale, paper size, margin) and a list of referenced member ids. It owns no geometry. drafting.create_draft creates and selects one; drafting.select_draft {draft_id} switches; drafting.update_membership {member_ids, mode: add|remove|replace, draft_id?} edits membership.
+- drafting.inspect_drafts lists all Drafts with resolved members. Each member is scope authored_model_3d or drawing_annotation_2d; stale_member_count must be 0. member_counts gives model_3d, annotation_2d and by_type counts: the vocabulary export receipts use.
+- While Drafting is active, new 3D entities and 2D annotations join the active Draft in the same undo step. Model-bearing gestures may go through a Draft policy: drafting.list_model_intents, drafting.preview_model_request, then apply_edit_plan.
+- Plane convention: plane.normal is the VIEW direction, pointing away from the viewer into the sheet. For the default plan Draft the normal is [0,-1,0] because the camera looks down from +Y. plane_view in the inspect output states it explicitly: toward_viewer = -normal, screen_right = tangent, screen_up = bitangent.
+
+2D ANNOTATIONS
+- drafting.create_line {a,b}, drafting.create_rectangle {a,b}, drafting.create_circle {center,radius}, drafting.create_polyline {points,closed}, drafting.create_text {anchor,content}. Coordinates are 2D in the active Draft plane (screen right, screen up), in model units. Dimensions: place_dimension_line, place_dimension_between_handles. Dimension style presets: drafting.set_preset_*.
+- Each creation is one atomic undo step. core.undo and core.redo return the label of the command undone or redone, changed, and the new model_revision.
+
+3D IN A DRAFT
+- Members that are 3D entities project through the same DrawingScene used for the live view and every export: visible edges, section cuts and hatches. Only members of the active Draft are projected. The live view and exports are not separate pipelines.
+- create_box and friends accept semantic.parameters.label; list_entities, get_entity_details and the outliner show that label instead of the geometric fallback.
+
+EXPORT AND VERIFY
+- export_drawing {path} (extension svg, pdf, dxf, png) and export_drafting_sheet {path, scale_denominator?} write from the active orthographic view. Perspective views are refused. core.export_drawing_* commands do the same.
+- Every native export returns a receipt: bytes, a blake3 digest of the written bytes, and a summary computed from the generated output: projected_line_count, text_count, annotation_counts_by_kind, model_member_count, layers, sheet_mm, scale_denominator, and the Draft's member counts. output holds counts parsed back out of the file itself.
+- Verify: inspect_drawing_export {path} returns the same receipt and whether the file on disk still matches it. It only answers for files this session exported; other paths are refused and contents are never returned. Compare summary.draft_member_counts and annotation_counts_by_kind with drafting.inspect_drafts, and check output.well_formed is true. A count mismatch or a mismatched digest is a defect to report, not to explain away.
+- For live/export parity also take_screenshot in Drafting: the live view is black linework on white.
+
+SAVE / RELOAD
+- Drafts, membership and annotations are authored data and persist with the document; the Drafting workspace itself is session state. A document saved inside Drafting stores the camera Drafting will restore on exit. After reload run drafting.inspect_drafts again to compare membership and counts.
+
+CAMERA AND RENDERER RESTORE
+- Before entering, record get_camera and get_render_settings. After drafting.toggle {"enabled": false}, read both again; they must equal the recorded values exactly. Report any difference.
+
+Domain packs add their own drafting intents in separate cards: call list_guidance_cards with task "drafting" and follow those for domain meaning. Do not copy them from here."#;
+
+fn drafting_cards() -> Vec<GuidanceCardInfo> {
+    vec![GuidanceCardInfo {
+        id: DRAFTING_GUIDANCE_CARD_ID.into(),
+        title: "Drafting: Mixed 2D/3D Drawings, Export And Verification".into(),
+        task_tags: [
+            "drafting", "draft", "drawing", "annotation", "export", "sheet", "pdf", "svg", "dxf",
+            "dimension",
+        ]
+        .map(String::from)
+        .to_vec(),
+        summary: "Enter and exit Drafting, create Drafts and membership, add 2D annotations next to 3D members, export PDF/SVG/DXF with verifiable receipts, save/reload and restore camera and renderer exactly.".into(),
+        referenced_tool_ids: [
+            "invoke_command", "list_commands", "export_drawing", "export_drafting_sheet",
+            "inspect_drawing_export", "take_screenshot", "get_camera", "get_render_settings",
+            "list_guidance_cards",
+        ]
+        .map(String::from)
+        .to_vec(),
+        body_markdown: Some(BODY.into()),
+        ..GuidanceCardInfo::default()
+    }]
+}
+
+/// Register the Drafting guidance card with the shared card registry.
+pub fn register_guidance(app: &mut App) {
+    app.init_resource::<GuidanceCardRegistry>();
+    let mut registry = app.world_mut().resource_mut::<GuidanceCardRegistry>();
+    for card in drafting_cards() {
+        registry.insert_if_absent(card);
+    }
+}

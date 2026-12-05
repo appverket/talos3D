@@ -156,6 +156,21 @@ pub struct History {
     /// become accidentally current again.
     model_revision: u64,
     document_id: String,
+    /// What the most recent undo/redo action did, so callers that queue the
+    /// action can report its label instead of an empty result.
+    last_outcome: Option<HistoryOutcome>,
+}
+
+/// The observable result of one undo or redo action.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct HistoryOutcome {
+    /// `"undo"` or `"redo"`.
+    pub action: &'static str,
+    /// Label of the command that was undone or redone; `None` when the
+    /// action did nothing.
+    pub label: Option<String>,
+    /// Why nothing changed (`nothing_to_undo`, `nothing_to_redo`, or a refusal).
+    pub reason: Option<&'static str>,
 }
 
 impl Default for History {
@@ -166,6 +181,7 @@ impl Default for History {
             save_point: None,
             model_revision: 0,
             document_id: uuid::Uuid::new_v4().to_string(),
+            last_outcome: None,
         }
     }
 }
@@ -183,6 +199,11 @@ impl History {
 
     pub fn model_revision(&self) -> u64 {
         self.model_revision
+    }
+
+    /// Take the outcome of the most recent undo/redo action, if any.
+    pub fn take_last_outcome(&mut self) -> Option<HistoryOutcome> {
+        self.last_outcome.take()
     }
 
     pub fn revision_token(&self) -> ModelRevision {
@@ -266,6 +287,7 @@ impl HistoryTransaction {
             save_point: None,
             model_revision: previous.model_revision,
             document_id: previous.document_id.clone(),
+            last_outcome: None,
         };
         // Preserve a save point on another branch of history on abort; a
         // successful edit invalidates it when that saved future is discarded.
@@ -303,6 +325,7 @@ impl HistoryTransaction {
             save_point: None,
             model_revision: working.model_revision,
             document_id: self.previous.document_id.clone(),
+            last_outcome: None,
         });
         let had_effects = !working.undo_stack.is_empty();
         if accept && had_effects {
@@ -561,15 +584,26 @@ fn undo_last_command(world: &mut World) {
         let mut history = world.resource_mut::<History>();
         history.undo_stack.pop()
     }) else {
+        world.resource_mut::<History>().last_outcome = Some(HistoryOutcome {
+            action: "undo",
+            label: None,
+            reason: Some("nothing_to_undo"),
+        });
         return;
     };
 
-    let message = format!("Undo: {}", command.label());
+    let label = command.label().to_string();
+    let message = format!("Undo: {label}");
     command.undo(world);
 
     let mut history = world.resource_mut::<History>();
     history.redo_stack.push(command);
     history.model_revision = history.model_revision.saturating_add(1);
+    history.last_outcome = Some(HistoryOutcome {
+        action: "undo",
+        label: Some(label),
+        reason: None,
+    });
     set_feedback(world, message);
 }
 
@@ -578,20 +612,38 @@ fn redo_last_command(world: &mut World) {
         let mut history = world.resource_mut::<History>();
         history.redo_stack.pop()
     }) else {
+        world.resource_mut::<History>().last_outcome = Some(HistoryOutcome {
+            action: "redo",
+            label: None,
+            reason: Some("nothing_to_redo"),
+        });
         return;
     };
 
     if let Some(refusal) = command.redo_preflight(world) {
+        let label = command.label().to_string();
         record_refusals(world, command.label(), vec![refusal]);
-        world.resource_mut::<History>().redo_stack.push(command);
+        let mut history = world.resource_mut::<History>();
+        history.redo_stack.push(command);
+        history.last_outcome = Some(HistoryOutcome {
+            action: "redo",
+            label: Some(label),
+            reason: Some("refused"),
+        });
         return;
     }
-    let message = format!("Redo: {}", command.label());
+    let label = command.label().to_string();
+    let message = format!("Redo: {label}");
     command.redo(world);
 
     let mut history = world.resource_mut::<History>();
     history.undo_stack.push(command);
     history.model_revision = history.model_revision.saturating_add(1);
+    history.last_outcome = Some(HistoryOutcome {
+        action: "redo",
+        label: Some(label),
+        reason: None,
+    });
     set_feedback(world, message);
 }
 

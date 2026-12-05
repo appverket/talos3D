@@ -335,6 +335,7 @@ fn apply_active_invariants(world: &mut World) {
     }
     apply_active_draft_plane(world);
     apply_active_draft_camera(world);
+    snap_to_default_plan_without_draft(world);
 }
 
 /// Copy the selected durable Draft plane into the canonical interactive tool
@@ -376,6 +377,21 @@ pub(crate) fn apply_active_draft_camera(world: &mut World) {
         return;
     };
     align_camera_to_draft_plane(orbit, transform, projection, &snapshot.node.plane);
+}
+
+/// Entering Drafting before any Draft exists snaps once to the default plan
+/// view instead of keeping the 3D angle. Only entry does this: with no Draft
+/// selected nothing constrains the camera afterwards, so `set_camera` and
+/// orbit gestures stay free until a Draft is created or selected.
+fn snap_to_default_plan_without_draft(world: &mut World) {
+    if super::draft::active_draft_snapshot(world).is_some() {
+        return;
+    }
+    let plane = super::draft::default_plan_plane();
+    let mut query = world.query::<(&mut OrbitCamera, &mut Transform, &mut Projection)>();
+    if let Some((orbit, transform, projection)) = query.iter_mut(world).next() {
+        align_camera_to_draft_plane(orbit, transform, projection, &plane);
+    }
 }
 
 fn align_camera_to_draft_plane(
@@ -669,5 +685,52 @@ mod tests {
             .unwrap();
         assert_eq!(active["active"], true);
         assert_eq!(active["drawing_scene"]["rebuild_count"], 0);
+    }
+
+    #[test]
+    fn entering_before_any_draft_snaps_to_the_default_plan_view_and_exit_restores() {
+        let mut app = test_app();
+        {
+            let mut query = app.world_mut().query::<&mut OrbitCamera>();
+            let mut orbit = query.single_mut(app.world_mut()).expect("orbit camera");
+            orbit.yaw = 0.8;
+            orbit.pitch = -0.5;
+        }
+        execute_toggle_drafting_workspace(app.world_mut(), &json!({"enabled": true})).unwrap();
+        let mut query = app.world_mut().query::<&Transform>();
+        let camera = query.single(app.world()).expect("camera");
+        let plan = super::super::draft::default_plan_plane();
+        assert!(
+            (camera.rotation * Vec3::NEG_Z).dot(plan.normal) > 0.9999,
+            "camera looks along the plan normal (down)"
+        );
+        assert!(camera.translation.y > 0.0, "camera sits above the model");
+
+        execute_toggle_drafting_workspace(app.world_mut(), &json!({"enabled": false})).unwrap();
+        let mut query = app.world_mut().query::<&OrbitCamera>();
+        let orbit = query.single(app.world()).expect("orbit");
+        assert!((orbit.yaw - 0.8).abs() < 1e-6 && (orbit.pitch + 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn inspect_states_the_plane_normal_is_the_view_direction() {
+        let mut app = test_app();
+        app.world_mut()
+            .spawn((ElementId(7), super::super::draft::DraftNode::new("Plan")));
+        execute_toggle_drafting_workspace(app.world_mut(), &json!({"enabled": true})).unwrap();
+        let state = execute_inspect_drafting_workspace(app.world_mut(), &Value::Null)
+            .unwrap()
+            .output
+            .unwrap();
+        let plane = &state["active_draft"]["plane"];
+        let view = &state["active_draft"]["plane_view"];
+        assert_eq!(plane["normal"], json!([0.0, -1.0, 0.0]));
+        assert_eq!(view["view_direction"], plane["normal"]);
+        assert_eq!(view["toward_viewer"], json!([0.0, 1.0, 0.0]));
+        // The camera really is on the toward_viewer side, looking along the normal.
+        let mut query = app.world_mut().query::<&Transform>();
+        let camera = query.single(app.world()).expect("camera");
+        assert!(camera.translation.y > 0.0);
+        assert!((camera.rotation * Vec3::NEG_Z).dot(Vec3::NEG_Y) > 0.9999);
     }
 }

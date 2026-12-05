@@ -35,6 +35,7 @@ pub mod draft;
 pub mod export_dxf;
 pub mod export_svg;
 pub mod format;
+pub mod guidance;
 pub mod kind;
 pub mod model_tool;
 pub mod plugin;

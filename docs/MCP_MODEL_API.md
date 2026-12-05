@@ -1657,6 +1657,26 @@ Decode the returned bytes to obtain the PDF/SVG/DXF/PNG. The view must be
 orthographic. Browser menu export downloads the generated file without a native
 filesystem or save dialog. PDF menu export retains the Drafting-mode requirement.
 
+Native drawing exports (`export_drawing`, `export_drafting_sheet`, and the
+`core.export_drawing_*` commands) return a receipt beside `path`: `bytes`, a
+`digest` (`blake3:<hex>` of the bytes written) and a `summary` computed from the
+generated output: `projection` (projected line count, text count, annotation
+counts by authored kind, model-member count), `draft_member_counts` (the same
+vocabulary as `drafting.inspect_drafts` `member_counts`), `layers`, `sheet_mm`,
+`scale_denominator`, and `output` (counts parsed back out of the file itself).
+`inspect_drawing_export {path}` returns the same receipt and whether the file on
+disk still matches it. It is read-only and only answers for files this session
+exported (a bounded registry); any other path is refused and file contents are
+never returned. Summaries are computed once per export, not per frame.
+
+`core.undo` and `core.redo` return `action`, `changed`, the `label` of the
+command undone or redone, the new `model_revision` and `undo_available` /
+`redo_available`. A Draft's `plane.normal` is the camera view direction (away
+from the viewer); inspect output adds `plane_view` with `toward_viewer`.
+`semantic.parameters.label` on an entity is the label shown by `list_entities`,
+`get_entity_details`, group listings and the outliner. The core guidance card
+`dkg.drafting.workspace` documents the Drafting workflow.
+
 Section visibility culls only meshes whose transformed Bevy bounds lie entirely
 on the hidden side. Crossing meshes remain available to the canonical
 DrawingScene section projector. Updating or disabling a section does not unhide

@@ -556,6 +556,7 @@ pub(super) const TOOL_CATEGORIES: &[(&str, ToolCategory)] = &[
     ("place_sheet_dimension", ToolCategory::Drafting2d),
     ("export_drafting_sheet", ToolCategory::Drafting2d),
     ("export_drawing", ToolCategory::Drafting2d),
+    ("inspect_drawing_export", ToolCategory::Drafting2d),
     ("export.fidelity.describe", ToolCategory::Drafting2d),
     // --- UI automation ---
     ("list_toolbars", ToolCategory::UxAutomation),

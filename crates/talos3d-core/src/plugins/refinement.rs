@@ -599,6 +599,32 @@ pub struct SemanticIntent {
     pub source_refs: Vec<SemanticSourceRef>,
 }
 
+impl SemanticIntent {
+    /// Parameter key an author sets (`semantic.parameters.label`) to name an
+    /// entity. It is the single field every label surface reads.
+    pub const LABEL_PARAMETER: &'static str = "label";
+
+    /// The author-set semantic label, trimmed; `None` when absent or blank.
+    #[must_use]
+    pub fn label(&self) -> Option<&str> {
+        self.parameters
+            .get(Self::LABEL_PARAMETER)?
+            .as_str()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+    }
+}
+
+/// The author-set semantic label of an entity, if any. Label surfaces prefer
+/// it over the geometry-derived fallback (for example `Box at (...)`).
+#[must_use]
+pub fn semantic_label_override(entity_ref: &bevy::ecs::world::EntityRef) -> Option<String> {
+    entity_ref
+        .get::<SemanticIntent>()?
+        .label()
+        .map(str::to_owned)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "model-api", derive(schemars::JsonSchema))]
 pub struct UnresolvedDecisionRecord {

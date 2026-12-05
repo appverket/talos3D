@@ -1662,21 +1662,35 @@ impl ModelApiServer {
         }
     }
 
-    async fn request_export_drawing(&self, path: String) -> ApiResult<String> {
+    async fn request_export_drawing(&self, path: String) -> ApiResult<(String, Option<Value>)> {
         let saved_path = self
             .round_trip(|response| ModelApiRequest::ExportDrawing { path, response })
             .await??;
 
         #[cfg(not(target_arch = "wasm32"))]
         wait_for_written_file(&saved_path, &self.sender).await?;
-        Ok(saved_path)
+        let receipt = self.request_drawing_export_receipt(&saved_path).await;
+        Ok((saved_path, receipt))
+    }
+
+    /// Receipt of an export that finished writing. Browser exports (data URLs)
+    /// have no file and no receipt.
+    async fn request_drawing_export_receipt(&self, saved_path: &str) -> Option<Value> {
+        if saved_path.starts_with("data:") {
+            return None;
+        }
+        let path = saved_path.to_string();
+        self.round_trip(|response| ModelApiRequest::DrawingExportReceipt { path, response })
+            .await
+            .ok()?
+            .ok()?
     }
 
     async fn request_export_drafting_sheet(
         &self,
         path: String,
         scale_denominator: Option<f32>,
-    ) -> ApiResult<String> {
+    ) -> ApiResult<(String, Option<Value>)> {
         let saved_path = self
             .round_trip(|response| ModelApiRequest::ExportDraftingSheet {
                 path,
@@ -1687,7 +1701,8 @@ impl ModelApiServer {
 
         #[cfg(not(target_arch = "wasm32"))]
         wait_for_written_file(&saved_path, &self.sender).await?;
-        Ok(saved_path)
+        let receipt = self.request_drawing_export_receipt(&saved_path).await;
+        Ok((saved_path, receipt))
     }
 
     async fn request_place_sheet_dimension(
@@ -3224,7 +3239,10 @@ fn structured_json_tool_result<T: Serialize>(value: T) -> Result<CallToolResult,
 }
 
 #[cfg(feature = "model-api")]
-pub(super) fn drawing_export_tool_result(path: String) -> Result<CallToolResult, McpError> {
+pub(super) fn drawing_export_tool_result(
+    path: String,
+    receipt: Option<serde_json::Value>,
+) -> Result<CallToolResult, McpError> {
     if let Some((mime, data)) = path
         .strip_prefix("data:")
         .and_then(|s| s.split_once(";base64,"))
@@ -3233,7 +3251,10 @@ pub(super) fn drawing_export_tool_result(path: String) -> Result<CallToolResult,
             serde_json::json!({"transport":"browser_memory", "mime_type":mime, "data_base64":data}),
         );
     }
-    json_tool_result(serde_json::json!({"path":path}))
+    // The receipt (bytes, digest, content summary) is flattened beside `path`.
+    let mut payload = receipt.unwrap_or_else(|| serde_json::json!({}));
+    payload["path"] = serde_json::Value::String(path);
+    json_tool_result(payload)
 }
 
 #[cfg(feature = "model-api")]
@@ -4413,6 +4434,14 @@ pub(super) struct SetSurfaceDebugRenderRequest {
 pub(super) struct ExportDrawingRequest {
     /// File path to save the exported drawing. Supports PNG, PDF, SVG, and the `svd` alias.
     #[serde(default = "crate::plugins::drawing_export::default_drawing_export_path")]
+    pub(super) path: String,
+}
+
+#[cfg(feature = "model-api")]
+#[cfg_attr(feature = "model-api", derive(JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct InspectDrawingExportRequest {
+    /// Path returned by a drawing export receipt in this session.
     pub(super) path: String,
 }
 
@@ -8948,32 +8977,49 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "export_drawing",
-        description = "Export the current cropped drawing viewport to PNG, PDF, or SVG. SVG is also accepted via the legacy `svd` file extension alias. Returns the saved path on native; browsers return transport=browser_memory, mime_type and data_base64. Browser drawing exports require an orthographic camera."
+        description = "Export the current cropped drawing viewport to PNG, PDF, or SVG. SVG is also accepted via the legacy `svd` file extension alias. Returns the saved path plus a receipt on native (bytes, blake3 digest, content summary; verify later with inspect_drawing_export); browsers return transport=browser_memory, mime_type and data_base64. Browser drawing exports require an orthographic camera."
     )]
     pub(super) async fn export_drawing_tool(
         &self,
         Parameters(params): Parameters<ExportDrawingRequest>,
     ) -> Result<CallToolResult, McpError> {
-        let path = self
+        let (path, receipt) = self
             .request_export_drawing(params.path)
             .await
             .map_err(|error| McpError::internal_error(error, None))?;
-        drawing_export_tool_result(path)
+        drawing_export_tool_result(path, receipt)
     }
 
     #[tool(
         name = "export_drafting_sheet",
-        description = "Capture the current orthographic camera into a paper-mm DraftingSheet and export it. Extension selects the writer: .svg (paper-mm native), .pdf, .dxf (mm), or .png. Optional `scale_denominator` sets the drawing scale (1:N), defaulting to 1:50. Refuses perspective cameras. Native returns path; browsers return transport=browser_memory, mime_type and data_base64."
+        description = "Capture the current orthographic camera into a paper-mm DraftingSheet and export it. Extension selects the writer: .svg (paper-mm native), .pdf, .dxf (mm), or .png. Optional `scale_denominator` sets the drawing scale (1:N), defaulting to 1:50. Refuses perspective cameras. Native returns path plus a receipt (bytes, blake3 digest, content summary; see inspect_drawing_export); browsers return transport=browser_memory, mime_type and data_base64."
     )]
     pub(super) async fn export_drafting_sheet_tool(
         &self,
         Parameters(params): Parameters<ExportDraftingSheetRequest>,
     ) -> Result<CallToolResult, McpError> {
-        let path = self
+        let (path, receipt) = self
             .request_export_drafting_sheet(params.path, params.scale_denominator)
             .await
             .map_err(|error| McpError::internal_error(error, None))?;
-        drawing_export_tool_result(path)
+        drawing_export_tool_result(path, receipt)
+    }
+
+    #[tool(
+        name = "inspect_drawing_export",
+        description = "Verify a drawing export this session produced. Returns the export receipt: bytes, blake3 digest, and a content summary computed from the generated output (projected line count, text count, layers, annotation counts by kind, model-member count, sheet size and scale), plus whether the file on disk still matches the receipt. Compare it with drafting.inspect_drafts member_counts. Read-only and restricted to files written by export_drawing, export_drafting_sheet or core.export_drawing_* in this session; any other path is refused and file contents are never returned."
+    )]
+    pub(super) async fn inspect_drawing_export_tool(
+        &self,
+        Parameters(params): Parameters<InspectDrawingExportRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let path = params.path;
+        let receipt = self
+            .round_trip(|response| ModelApiRequest::InspectDrawingExport { path, response })
+            .await
+            .map_err(|error| McpError::internal_error(error.to_string(), None))?
+            .map_err(|error| McpError::invalid_params(error, None))?;
+        json_tool_result(receipt)
     }
 
     #[tool(
@@ -11016,7 +11062,16 @@ reports the active frame. Returns the updated editing context. Call exit_group w
             .as_array_mut()
             .unwrap()
             .extend(local["passages"].as_array().unwrap().iter().cloned());
+        let guidance_cards = local
+            .get("guidance_cards")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        let has_guidance_cards = guidance_cards
+            .as_array()
+            .is_some_and(|cards| !cards.is_empty());
+        result["guidance_cards"] = guidance_cards;
         if available
+            && !has_guidance_cards
             && result["passages"].as_array().is_some_and(Vec::is_empty)
             && result["truncated"] == false
         {

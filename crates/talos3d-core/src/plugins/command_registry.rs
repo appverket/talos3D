@@ -8,7 +8,7 @@ use crate::capability_registry::CapabilityRegistry;
 use crate::plugins::{
     camera::focus_orbit_camera_on_bounds,
     commands::DeleteEntitiesCommand,
-    history::PendingCommandQueue,
+    history::{History, PendingCommandQueue},
     identity::ElementId,
     lighting::scene_light_object_exposed,
     palette::PaletteState,
@@ -1172,9 +1172,39 @@ fn execute_pending_commands(world: &mut World) {
     }
 }
 
+/// Queue an undo or redo, drain the history queue (the same drain the
+/// per-frame system runs, so ordering with already queued commands is
+/// unchanged) and report what it did: the command label and the new revision.
+fn run_history_action(
+    world: &mut World,
+    queue: impl FnOnce(&mut PendingCommandQueue),
+) -> Result<CommandResult, String> {
+    if !world.contains_resource::<History>() {
+        queue(&mut world.resource_mut::<PendingCommandQueue>());
+        return Ok(CommandResult::empty());
+    }
+    world.resource_mut::<History>().take_last_outcome();
+    queue(&mut world.resource_mut::<PendingCommandQueue>());
+    crate::plugins::history::apply_pending_history_commands(world);
+    let mut history = world.resource_mut::<History>();
+    let outcome = history.take_last_outcome();
+    let output = serde_json::json!({
+        "action": outcome.as_ref().map(|o| o.action),
+        "changed": outcome.as_ref().is_some_and(|o| o.label.is_some() && o.reason.is_none()),
+        "label": outcome.as_ref().and_then(|o| o.label.clone()),
+        "reason": outcome.as_ref().and_then(|o| o.reason),
+        "model_revision": history.revision_token(),
+        "undo_available": history.undo_stack_len() > 0,
+        "redo_available": history.redo_stack_len() > 0,
+    });
+    Ok(CommandResult {
+        output: Some(output),
+        ..CommandResult::empty()
+    })
+}
+
 fn execute_undo(world: &mut World, _: &Value) -> Result<CommandResult, String> {
-    world.resource_mut::<PendingCommandQueue>().queue_undo();
-    Ok(CommandResult::empty())
+    run_history_action(world, PendingCommandQueue::queue_undo)
 }
 
 fn execute_select_tool(world: &mut World, _: &Value) -> Result<CommandResult, String> {
@@ -1182,8 +1212,7 @@ fn execute_select_tool(world: &mut World, _: &Value) -> Result<CommandResult, St
 }
 
 fn execute_redo(world: &mut World, _: &Value) -> Result<CommandResult, String> {
-    world.resource_mut::<PendingCommandQueue>().queue_redo();
-    Ok(CommandResult::empty())
+    run_history_action(world, PendingCommandQueue::queue_redo)
 }
 
 fn execute_delete(world: &mut World, _: &Value) -> Result<CommandResult, String> {

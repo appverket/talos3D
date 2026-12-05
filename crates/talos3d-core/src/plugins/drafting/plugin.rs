@@ -54,6 +54,7 @@ struct DraftingAnnotationSyncState {
 
 impl Plugin for DraftingPlugin {
     fn build(&self, app: &mut App) {
+        super::guidance::register_guidance(app);
         app.init_resource::<DimensionStyleRegistry>()
             .init_resource::<DraftingVisibility>()
             .init_resource::<super::workspace::DraftingWorkspaceState>()

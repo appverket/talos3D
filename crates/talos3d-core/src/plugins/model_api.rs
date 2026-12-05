@@ -573,7 +573,8 @@ pub fn list_entities(world: &World) -> Vec<EntityEntry> {
         entries.push(EntityEntry {
             element_id: snapshot.element_id().0,
             entity_type: snapshot.type_name().to_string(),
-            label: snapshot.label(),
+            label: crate::plugins::refinement::semantic_label_override(&entity_ref)
+                .unwrap_or_else(|| snapshot.label()),
         });
     }
 
@@ -651,7 +652,10 @@ fn entity_details_from_snapshot(world: &World, snapshot: &BoxedEntity) -> Entity
     EntityDetails {
         element_id: snapshot.element_id().0,
         entity_type: snapshot.type_name().to_string(),
-        label: snapshot.label(),
+        label: entity
+            .as_ref()
+            .and_then(crate::plugins::refinement::semantic_label_override)
+            .unwrap_or_else(|| snapshot.label()),
         snapshot: snapshot.to_json(),
         geometry_semantics: geometry_semantics_for_snapshot(world, snapshot),
         semantic: semantic_details_for_entity(world, snapshot.element_id()),
@@ -968,7 +972,8 @@ fn handle_list_group_members(
             Some(GroupMemberEntry {
                 element_id: member_id.0,
                 entity_type: snapshot.type_name().to_string(),
-                label: snapshot.label(),
+                label: crate::plugins::refinement::semantic_label_override(&entity_ref)
+                    .unwrap_or_else(|| snapshot.label()),
                 is_group: entity_ref.get::<GroupMembers>().is_some(),
             })
         })
@@ -19124,8 +19129,9 @@ fn handle_search_local_corpus_passages(world: &World, query: &str) -> serde_json
         .filter(|t| !t.is_empty())
         .collect();
     if terms.is_empty() {
-        return serde_json::json!({"passages":[],"truncated":false});
+        return serde_json::json!({"passages":[],"guidance_cards":[],"truncated":false});
     }
+    let guidance_cards = search_guidance_cards(world, &terms);
     let mut hits = Vec::new();
     if let Some(registry) =
         world.get_resource::<crate::plugins::corpus_gap::CorpusPassageRegistry>()
@@ -19155,7 +19161,54 @@ fn handle_search_local_corpus_passages(world: &World, query: &str) -> serde_json
     hits.sort_by(|a, b| a["passage_ref"].as_str().cmp(&b["passage_ref"].as_str()));
     let truncated = hits.len() > 32;
     hits.truncate(32);
-    serde_json::json!({"passages":hits,"truncated":truncated})
+    serde_json::json!({"passages":hits,"guidance_cards":guidance_cards,"truncated":truncated})
+}
+
+/// Compiled meta-guidance (how to use Talos's own tools) matching every
+/// meaningful query term. These are served by `get_guidance_card`; they are
+/// operating procedure, not reference passages, so they are reported beside
+/// the passages and never count as missing reference coverage.
+#[cfg(feature = "model-api")]
+fn search_guidance_cards(world: &World, terms: &[&str]) -> Vec<serde_json::Value> {
+    const FILLER: [&str; 12] = [
+        "the", "how", "and", "for", "with", "use", "can", "into", "does", "what", "when", "using",
+    ];
+    let meaningful: Vec<&str> = terms
+        .iter()
+        .copied()
+        .filter(|term| term.len() >= 3 && !FILLER.contains(term))
+        .collect();
+    if meaningful.is_empty() {
+        return Vec::new();
+    }
+    let mut hits: Vec<_> = guidance_cards(world)
+        .into_iter()
+        .filter(|card| {
+            let searchable = format!(
+                "{} {} {} {}",
+                card.id,
+                card.title,
+                card.task_tags.join(" "),
+                card.summary
+            )
+            .to_lowercase();
+            let words: std::collections::BTreeSet<_> = searchable
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|t| !t.is_empty())
+                .collect();
+            meaningful.iter().all(|term| words.contains(term))
+        })
+        .map(|card| {
+            serde_json::json!({
+                "card_id": card.id, "title": card.title, "summary": card.summary,
+                "executable": false, "next_tool": "get_guidance_card",
+                "arguments": {"card_id": card.id},
+            })
+        })
+        .collect();
+    hits.sort_by(|a, b| a["card_id"].as_str().cmp(&b["card_id"].as_str()));
+    hits.truncate(5);
+    hits
 }
 
 #[cfg(feature = "model-api")]

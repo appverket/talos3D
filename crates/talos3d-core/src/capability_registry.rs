@@ -1820,6 +1820,9 @@ impl CapabilityRegistry {
 
     /// Resolve labels with the same primary/derived precedence as snapshots.
     pub fn display_label(&self, entity_ref: &EntityRef, world: &World) -> Option<String> {
+        if let Some(label) = crate::plugins::refinement::semantic_label_override(entity_ref) {
+            return Some(label);
+        }
         let mut derived = None;
         for factory in &self.ordered_factories {
             let Some(label) = factory.display_label(entity_ref, world) else {

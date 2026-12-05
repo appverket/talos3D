@@ -1226,7 +1226,7 @@ pub struct PlaceDimensionLineRequest {
 }
 
 #[cfg_attr(feature = "model-api", derive(JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct CreateBoxRequest {
     #[serde(default, alias = "centre")]
     pub center: Option<[f32; 3]>,
