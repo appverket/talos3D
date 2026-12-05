@@ -252,6 +252,19 @@ neither to inspect selected linked roots and otherwise all linked roots. Each
 result reports whether the external source is `current`, `changed`, or
 `unavailable` relative to the last successfully loaded hash. Use
 `modeling.refresh_linked_models` for the separate mutating lifecycle step.
+
+Linked instances also refresh automatically when their source changed on disk:
+once when a host document is loaded (`load_project`, open, or returning to the
+host after `modeling.open_linked_model` edited and saved the source) and
+periodically while the host is open. Auto-refresh uses the same refresh path as
+`modeling.refresh_linked_models` (source-owned members are replaced; host-owned
+dependents, placement and overrides are preserved) and only touches instances
+whose source hash differs from the loaded hash. The load-time refresh is part of
+loading, so it has no separate undo entry; it marks the host document dirty
+because the in-memory host now differs from its saved file, so the refreshed
+state is persisted only by an explicit save. A load never has unsaved host edits
+to clobber, and a source that cannot be read or parsed is logged and left
+unrefreshed without blocking the load or other links.
 Downstream domain capabilities should resolve their semantics through the
 reported instance root and identity map rather than treating mapped members as
 ordinary host-owned geometry.

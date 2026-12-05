@@ -1160,6 +1160,17 @@ fn load_from_path(world: &mut World, path: &Path) -> Result<(), String> {
     doc_state.mark_saved(path.to_path_buf());
     drop(doc_state);
 
+    // A host opened (or returned to after editing a linked source) must show
+    // the saved source content immediately, not on the next watcher tick or an
+    // explicit refresh. A just-loaded document has no unsaved edits to clobber.
+    let refreshed = crate::plugins::modeling::linked_model::refresh_changed_linked_models(world);
+    if !refreshed.is_empty() {
+        info!(
+            count = refreshed.len(),
+            "Refreshed linked models changed since the host was saved"
+        );
+    }
+
     // Frame what was just opened. Without this the camera keeps whatever pose it
     // had, so opening a project routinely showed an empty grid with the model
     // off the edge of the viewport until the user found Zoom To Extents.
@@ -5551,5 +5562,121 @@ mod tests {
             source_member_snapshot_ref: None,
             source_relation_snapshot_ref: None,
         };
+    }
+
+    #[test]
+    fn load_project_refreshes_linked_source_saved_since_host_was_saved() {
+        use crate::authored_entity::AuthoredEntity;
+        use crate::plugins::storage::{LocalFileBackend, Storage};
+        use crate::plugins::{
+            commands::{ApplyEntityChangesCommand, CreateEntityCommand},
+            modeling::{
+                generic_snapshot::PrimitiveSnapshot,
+                linked_model::{
+                    execute_inspect_linked_models, execute_place_linked_model,
+                    refresh_changed_linked_models,
+                },
+            },
+        };
+
+        fn linked_world() -> World {
+            let mut w = shell_world();
+            w.resource_mut::<CapabilityRegistry>()
+                .register_factory(PrimitiveFactory::<BoxPrimitive>::new());
+            w.resource_mut::<CapabilityRegistry>()
+                .register_factory(crate::plugins::modeling::group::GroupFactory);
+            w.insert_resource(Storage(Box::new(LocalFileBackend)));
+            w.insert_resource(Messages::<CreateEntityCommand>::default());
+            w.insert_resource(Messages::<ApplyEntityChangesCommand>::default());
+            w.resource_mut::<ElementIdAllocator>().set_next(100);
+            w.init_resource::<PropertyEditState>();
+            w.init_resource::<TransformState>();
+            w.init_resource::<Assets<Mesh>>();
+            w.insert_resource(State::new(ActiveTool::Select));
+            w.init_resource::<NextState<ActiveTool>>();
+            w
+        }
+        fn box_at(id: u64, y: f32) -> PrimitiveSnapshot<BoxPrimitive> {
+            PrimitiveSnapshot {
+                element_id: ElementId(id),
+                primitive: BoxPrimitive {
+                    centre: Vec3::new(0.0, y, 0.0),
+                    half_extents: Vec3::splat(0.5),
+                },
+                rotation: ShapeRotation::default(),
+                layer: None,
+                material_assignment: None,
+                opening_context: None,
+                subobject_display_overrides: None,
+            }
+        }
+        fn status(world: &mut World) -> String {
+            let out = execute_inspect_linked_models(world, &serde_json::json!({}))
+                .unwrap()
+                .output
+                .unwrap();
+            assert!(out["count"].as_u64().unwrap() > 0, "no links: {out}");
+            out["relationships"][0]["source_state"]["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+        fn first_box_y(world: &mut World) -> f32 {
+            world
+                .query::<&BoxPrimitive>()
+                .iter(world)
+                .map(|b| b.centre.y)
+                .fold(f32::MIN, f32::max)
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let source_path = dir.path().join("source.talos3d");
+        let host_path = dir.path().join("host.talos3d");
+
+        // Source document v1.
+        let mut source = linked_world();
+        box_at(1, 1.0).apply_to(&mut source);
+        source.resource_mut::<ElementIdAllocator>().set_next(2);
+        save_to_path(&mut source, &source_path).unwrap();
+
+        // Host links the source and is saved.
+        let mut host = linked_world();
+        // Authored ids must not collide with the lighting nodes a freshly
+        // opened document allocates from the default allocator.
+        host.resource_mut::<ElementIdAllocator>().set_next(1000);
+        execute_place_linked_model(
+            &mut host,
+            &serde_json::json!({ "path": source_path.to_string_lossy() }),
+        )
+        .unwrap();
+        save_to_path(&mut host, &host_path).unwrap();
+        assert_eq!(status(&mut host), "current");
+
+        // The source is edited and saved while the host is away.
+        let mut source = linked_world();
+        box_at(1, 7.0).apply_to(&mut source);
+        source.resource_mut::<ElementIdAllocator>().set_next(2);
+        save_to_path(&mut source, &source_path).unwrap();
+
+        // Returning to the host via the ordinary load path reveals the change
+        // with no explicit refresh and without waiting for the watcher.
+        let mut returned = linked_world();
+        load_project_from_path(&mut returned, host_path.clone()).unwrap();
+        assert_eq!(status(&mut returned), "current");
+        assert!(
+            first_box_y(&mut returned) > 6.0,
+            "host shows new source content"
+        );
+        assert!(
+            returned.resource::<DocumentState>().dirty,
+            "refreshed host differs from its file and must be saved explicitly"
+        );
+
+        // A second load of an up-to-date host is a no-op and stays clean.
+        save_to_path(&mut returned, &host_path).unwrap();
+        let mut again = linked_world();
+        load_project_from_path(&mut again, host_path).unwrap();
+        assert!(!again.resource::<DocumentState>().dirty);
+        assert!(refresh_changed_linked_models(&mut again).is_empty());
     }
 }
