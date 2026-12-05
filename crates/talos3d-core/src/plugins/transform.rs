@@ -2205,11 +2205,17 @@ fn move_delta(world: &World, state: &TransformState, numeric_value: Option<f32>)
     let delta = current_cursor - initial_cursor;
     // A free gesture can snap in three dimensions. Preserve the historical
     // horizontal fallback only for a cursor with no inferred target.
-    let constrained_delta = if state.axis == AxisConstraint::None && target.is_some() {
-        delta
-    } else {
-        apply_move_constraint(delta, state.axis)
-    };
+    // In an elevation the ground is edge-on and the drag plane is the view
+    // plane itself; that plane is already the constraint, so keep its vertical.
+    let on_view_plane = state.axis == AxisConstraint::None
+        && current_move_drag_plane_normal(world, state.axis)
+            .is_some_and(|normal| normal != drafting_move_plane_normal(world));
+    let constrained_delta =
+        if state.axis == AxisConstraint::None && (target.is_some() || on_view_plane) {
+            delta
+        } else {
+            apply_move_constraint(delta, state.axis)
+        };
     Some(numeric_value.map_or(constrained_delta, |value| {
         numeric_move_delta(state.axis, constrained_delta, value)
     }))
@@ -2244,14 +2250,31 @@ fn move_drag_plane_normal(preferred: Vec3, view_forward: Vec3, axis: AxisConstra
     }
 }
 
-fn move_cursor_on_drag_plane(world: &World, anchor: Vec3, axis: AxisConstraint) -> Option<Vec3> {
+/// Normal of the plane a Move drag resolves against for the current camera.
+fn current_move_drag_plane_normal(world: &World, axis: AxisConstraint) -> Option<Vec3> {
     let mut camera_query = world.try_query_filtered::<&GlobalTransform, With<OrbitCamera>>()?;
     let camera_transform = camera_query.iter(world).next()?;
-    let normal = move_drag_plane_normal(
+    Some(move_drag_plane_normal(
         drafting_move_plane_normal(world),
         *camera_transform.forward(),
         axis,
-    );
+    ))
+}
+
+/// Cursor on the manipulator drag plane through `anchor`, with no ground hit
+/// required. Shared by transform Move grips and authored handles so an
+/// elevation view (ground edge-on) can still start and drive a drag.
+pub(crate) fn manipulator_cursor_on_drag_plane(
+    world: &World,
+    anchor: Vec3,
+    axis: AxisConstraint,
+) -> Option<Vec3> {
+    let normal = current_move_drag_plane_normal(world, axis)?;
+    cursor_on_parallel_plane(world, anchor, normal)
+}
+
+fn move_cursor_on_drag_plane(world: &World, anchor: Vec3, axis: AxisConstraint) -> Option<Vec3> {
+    let normal = current_move_drag_plane_normal(world, axis)?;
     // Preserve grid snapping for a free drag already on its drawing plane.
     let preferred = drafting_move_plane_normal(world);
     let plane_origin = active_drafting_plane(world).map_or(Vec3::ZERO, |plane| plane.origin);
