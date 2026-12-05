@@ -29,14 +29,18 @@ DRAFTS AND MEMBERSHIP
 
 2D ANNOTATIONS
 - drafting.create_line {a,b}, drafting.create_rectangle {a,b}, drafting.create_circle {center,radius}, drafting.create_polyline {points,closed}, drafting.create_text {anchor,content}. Coordinates are 2D in the active Draft plane (screen right, screen up), in model units. Dimensions: place_dimension_line, place_dimension_between_handles. Dimension style presets: drafting.set_preset_*.
-- Each creation is one atomic undo step. core.undo and core.redo return the label of the command undone or redone, changed, and the new model_revision.
+- Edit an annotation in place with set_property on its element id (one undo step each, persisted with the document). Names per kind: line a, b; rectangle center, size [width, height], rotation_rad; circle center, radius; text anchor, content, rotation_rad; polyline points [[u,v],...], closed. All kinds also take layer, style, visible. Coordinates are plane coordinates [u, v]. get_entity_details lists them as properties.
+- Each creation or edit is one atomic undo step. core.undo and core.redo return the label of the command undone or redone (for example "Move circle" or "Set circle radius"), changed, the new model_revision, and next_undo_label / next_redo_label.
 
 3D IN A DRAFT
 - Members that are 3D entities project through the same DrawingScene used for the live view and every export: visible edges, section cuts and hatches. Only members of the active Draft are projected. The live view and exports are not separate pipelines.
-- create_box and friends accept semantic.parameters.label; list_entities, get_entity_details and the outliner show that label instead of the geometric fallback.
+- create_box and friends accept semantic.parameters.label; list_entities, get_entity_details, ux_observe, the outliner, the viewport labels and the status bar all show that label instead of the geometric fallback.
 
 EXPORT AND VERIFY
-- export_drawing {path} (extension svg, pdf, dxf, png) and export_drafting_sheet {path, scale_denominator?} write from the active orthographic view. Perspective views are refused. core.export_drawing_* commands do the same.
+- Two exports, two page sizes. Both write from the active orthographic view and refuse perspective views.
+  - export_drawing {path} (svg, pdf, dxf, png) is the VIEW export: the page is the drawn content plus margin, so a small drawing gives a small page (for example 172 x 112 mm). core.export_drawing_* commands do the same.
+  - export_drafting_sheet {path, scale_denominator?} (svg, pdf, dxf, png) is the PAPER export: with an active Draft the page is that Draft's paper size (default A4 landscape 297 x 210 mm) with the content centred at the Draft's scale. With no active Draft there is no paper, so it falls back to content plus margin and says so.
+  - summary.page in every receipt states which one was written: extent (view_content or draft_paper), draft_paper_mm, content_mm, content_fits_paper and a plain note. sheet_mm is the size of the page actually written. If content_fits_paper is false the content is clipped by the paper: raise scale_denominator or enlarge the Draft paper.
 - Every native export returns a receipt: bytes, a blake3 digest of the written bytes, and a summary computed from the generated output: projected_line_count, text_count, annotation_counts_by_kind, model_member_count, layers, sheet_mm, scale_denominator, and the Draft's member counts. output holds counts parsed back out of the file itself.
 - Verify: inspect_drawing_export {path} returns the same receipt and whether the file on disk still matches it. It only answers for files this session exported; other paths are refused and contents are never returned. Compare summary.draft_member_counts and annotation_counts_by_kind with drafting.inspect_drafts, and check output.well_formed is true. A count mismatch or a mismatched digest is a defect to report, not to explain away.
 - For live/export parity also take_screenshot in Drafting: the live view is black linework on white.

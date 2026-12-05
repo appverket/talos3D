@@ -38,6 +38,13 @@ pub enum HistorySet {
 
 pub trait EditorCommand: Send + Sync + 'static {
     fn label(&self) -> &'static str;
+
+    /// The label undo, redo and the History UI show. Commands whose meaning
+    /// is only known at runtime (captured edit plans) override this; every
+    /// other command shows its static [`label`](Self::label).
+    fn display_label(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(self.label())
+    }
     fn apply(&mut self, world: &mut World);
     fn undo(&mut self, world: &mut World);
 
@@ -195,6 +202,22 @@ impl History {
 
     pub fn redo_stack_len(&self) -> usize {
         self.redo_stack.len()
+    }
+
+    /// Label of the command `core.undo` would undo next.
+    #[must_use]
+    pub fn next_undo_label(&self) -> Option<String> {
+        self.undo_stack
+            .last()
+            .map(|command| command.display_label().into_owned())
+    }
+
+    /// Label of the command `core.redo` would redo next.
+    #[must_use]
+    pub fn next_redo_label(&self) -> Option<String> {
+        self.redo_stack
+            .last()
+            .map(|command| command.display_label().into_owned())
     }
 
     pub fn model_revision(&self) -> u64 {
@@ -482,7 +505,7 @@ pub(crate) fn apply_pending_history_commands(world: &mut World) {
         // untouched — a refusal must not leave partial state behind.
         match evaluate_command_admissibility(world, command.as_ref()) {
             Verdict::Refuse(refusals) => {
-                record_refusals(world, command.label(), refusals);
+                record_refusals(world, &command.display_label(), refusals);
                 continue;
             }
             Verdict::AdmitWithObligation(obligations) => {
@@ -592,7 +615,7 @@ fn undo_last_command(world: &mut World) {
         return;
     };
 
-    let label = command.label().to_string();
+    let label = command.display_label().into_owned();
     let message = format!("Undo: {label}");
     command.undo(world);
 
@@ -621,8 +644,8 @@ fn redo_last_command(world: &mut World) {
     };
 
     if let Some(refusal) = command.redo_preflight(world) {
-        let label = command.label().to_string();
-        record_refusals(world, command.label(), vec![refusal]);
+        let label = command.display_label().into_owned();
+        record_refusals(world, &command.display_label(), vec![refusal]);
         let mut history = world.resource_mut::<History>();
         history.redo_stack.push(command);
         history.last_outcome = Some(HistoryOutcome {
@@ -632,7 +655,7 @@ fn redo_last_command(world: &mut World) {
         });
         return;
     }
-    let label = command.label().to_string();
+    let label = command.display_label().into_owned();
     let message = format!("Redo: {label}");
     command.redo(world);
 

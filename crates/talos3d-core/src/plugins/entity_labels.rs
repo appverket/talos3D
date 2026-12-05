@@ -24,6 +24,21 @@ pub fn entity_label(world: &World, entity: Entity) -> Option<String> {
     (!label.is_empty()).then_some(label)
 }
 
+/// The display label for an entity whose snapshot is already captured: the
+/// author-set `semantic.parameters.label` when present, else the snapshot's
+/// own geometry-derived label. This is the one resolver for surfaces that hold
+/// a snapshot (`list_entities`, `get_entity_details`, `ux_observe`, group
+/// members); surfaces that only hold an entity use [`entity_label`], which
+/// applies the same precedence through the registry.
+#[must_use]
+pub fn snapshot_label(
+    entity_ref: &EntityRef,
+    snapshot: &crate::authored_entity::BoxedEntity,
+) -> String {
+    crate::plugins::refinement::semantic_label_override(entity_ref)
+        .unwrap_or_else(|| snapshot.label())
+}
+
 /// Build an `ElementId.0` → label map for every authored entity in the world.
 /// Entities without a resolvable label are simply absent from the map; callers
 /// fall back to a synthetic `#id` form.

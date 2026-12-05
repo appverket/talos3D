@@ -790,6 +790,27 @@ fn sync_surface_display_materials(
     }
 }
 
+/// Apply the display-material overrides the current [`RenderSettings`] call for
+/// right now, instead of at the next frame's `Update`.
+///
+/// Entering or leaving Drafting changes the paper-fill setting inside a command.
+/// Without this, a state read taken straight after the command (for example
+/// `drafting.inspect`) still saw the previous frame's overrides. Settling here
+/// makes the command's own report agree with the state it just produced; the
+/// per-frame system then finds nothing left to do.
+pub(crate) fn settle_surface_display_materials(world: &mut World) {
+    use bevy::ecs::system::RunSystemOnce;
+    if !world.contains_resource::<RenderSettings>()
+        || !world.contains_resource::<Assets<StandardMaterial>>()
+        || !world.contains_resource::<SurfaceMaterialOverrideCache>()
+    {
+        return;
+    }
+    if let Err(error) = world.run_system_once(sync_surface_display_materials) {
+        warn!("could not settle surface display materials: {error}");
+    }
+}
+
 fn sync_surface_display_material(
     commands: &mut Commands,
     materials: &mut Assets<StandardMaterial>,
@@ -2461,5 +2482,50 @@ mod tests {
             edge.start_world == Vec3::new(-1.0, -1.0, -1.0)
                 && edge.end_world == Vec3::new(1.0, -1.0, -1.0)
         }));
+    }
+
+    #[test]
+    fn settling_applies_the_restored_surface_state_before_the_next_frame() {
+        let mut app = App::new();
+        app.insert_resource(RenderSettings {
+            paper_fill_enabled: true,
+            ..RenderSettings::default()
+        })
+        .insert_resource(Assets::<StandardMaterial>::default())
+        .init_resource::<SurfaceMaterialOverrideCache>()
+        .add_systems(Update, sync_surface_display_materials);
+        let source = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        app.world_mut().spawn((
+            ElementId(1),
+            Mesh3d(Handle::default()),
+            MeshMaterial3d(source),
+        ));
+        app.update();
+        assert_eq!(
+            drafting_surface_evidence(app.world()).paper_override_count,
+            1
+        );
+
+        // Leaving Drafting restores the setting inside a command, between frames.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .paper_fill_enabled = false;
+        settle_surface_display_materials(app.world_mut());
+        assert_eq!(
+            drafting_surface_evidence(app.world()).paper_override_count,
+            0,
+            "the report taken straight after exit is already settled"
+        );
+        // And entering settles the other way without waiting a frame.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .paper_fill_enabled = true;
+        settle_surface_display_materials(app.world_mut());
+        let evidence = drafting_surface_evidence(app.world());
+        assert_eq!(evidence.paper_override_count, 1);
+        assert_eq!(evidence.valid_white_override_count, 1);
     }
 }

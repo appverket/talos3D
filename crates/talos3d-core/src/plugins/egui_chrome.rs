@@ -1885,7 +1885,7 @@ fn draw_command_menu_button(
         ui,
         enabled,
         toggle_states.get(&descriptor.id),
-        &descriptor.label,
+        toggle_states.label_for(descriptor),
         shortcut.as_deref(),
     )
     .on_hover_text(command_tooltip_text(descriptor));

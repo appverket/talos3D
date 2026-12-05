@@ -8,7 +8,7 @@ use crate::plugins::authoring_guidance::GuidanceCardRegistry;
 use crate::plugins::drafting::guidance::{register_guidance, DRAFTING_GUIDANCE_CARD_ID};
 use crate::plugins::drafting_sheet::export_receipt::test_support::{mixed_draft_world, DRAFT_ID};
 
-fn tool_json(result: rmcp::model::CallToolResult) -> serde_json::Value {
+pub(super) fn tool_json(result: rmcp::model::CallToolResult) -> serde_json::Value {
     let encoded = serde_json::to_value(result).expect("serialize result");
     serde_json::from_str(
         encoded["content"][0]["text"]
@@ -18,7 +18,7 @@ fn tool_json(result: rmcp::model::CallToolResult) -> serde_json::Value {
     .expect("json payload")
 }
 
-fn serve_world(world: World) -> (ModelApiServer, tokio::task::JoinHandle<()>) {
+pub(super) fn serve_world(world: World) -> (ModelApiServer, tokio::task::JoinHandle<()>) {
     let (sender, receiver) = mpsc::channel();
     let worker = tokio::task::spawn_blocking(move || {
         let mut world = world;
