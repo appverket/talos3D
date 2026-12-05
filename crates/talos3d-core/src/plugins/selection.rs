@@ -538,6 +538,31 @@ fn collect_selection_pointer_events(
     }
 }
 
+/// Queues a primary press edge as the native window would, for tests.
+#[cfg(test)]
+pub(crate) fn inject_press_edge_for_test(world: &mut World, position: Vec2) {
+    world.init_resource::<SelectionPointerEvents>();
+    world.init_resource::<SelectionPressCapture>();
+    world.init_resource::<DoubleClickTracker>();
+    world.resource_mut::<SelectionPointerEvents>().edges.push((
+        ButtonState::Pressed,
+        position,
+        SelectionModifiers {
+            additive: false,
+            individual: false,
+            navigation: false,
+        },
+    ));
+}
+
+/// Number of queued, unconsumed pointer edges, for tests.
+#[cfg(test)]
+pub(crate) fn pending_pointer_edges_for_test(world: &World) -> usize {
+    world
+        .get_resource::<SelectionPointerEvents>()
+        .map_or(0, |pointer| pointer.edges.len())
+}
+
 /// Shared press-time coordinates for grips and object selection. The window's
 /// current cursor may already be at the drag endpoint when this frame starts.
 pub(crate) fn primary_press_position(world: &World) -> Option<Vec2> {
