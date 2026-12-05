@@ -1619,6 +1619,10 @@ impl AuthoredEntity for SettingOutContractSnapshot {
         self.clone().into()
     }
 
+    fn orientation_support(&self) -> crate::authored_entity::OrientationSupport {
+        crate::authored_entity::OrientationSupport::Derived
+    }
+
     fn rotate_by(&self, _rotation: Quat) -> BoxedEntity {
         self.clone().into()
     }
@@ -2737,6 +2741,10 @@ impl AuthoredEntity for RefinementStateSnapshot {
         BoxedEntity(Box::new(self.clone()))
     }
 
+    fn orientation_support(&self) -> crate::authored_entity::OrientationSupport {
+        crate::authored_entity::OrientationSupport::Derived
+    }
+
     fn rotate_by(&self, _rotation: Quat) -> BoxedEntity {
         BoxedEntity(Box::new(self.clone()))
     }
@@ -2896,6 +2904,10 @@ impl AuthoredEntity for ObligationSetSnapshot {
 
     fn translate_by(&self, _delta: Vec3) -> BoxedEntity {
         BoxedEntity(Box::new(self.clone()))
+    }
+
+    fn orientation_support(&self) -> crate::authored_entity::OrientationSupport {
+        crate::authored_entity::OrientationSupport::Derived
     }
 
     fn rotate_by(&self, _rotation: Quat) -> BoxedEntity {

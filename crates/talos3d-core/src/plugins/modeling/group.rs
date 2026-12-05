@@ -11,7 +11,8 @@ use serde_json::Value;
 use crate::{
     authored_entity::{
         invalid_property_error, property_field, read_only_property_field, AuthoredEntity,
-        BoxedEntity, EntityBounds, HandleInfo, PropertyFieldDef, PropertyValue, PropertyValueKind,
+        BoxedEntity, EntityBounds, HandleInfo, OrientationSupport, PropertyFieldDef, PropertyValue,
+        PropertyValueKind,
     },
     capability_registry::{
         AuthoredEntityFactory, CapabilityRegistry, HitCandidate, ModelSummaryAccumulator,
@@ -72,18 +73,68 @@ impl GroupFrame {
         }
     }
 
+    /// This frame moved rigidly by a world-space `delta`.
+    #[must_use]
+    pub fn translated(&self, delta: Vec3) -> GroupFrame {
+        GroupFrame {
+            translation: self.translation + delta,
+            rotation: self.rotation,
+        }
+    }
+
+    /// This frame rotated rigidly by `rotation` about the world origin: the
+    /// origin is carried around and the orientation accumulates.
+    #[must_use]
+    pub fn rotated(&self, rotation: Quat) -> GroupFrame {
+        GroupFrame {
+            translation: rotation * self.translation,
+            rotation: rotation * self.rotation,
+        }
+    }
+
     /// Map a point given in this frame's local coordinates to world coordinates.
     pub fn point_to_world(&self, local: Vec3) -> Vec3 {
         self.translation + self.rotation * local
     }
 }
 
+/// A snapshot that cannot be composed into the requested frame.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FrameCompositionError {
+    /// The snapshot declares [`OrientationSupport::Unsupported`] and the frame
+    /// is rotated, so composing it would silently translate without orienting.
+    #[error("{type_name} snapshot cannot be oriented by a rotated local frame")]
+    OrientationUnsupported {
+        /// The snapshot's `type_name`.
+        type_name: &'static str,
+    },
+}
+
 /// Transform a freshly-authored snapshot from a group's local frame into world
 /// space, generically, via the `AuthoredEntity` trait — so every primitive
-/// (box, mesh, wall, occurrence, …) composes the same way with no per-type code.
-/// The snapshot's local centre `c` maps to `frame.point_to_world(c)` and the
-/// whole body is rotated by `frame.rotation`.
-pub fn compose_snapshot_into_frame(snapshot: BoxedEntity, frame: &GroupFrame) -> BoxedEntity {
+/// (box, mesh, wall, occurrence, group, array, mirror, …) composes the same way
+/// with no per-type code. The snapshot's local centre `c` maps to
+/// `frame.point_to_world(c)` and the whole body is rotated by `frame.rotation`.
+///
+/// This is the single frame-composition path for the interactive preview, the
+/// command pipeline and the model API. A snapshot that declares
+/// [`OrientationSupport::Unsupported`] is refused under a rotated frame; one that
+/// is [`OrientationSupport::Derived`] owns no pose and follows its operands.
+pub fn compose_snapshot_into_frame(
+    snapshot: BoxedEntity,
+    frame: &GroupFrame,
+) -> Result<BoxedEntity, FrameCompositionError> {
+    if frame.rotation.abs_diff_eq(Quat::IDENTITY, 1e-6)
+        || snapshot.orientation_support() != OrientationSupport::Unsupported
+    {
+        return Ok(compose_supported_snapshot(snapshot, frame));
+    }
+    Err(FrameCompositionError::OrientationUnsupported {
+        type_name: snapshot.type_name(),
+    })
+}
+
+fn compose_supported_snapshot(snapshot: BoxedEntity, frame: &GroupFrame) -> BoxedEntity {
     if frame.is_identity() {
         return snapshot;
     }
@@ -215,13 +266,21 @@ impl AuthoredEntity for GroupSnapshot {
         self.cached_bounds
     }
 
-    fn translate_by(&self, _delta: Vec3) -> BoxedEntity {
-        // Group translate is handled by transforming members individually
-        self.clone().into()
+    /// Move the group's own authoring frame. Members are separate snapshots
+    /// and are transformed by the same rigid plan.
+    fn translate_by(&self, delta: Vec3) -> BoxedEntity {
+        let mut moved = self.clone();
+        moved.frame = moved.frame.translated(delta);
+        moved.cached_bounds = moved.cached_bounds.map(|b| b.translated(delta));
+        moved.into()
     }
 
-    fn rotate_by(&self, _rotation: Quat) -> BoxedEntity {
-        self.clone().into()
+    /// Orient the group's own authoring frame rigidly about the world origin.
+    fn rotate_by(&self, rotation: Quat) -> BoxedEntity {
+        let mut rotated = self.clone();
+        rotated.frame = rotated.frame.rotated(rotation);
+        rotated.cached_bounds = rotated.cached_bounds.map(|b| b.rotated(rotation));
+        rotated.into()
     }
 
     fn scale_by(&self, _factor: Vec3, _center: Vec3) -> BoxedEntity {
@@ -1755,5 +1814,462 @@ mod frame_tests {
                 Some(ElementId(20))
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod frame_orientation_tests {
+    use super::*;
+    use crate::plugins::{
+        authored_edit_plan::{capture_snapshot, AuthoredEditPlanRegistry},
+        commands::{enqueue_apply_entity_changes, ApplyEntityChangesCommand},
+        history::{
+            apply_pending_history_commands_for_test, History, PendingCommandQueue,
+            SemanticEnforcement,
+        },
+        modeling::{
+            array::{LinearArrayNode, LinearArraySnapshot, PolarArrayNode, PolarArraySnapshot},
+            assembly::{AssemblySnapshot, RelationSnapshot, SemanticAssembly, SemanticRelation},
+            bsp_csg::BooleanOp,
+            csg::{CsgNode, CsgSnapshot},
+            fillet::{ChamferNode, ChamferSnapshot, FilletNode, FilletSnapshot},
+            mirror::{MirrorNode, MirrorPlane, MirrorSnapshot},
+        },
+        transform::{rigid_after, TransformMotion},
+    };
+
+    const EPS: f32 = 1e-5;
+
+    fn quarter_turn_y() -> Quat {
+        Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+    }
+
+    fn rotated_frame() -> GroupFrame {
+        GroupFrame {
+            translation: Vec3::new(10.0, 0.0, 0.0),
+            rotation: quarter_turn_y(),
+        }
+    }
+
+    fn group(id: u64, frame: GroupFrame) -> GroupSnapshot {
+        GroupSnapshot {
+            element_id: ElementId(id),
+            name: format!("g{id}"),
+            member_ids: Vec::new(),
+            frame,
+            composite: None,
+            linked_model: None,
+            cached_bounds: None,
+        }
+    }
+
+    fn as_group(entity: &BoxedEntity) -> &GroupSnapshot {
+        entity
+            .0
+            .as_any()
+            .downcast_ref::<GroupSnapshot>()
+            .expect("group snapshot")
+    }
+
+    fn assert_frame(actual: &GroupFrame, expected: &GroupFrame) {
+        assert!(
+            actual.translation.abs_diff_eq(expected.translation, EPS),
+            "{actual:?} vs {expected:?}"
+        );
+        assert!(
+            actual.rotation.abs_diff_eq(expected.rotation, EPS),
+            "{actual:?} vs {expected:?}"
+        );
+    }
+
+    fn linear_array() -> BoxedEntity {
+        BoxedEntity(Box::new(LinearArraySnapshot {
+            element_id: ElementId(2),
+            node: LinearArrayNode {
+                source: ElementId(1),
+                count: 3,
+                spacing: Vec3::X * 2.0,
+            },
+        }))
+    }
+
+    fn polar_array() -> BoxedEntity {
+        BoxedEntity(Box::new(PolarArraySnapshot {
+            element_id: ElementId(3),
+            node: PolarArrayNode {
+                source: ElementId(1),
+                count: 4,
+                axis: Vec3::Y,
+                total_angle_degrees: 360.0,
+                center: Vec3::new(1.0, 0.0, 0.0),
+            },
+        }))
+    }
+
+    fn mirror() -> BoxedEntity {
+        BoxedEntity(Box::new(MirrorSnapshot {
+            element_id: ElementId(4),
+            mirror_node: MirrorNode {
+                source: ElementId(1),
+                plane: MirrorPlane::new(Vec3::new(1.0, 0.0, 0.0), Vec3::X),
+                merge: true,
+            },
+        }))
+    }
+
+    /// Snapshots that own no pose; their orientation follows operands/members.
+    fn derived_snapshots() -> Vec<BoxedEntity> {
+        vec![
+            AssemblySnapshot {
+                element_id: ElementId(5),
+                assembly: SemanticAssembly {
+                    assembly_type: "room".into(),
+                    label: "room".into(),
+                    members: Vec::new(),
+                    parameters: Value::Null,
+                    metadata: Value::Null,
+                },
+                refinement_state: None,
+                obligations: None,
+                claim_grounding: None,
+                authoring_provenance: None,
+            }
+            .into(),
+            RelationSnapshot {
+                element_id: ElementId(6),
+                relation: SemanticRelation {
+                    source: ElementId(1),
+                    target: ElementId(2),
+                    relation_type: "bounds".into(),
+                    parameters: Value::Null,
+                },
+            }
+            .into(),
+            BoxedEntity(Box::new(CsgSnapshot {
+                element_id: ElementId(7),
+                csg_node: CsgNode {
+                    operand_a: ElementId(1),
+                    operand_b: ElementId(2),
+                    op: BooleanOp::Union,
+                },
+            })),
+            BoxedEntity(Box::new(FilletSnapshot {
+                element_id: ElementId(8),
+                fillet_node: FilletNode {
+                    source: ElementId(1),
+                    radius: 0.1,
+                    segments: 4,
+                },
+            })),
+            BoxedEntity(Box::new(ChamferSnapshot {
+                element_id: ElementId(9),
+                chamfer_node: ChamferNode {
+                    source: ElementId(1),
+                    distance: 0.1,
+                },
+            })),
+        ]
+    }
+
+    /// A snapshot with an orientation it cannot rotate.
+    #[derive(Debug, Clone)]
+    struct FixedOrientation;
+
+    impl AuthoredEntity for FixedOrientation {
+        fn orientation_support(&self) -> OrientationSupport {
+            OrientationSupport::Unsupported
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn type_name(&self) -> &'static str {
+            "fixed_orientation"
+        }
+        fn element_id(&self) -> ElementId {
+            ElementId(99)
+        }
+        fn label(&self) -> String {
+            "fixed".into()
+        }
+        fn center(&self) -> Vec3 {
+            Vec3::ZERO
+        }
+        fn translate_by(&self, _delta: Vec3) -> BoxedEntity {
+            self.box_clone()
+        }
+        fn rotate_by(&self, _rotation: Quat) -> BoxedEntity {
+            self.box_clone()
+        }
+        fn scale_by(&self, _factor: Vec3, _center: Vec3) -> BoxedEntity {
+            self.box_clone()
+        }
+        fn property_fields(&self) -> Vec<PropertyFieldDef> {
+            Vec::new()
+        }
+        fn set_property_json(&self, _: &str, _: &Value) -> Result<BoxedEntity, String> {
+            Err("fixed".into())
+        }
+        fn handles(&self) -> Vec<HandleInfo> {
+            Vec::new()
+        }
+        fn to_json(&self) -> Value {
+            Value::Null
+        }
+        fn apply_to(&self, _world: &mut World) {}
+        fn remove_from(&self, _world: &mut World) {}
+        fn draw_preview(&self, _gizmos: &mut Gizmos, _color: Color) {}
+        fn box_clone(&self) -> BoxedEntity {
+            BoxedEntity(Box::new(self.clone()))
+        }
+        fn eq_snapshot(&self, other: &dyn AuthoredEntity) -> bool {
+            other.as_any().is::<Self>()
+        }
+    }
+
+    #[test]
+    fn group_rotate_by_orients_its_own_frame_and_bounds() {
+        let mut snapshot = group(1, rotated_frame());
+        snapshot.cached_bounds = Some(EntityBounds {
+            min: Vec3::new(0.0, 0.0, 0.0),
+            max: Vec3::new(2.0, 2.0, 2.0),
+        });
+        let q = Quat::from_rotation_z(0.7);
+        let rotated = snapshot.rotate_by(q);
+        let rotated = as_group(&rotated);
+        assert_frame(&rotated.frame, &snapshot.frame.rotated(q));
+        assert!(rotated.center().abs_diff_eq(q * snapshot.center(), EPS));
+    }
+
+    #[test]
+    fn linear_array_rotation_orients_spacing() {
+        let rotated = linear_array().rotate_by(quarter_turn_y());
+        let snapshot = rotated
+            .0
+            .as_any()
+            .downcast_ref::<LinearArraySnapshot>()
+            .unwrap();
+        assert!(snapshot
+            .node
+            .spacing
+            .abs_diff_eq(quarter_turn_y() * (Vec3::X * 2.0), EPS));
+    }
+
+    #[test]
+    fn polar_array_rotation_orients_axis_and_centre_and_translates() {
+        let q = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let rotated = polar_array().rotate_by(q).translate_by(Vec3::Z);
+        let node = &rotated
+            .0
+            .as_any()
+            .downcast_ref::<PolarArraySnapshot>()
+            .unwrap()
+            .node;
+        assert!(node.axis.abs_diff_eq(q * Vec3::Y, EPS));
+        assert!(node
+            .center
+            .abs_diff_eq(q * Vec3::new(1.0, 0.0, 0.0) + Vec3::Z, EPS));
+    }
+
+    #[test]
+    fn mirror_rotation_orients_plane() {
+        let q = quarter_turn_y();
+        let rotated = mirror().rotate_by(q).translate_by(Vec3::Y);
+        let plane = &rotated
+            .0
+            .as_any()
+            .downcast_ref::<MirrorSnapshot>()
+            .unwrap()
+            .mirror_node
+            .plane;
+        assert!(plane.normal.abs_diff_eq(q * Vec3::X, EPS));
+        assert!(plane.origin.abs_diff_eq(q * Vec3::X + Vec3::Y, EPS));
+    }
+
+    #[test]
+    fn pose_free_snapshots_declare_derived_orientation() {
+        for snapshot in derived_snapshots() {
+            assert_eq!(
+                snapshot.orientation_support(),
+                OrientationSupport::Derived,
+                "{}",
+                snapshot.type_name()
+            );
+            assert!(snapshot
+                .rotate_by(quarter_turn_y())
+                .0
+                .eq_snapshot(snapshot.0.as_ref()));
+        }
+        for snapshot in [
+            group(1, GroupFrame::identity()).into(),
+            linear_array(),
+            polar_array(),
+            mirror(),
+        ] {
+            assert_eq!(snapshot.orientation_support(), OrientationSupport::Honored);
+        }
+    }
+
+    #[test]
+    fn composition_orients_every_frame_bearing_aggregate_through_one_path() {
+        let frame = rotated_frame();
+        let q = frame.rotation;
+
+        let composed = compose_snapshot_into_frame(linear_array(), &frame).unwrap();
+        let spacing = composed
+            .0
+            .as_any()
+            .downcast_ref::<LinearArraySnapshot>()
+            .unwrap()
+            .node
+            .spacing;
+        assert!(spacing.abs_diff_eq(q * (Vec3::X * 2.0), EPS));
+
+        let composed = compose_snapshot_into_frame(polar_array(), &frame).unwrap();
+        let node = &composed
+            .0
+            .as_any()
+            .downcast_ref::<PolarArraySnapshot>()
+            .unwrap()
+            .node;
+        assert!(node.axis.abs_diff_eq(q * Vec3::Y, EPS));
+        assert!(node
+            .center
+            .abs_diff_eq(frame.point_to_world(Vec3::new(1.0, 0.0, 0.0)), EPS));
+
+        let composed = compose_snapshot_into_frame(mirror(), &frame).unwrap();
+        let plane = &composed
+            .0
+            .as_any()
+            .downcast_ref::<MirrorSnapshot>()
+            .unwrap()
+            .mirror_node
+            .plane;
+        assert!(plane.normal.abs_diff_eq(q * Vec3::X, EPS));
+        assert!(plane.origin.abs_diff_eq(frame.point_to_world(Vec3::X), EPS));
+
+        for snapshot in derived_snapshots() {
+            let composed = compose_snapshot_into_frame(snapshot.clone(), &frame).unwrap();
+            assert!(composed.0.eq_snapshot(snapshot.0.as_ref()));
+        }
+    }
+
+    #[test]
+    fn nested_group_in_rotated_frame_composes_like_frame_then() {
+        let parent = rotated_frame();
+        let local = GroupFrame {
+            translation: Vec3::new(0.0, 1.0, 3.0),
+            rotation: Quat::from_rotation_x(0.4),
+        };
+        for bounds in [
+            None,
+            Some(EntityBounds {
+                min: Vec3::new(-1.0, 0.0, 1.0),
+                max: Vec3::new(3.0, 2.0, 5.0),
+            }),
+        ] {
+            let mut nested = group(1, local);
+            nested.cached_bounds = bounds;
+            let composed = compose_snapshot_into_frame(nested.into(), &parent).unwrap();
+            assert_frame(&as_group(&composed).frame, &parent.then(&local));
+        }
+
+        // Three-deep nesting folds identically one level at a time.
+        let leaf = GroupFrame {
+            translation: Vec3::new(2.0, 0.0, 0.0),
+            rotation: Quat::from_rotation_z(0.9),
+        };
+        let inner = compose_snapshot_into_frame(group(1, leaf).into(), &local).unwrap();
+        let outer = compose_snapshot_into_frame(inner, &parent).unwrap();
+        assert_frame(&as_group(&outer).frame, &parent.then(&local).then(&leaf));
+    }
+
+    #[test]
+    fn unsupported_orientation_is_refused_only_under_a_rotated_frame() {
+        let fixed: BoxedEntity = BoxedEntity(Box::new(FixedOrientation));
+        assert_eq!(
+            compose_snapshot_into_frame(fixed.clone(), &rotated_frame()).err(),
+            Some(FrameCompositionError::OrientationUnsupported {
+                type_name: "fixed_orientation"
+            })
+        );
+        let translate_only = GroupFrame {
+            translation: Vec3::X,
+            rotation: Quat::IDENTITY,
+        };
+        assert!(compose_snapshot_into_frame(fixed.clone(), &translate_only).is_ok());
+        assert!(compose_snapshot_into_frame(fixed, &GroupFrame::identity()).is_ok());
+    }
+
+    #[test]
+    fn rigid_plan_rotates_aggregates_about_a_pivot() {
+        let pivot = Vec3::new(1.0, 0.0, 2.0);
+        let q = quarter_turn_y();
+        let originals = vec![
+            BoxedEntity::from(group(1, rotated_frame())),
+            linear_array(),
+            polar_array(),
+            mirror(),
+        ];
+        let after = rigid_after(originals.iter(), TransformMotion::Rotate(q), pivot);
+
+        let expected = GroupFrame {
+            translation: pivot + q * (rotated_frame().translation - pivot),
+            rotation: q * rotated_frame().rotation,
+        };
+        assert_frame(&as_group(&after[0]).frame, &expected);
+        let polar = &after[2]
+            .0
+            .as_any()
+            .downcast_ref::<PolarArraySnapshot>()
+            .unwrap()
+            .node;
+        assert!(polar.center.abs_diff_eq(pivot + q * (Vec3::X - pivot), EPS));
+        assert!(polar.axis.abs_diff_eq(q * Vec3::Y, EPS));
+        let plane = &after[3]
+            .0
+            .as_any()
+            .downcast_ref::<MirrorSnapshot>()
+            .unwrap()
+            .mirror_node
+            .plane;
+        assert!(plane.origin.abs_diff_eq(pivot + q * (Vec3::X - pivot), EPS));
+    }
+
+    #[test]
+    fn committed_rotation_uses_the_preview_plan_and_undoes() {
+        let mut world = World::new();
+        let mut registry = CapabilityRegistry::default();
+        registry.register_factory(GroupFactory);
+        world.insert_resource(registry);
+        world.init_resource::<History>();
+        world.init_resource::<PendingCommandQueue>();
+        world.init_resource::<SemanticEnforcement>();
+        world.init_resource::<AuthoredEditPlanRegistry>();
+        world.init_resource::<ElementIdAllocator>();
+
+        let original = group(1, rotated_frame());
+        original.apply_to(&mut world);
+        let before = capture_snapshot(&world, ElementId(1)).expect("group captured");
+
+        let pivot = Vec3::new(0.0, 0.0, 4.0);
+        let q = Quat::from_rotation_y(0.6);
+        let after = rigid_after([&before].into_iter(), TransformMotion::Rotate(q), pivot);
+        enqueue_apply_entity_changes(
+            &mut world,
+            ApplyEntityChangesCommand {
+                label: "Rotate group",
+                before: vec![before.clone()],
+                after: after.clone(),
+            },
+        );
+        apply_pending_history_commands_for_test(&mut world);
+        let committed = capture_snapshot(&world, ElementId(1)).unwrap();
+        assert_frame(&as_group(&committed).frame, &as_group(&after[0]).frame);
+        assert!(!committed.0.eq_snapshot(before.0.as_ref()));
+
+        world.resource_mut::<PendingCommandQueue>().queue_undo();
+        apply_pending_history_commands_for_test(&mut world);
+        let restored = capture_snapshot(&world, ElementId(1)).unwrap();
+        assert_frame(&as_group(&restored).frame, &rotated_frame());
     }
 }

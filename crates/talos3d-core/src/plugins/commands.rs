@@ -740,7 +740,15 @@ fn enqueue_create_entity_in_frame(world: &mut World, snapshot: BoxedEntity, loca
         snapshot
     } else {
         let frame = active_authoring_frame(world, &edit_context);
-        compose_snapshot_into_frame(snapshot, &frame)
+        match compose_snapshot_into_frame(snapshot, &frame) {
+            Ok(composed) => composed,
+            Err(error) => {
+                // Refuse explicitly rather than create an entity whose
+                // orientation silently ignores the authoring frame.
+                warn!("refused to create entity in rotated authoring frame: {error}");
+                return;
+            }
+        }
     };
     let new_id = snapshot.element_id();
 

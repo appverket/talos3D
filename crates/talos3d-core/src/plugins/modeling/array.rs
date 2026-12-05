@@ -143,8 +143,12 @@ impl AuthoredEntity for LinearArraySnapshot {
         self.box_clone()
     }
 
-    fn rotate_by(&self, _rotation: Quat) -> BoxedEntity {
-        self.box_clone()
+    /// The spacing is a free vector, so rotation orients it. The copies then
+    /// follow a rigidly rotated source.
+    fn rotate_by(&self, rotation: Quat) -> BoxedEntity {
+        let mut snapshot = self.clone();
+        snapshot.node.spacing = rotation * snapshot.node.spacing;
+        BoxedEntity(Box::new(snapshot))
     }
 
     fn scale_by(&self, _factor: Vec3, _center: Vec3) -> BoxedEntity {
@@ -335,12 +339,19 @@ impl AuthoredEntity for PolarArraySnapshot {
         self.node.center
     }
 
-    fn translate_by(&self, _delta: Vec3) -> BoxedEntity {
-        self.box_clone()
+    fn translate_by(&self, delta: Vec3) -> BoxedEntity {
+        let mut snapshot = self.clone();
+        snapshot.node.center += delta;
+        BoxedEntity(Box::new(snapshot))
     }
 
-    fn rotate_by(&self, _rotation: Quat) -> BoxedEntity {
-        self.box_clone()
+    /// Rotate the axis and carry the centre about the world origin, matching
+    /// the rigid-rotation convention of every other snapshot.
+    fn rotate_by(&self, rotation: Quat) -> BoxedEntity {
+        let mut snapshot = self.clone();
+        snapshot.node.axis = rotation * snapshot.node.axis;
+        snapshot.node.center = rotation * snapshot.node.center;
+        BoxedEntity(Box::new(snapshot))
     }
 
     fn scale_by(&self, _factor: Vec3, _center: Vec3) -> BoxedEntity {

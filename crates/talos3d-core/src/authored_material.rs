@@ -156,6 +156,9 @@ impl AuthoredEntity for AuthoredMetadataSnapshot {
             .with_transformed_parent(_parent)
             .map(|s| self.carry(s))
     }
+    fn orientation_support(&self) -> crate::authored_entity::OrientationSupport {
+        self.inner.0.orientation_support()
+    }
     fn rotate_by(&self, rotation: Quat) -> BoxedEntity {
         self.carry(self.inner.0.rotate_by(rotation))
     }

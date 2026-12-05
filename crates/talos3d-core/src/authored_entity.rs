@@ -270,6 +270,22 @@ impl EntityBounds {
         ]
     }
 
+    /// Bounds translated by `delta`.
+    #[must_use]
+    pub fn translated(&self, delta: Vec3) -> Self {
+        Self {
+            min: self.min + delta,
+            max: self.max + delta,
+        }
+    }
+
+    /// Conservative axis-aligned bounds of this box rotated about the origin.
+    /// Its centre is exactly `rotation * self.center()`.
+    #[must_use]
+    pub fn rotated(&self, rotation: Quat) -> Self {
+        self.map_corners(|corner| rotation * corner)
+    }
+
     /// Conservative extent of these eight corners in a new frame.
     pub(crate) fn map_corners(&self, map: impl FnMut(Vec3) -> Vec3) -> Self {
         let corners = self.corners().map(map);
@@ -302,7 +318,33 @@ pub enum EntityScope {
     DrawingMetadata,
 }
 
+/// How an [`AuthoredEntity`] responds to a rigid rotation, as declared by
+/// [`AuthoredEntity::orientation_support`].
+///
+/// Frame composition and rigid-transform plans consult this so a snapshot that
+/// cannot be oriented is reported rather than silently translated without
+/// orientation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OrientationSupport {
+    /// `rotate_by` rigidly orients every authored pose parameter of the snapshot.
+    #[default]
+    Honored,
+    /// The snapshot owns no pose of its own: its geometry or relationships are
+    /// derived from members, operands or a host that are transformed as their
+    /// own snapshots, so `rotate_by` is intentionally the identity and nothing
+    /// is lost.
+    Derived,
+    /// The snapshot carries an orientation it cannot rotate rigidly. Composing
+    /// it into a rotated frame must be refused.
+    Unsupported,
+}
+
 pub trait AuthoredEntity: Send + Sync + 'static {
+    /// Whether [`Self::rotate_by`] honours orientation. See [`OrientationSupport`].
+    fn orientation_support(&self) -> OrientationSupport {
+        OrientationSupport::Honored
+    }
+
     /// Core metadata decorators expose the capability-owned body for direct
     /// geometry comparison. `as_any` continues to identify the capability type.
     fn snapshot_body(&self) -> Option<&dyn AuthoredEntity> {
@@ -600,6 +642,10 @@ impl BoxedEntity {
 
     pub fn rotate_by(&self, rotation: Quat) -> Self {
         self.0.rotate_by(rotation)
+    }
+
+    pub fn orientation_support(&self) -> OrientationSupport {
+        self.0.orientation_support()
     }
 
     pub fn scale_by(&self, factor: Vec3, center: Vec3) -> Self {

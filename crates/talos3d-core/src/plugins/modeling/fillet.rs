@@ -93,6 +93,10 @@ impl AuthoredEntity for FilletSnapshot {
         self.box_clone()
     }
 
+    fn orientation_support(&self) -> crate::authored_entity::OrientationSupport {
+        crate::authored_entity::OrientationSupport::Derived
+    }
+
     fn rotate_by(&self, _rotation: Quat) -> BoxedEntity {
         self.box_clone()
     }
@@ -353,6 +357,10 @@ impl AuthoredEntity for ChamferSnapshot {
 
     fn translate_by(&self, _delta: Vec3) -> BoxedEntity {
         self.box_clone()
+    }
+
+    fn orientation_support(&self) -> crate::authored_entity::OrientationSupport {
+        crate::authored_entity::OrientationSupport::Derived
     }
 
     fn rotate_by(&self, _rotation: Quat) -> BoxedEntity {

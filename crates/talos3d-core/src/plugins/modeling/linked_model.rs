@@ -1776,7 +1776,10 @@ fn apply_linked_snapshots(
             let parent = capture_snapshot(world, id).ok()?;
             remapped.0.with_transformed_parent(parent.0.as_ref())
         });
-        let composed = child.unwrap_or_else(|| compose_linked_snapshot(remapped, &frame));
+        let composed = match child {
+            Some(child) => child,
+            None => compose_linked_snapshot(remapped, &frame)?,
+        };
         composed.apply_to(world);
         stamp_authored_entity_dependencies(world, &composed);
     }
@@ -1997,15 +2000,18 @@ fn is_element_id_array_key(key: &str) -> bool {
     matches!(key, "member_ids")
 }
 
-fn compose_linked_snapshot(snapshot: BoxedEntity, frame: &GroupFrame) -> BoxedEntity {
+fn compose_linked_snapshot(
+    snapshot: BoxedEntity,
+    frame: &GroupFrame,
+) -> Result<BoxedEntity, String> {
     if let Some(group) = snapshot.0.as_any().downcast_ref::<GroupSnapshot>() {
         let mut composed = group.clone();
         composed.frame = frame.then(&group.frame);
         composed.linked_model = None;
         composed.cached_bounds = None;
-        return composed.into();
+        return Ok(composed.into());
     }
-    compose_snapshot_into_frame(snapshot, frame)
+    compose_snapshot_into_frame(snapshot, frame).map_err(|error| error.to_string())
 }
 
 fn linked_group_snapshot(

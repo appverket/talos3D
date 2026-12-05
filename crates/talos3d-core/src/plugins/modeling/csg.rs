@@ -119,6 +119,10 @@ impl AuthoredEntity for CsgSnapshot {
         self.box_clone()
     }
 
+    fn orientation_support(&self) -> crate::authored_entity::OrientationSupport {
+        crate::authored_entity::OrientationSupport::Derived
+    }
+
     fn rotate_by(&self, _rotation: bevy::math::Quat) -> BoxedEntity {
         self.box_clone()
     }

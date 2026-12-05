@@ -2123,30 +2123,21 @@ fn group_snapshot(snapshot: &BoxedEntity) -> Option<&GroupSnapshot> {
     snapshot.0.as_any().downcast_ref::<GroupSnapshot>()
 }
 
+/// Rigid move of one snapshot. Aggregates (groups) move their own authoring
+/// frame through the same `AuthoredEntity::translate_by` every other snapshot
+/// uses, so preview and committed edits share one plan.
 fn translate_preview_snapshot(snapshot: &BoxedEntity, delta: Vec3) -> BoxedEntity {
-    if let Some(group) = group_snapshot(snapshot) {
-        let mut updated = group.clone();
-        updated.frame.translation += delta;
-        updated.into()
-    } else {
-        snapshot.translate_by(delta)
-    }
+    snapshot.translate_by(delta)
 }
 
+/// Rigid rotation of one snapshot about `pivot`, via `AuthoredEntity::rotate_by`.
 fn rotate_preview_snapshot(snapshot: &BoxedEntity, rotation: Quat, pivot: Vec3) -> BoxedEntity {
-    if let Some(group) = group_snapshot(snapshot) {
-        let mut updated = group.clone();
-        updated.frame.translation = pivot + rotation * (updated.frame.translation - pivot);
-        updated.frame.rotation = rotation * updated.frame.rotation;
-        updated.into()
-    } else {
-        // Rotate geometry in place AND orbit center around the pivot.
-        let rotated = snapshot.rotate_by(rotation);
-        let offset = snapshot.center() - pivot;
-        let orbited_offset = rotation * offset;
-        let translation = (pivot + orbited_offset) - rotated.center();
-        rotated.translate_by(translation)
-    }
+    // Rotate geometry in place AND orbit center around the pivot.
+    let rotated = snapshot.rotate_by(rotation);
+    let offset = snapshot.center() - pivot;
+    let orbited_offset = rotation * offset;
+    let translation = (pivot + orbited_offset) - rotated.center();
+    rotated.translate_by(translation)
 }
 
 fn scale_preview_snapshot(snapshot: &BoxedEntity, factor: Vec3, center: Vec3) -> BoxedEntity {

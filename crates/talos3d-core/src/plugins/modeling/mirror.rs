@@ -182,13 +182,20 @@ impl AuthoredEntity for MirrorSnapshot {
         Vec3::ZERO
     }
 
-    /// Mirror nodes derive their position from the source — translation is a no-op.
-    fn translate_by(&self, _delta: Vec3) -> BoxedEntity {
-        self.box_clone()
+    /// The plane origin is a world-space point, so it travels with a rigid move.
+    fn translate_by(&self, delta: Vec3) -> BoxedEntity {
+        let mut snapshot = self.clone();
+        snapshot.mirror_node.plane.origin += delta;
+        BoxedEntity(Box::new(snapshot))
     }
 
-    fn rotate_by(&self, _rotation: bevy::math::Quat) -> BoxedEntity {
-        self.box_clone()
+    /// Orient the plane normal and carry its origin about the world origin.
+    fn rotate_by(&self, rotation: bevy::math::Quat) -> BoxedEntity {
+        let mut snapshot = self.clone();
+        let plane = &mut snapshot.mirror_node.plane;
+        plane.origin = rotation * plane.origin;
+        plane.normal = (rotation * plane.normal).normalize_or_zero();
+        BoxedEntity(Box::new(snapshot))
     }
 
     fn scale_by(&self, _factor: Vec3, _center: Vec3) -> BoxedEntity {

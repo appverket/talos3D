@@ -168,6 +168,10 @@ impl AuthoredEntity for AssemblySnapshot {
         self.clone().into()
     }
 
+    fn orientation_support(&self) -> crate::authored_entity::OrientationSupport {
+        crate::authored_entity::OrientationSupport::Derived
+    }
+
     fn rotate_by(&self, _rotation: Quat) -> BoxedEntity {
         self.clone().into()
     }
@@ -318,6 +322,10 @@ impl AuthoredEntity for RelationSnapshot {
 
     fn translate_by(&self, _delta: Vec3) -> BoxedEntity {
         self.clone().into()
+    }
+
+    fn orientation_support(&self) -> crate::authored_entity::OrientationSupport {
+        crate::authored_entity::OrientationSupport::Derived
     }
 
     fn rotate_by(&self, _rotation: Quat) -> BoxedEntity {
