@@ -100,7 +100,7 @@ impl DraftingWorkspaceState {
     /// Select the durable Draft consumed by the one workspace controller.
     /// Returns whether the selection actually changed, preserving bounded
     /// Bevy invalidation on idempotent agent calls.
-    pub(crate) fn select_draft(&mut self, draft_id: Option<ElementId>) -> bool {
+    pub fn select_draft(&mut self, draft_id: Option<ElementId>) -> bool {
         if self.active_draft_id == draft_id {
             return false;
         }

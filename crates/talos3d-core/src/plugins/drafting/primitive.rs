@@ -1047,7 +1047,7 @@ pub(crate) fn execute_create_polyline(
     create_or_activate(world, params, DraftPrimitiveKind::Polyline)
 }
 
-pub(crate) fn execute_create_rectangle(
+pub fn execute_create_rectangle(
     world: &mut World,
     params: &Value,
 ) -> Result<crate::plugins::command_registry::CommandResult, String> {

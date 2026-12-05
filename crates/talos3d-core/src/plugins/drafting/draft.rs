@@ -406,7 +406,9 @@ impl AuthoredEntityFactory for DraftFactory {
             .get_resource::<ElementIdAllocator>()
             .ok_or_else(|| "ElementIdAllocator not available".to_string())?
             .next_id();
-        draft_snapshot_from_json(request, Some(element_id)).map(Into::into)
+        let mut snapshot = draft_snapshot_from_json(request, Some(element_id))?;
+        bind_policy(world, request, &mut snapshot.node)?;
+        Ok(snapshot.into())
     }
 
     fn hit_test(&self, _world: &World, _ray: Ray3d) -> Option<HitCandidate> {
