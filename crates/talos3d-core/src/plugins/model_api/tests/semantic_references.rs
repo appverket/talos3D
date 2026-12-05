@@ -156,6 +156,8 @@ fn malformed_references_and_ambiguous_selectors_are_refused() {
         element_id: Some(id),
         definition_id: None,
         parameter_name: None,
+        property_set: None,
+        property_name: None,
         references: vec![SemanticReference {
             authority: AUTH.into(),
             code: " ".into(),
@@ -366,4 +368,182 @@ fn unresolved_references_do_not_affect_definition_evaluation() {
         handle_instantiate_definition(&mut world, json!({"definition_id": created.definition_id}))
             .expect("a Definition with unresolvable references still instantiates and evaluates");
     assert!(get_entity_details(&world, ElementId(placed.element_id)).is_some());
+}
+
+/// Register the same property-set schema the way a plugin does at build time.
+fn register_fire_rating_schema(world: &mut World, definition_id: &str) {
+    use crate::plugins::modeling::definition::DefinitionId;
+    use crate::plugins::modeling::property_sets::{
+        PropertyDef, PropertySetSchema, PropertySetSchemaRegistry, PropertyValueType,
+    };
+    world.init_resource::<PropertySetSchemaRegistry>();
+    world.resource_mut::<PropertySetSchemaRegistry>().register(
+        DefinitionId(definition_id.to_string()),
+        vec![PropertySetSchema::new("Pset_Common")
+            .with_property(PropertyDef::new("FireRating", PropertyValueType::Text))],
+    );
+    world.init_resource::<crate::plugins::modeling::property_sets::PropertyReferenceOverrides>();
+}
+
+#[test]
+fn property_descriptor_references_are_set_undone_redone_and_persist() {
+    let mut world = init_model_api_test_world();
+    register_model_api_edit_requests(&mut world);
+    let created = handle_create_definition(&mut world, make_rect_extrusion_request()).unwrap();
+    register_fire_rating_schema(&mut world, &created.definition_id);
+    let def = json!({"definition_id": created.definition_id});
+    let property = json!({
+        "definition_id": created.definition_id,
+        "property_set": "Pset_Common",
+        "property_name": "FireRating"
+    });
+
+    let first = set(
+        &mut world,
+        property.clone(),
+        "replace",
+        &[reference("FireRating", "2")],
+    );
+    assert_eq!(first["holder"]["kind"], "property");
+    assert_eq!(first["changed"], true);
+    set(
+        &mut world,
+        property.clone(),
+        "add",
+        &[reference("FireRating", "3")],
+    );
+    let fetched = get(&world, def.clone());
+    assert_eq!(
+        codes(&fetched, 1),
+        ["FireRating@2", "FireRating@3"],
+        "definition entry first, then the property descriptor"
+    );
+
+    let depth = world.resource::<History>().undo_stack_len();
+    let unchanged = set(
+        &mut world,
+        property.clone(),
+        "add",
+        &[reference("FireRating", "3")],
+    );
+    assert_eq!(unchanged["changed"], false);
+    assert_eq!(world.resource::<History>().undo_stack_len(), depth);
+
+    undo(&mut world);
+    assert_eq!(codes(&get(&world, def.clone()), 1), ["FireRating@2"]);
+    world.resource_mut::<PendingCommandQueue>().queue_redo();
+    flush_model_api_write_pipeline(&mut world);
+    assert_eq!(
+        codes(&get(&world, def.clone()), 1),
+        ["FireRating@2", "FireRating@3"]
+    );
+    undo(&mut world);
+    undo(&mut world);
+    assert_eq!(get(&world, def.clone()).holders.len(), 1, "back to no refs");
+    world.resource_mut::<PendingCommandQueue>().queue_redo();
+    world.resource_mut::<PendingCommandQueue>().queue_redo();
+    flush_model_api_write_pipeline(&mut world);
+
+    // Reverse lookup sees the property holder.
+    let holders = handle_get_semantic_references(
+        &world,
+        serde_json::from_value(json!({"reference": reference("FireRating", "2")})).unwrap(),
+    )
+    .unwrap()
+    .holders;
+    assert!(matches!(
+        holders[0].holder,
+        SemanticReferenceHolder::Property { .. }
+    ));
+
+    let path = std::env::temp_dir().join(format!(
+        "talos-semref-prop-{}.talos3d",
+        uuid::Uuid::new_v4()
+    ));
+    handle_save_project(&mut world, path.to_str().unwrap()).unwrap();
+    let mut reloaded = init_model_api_test_world();
+    register_model_api_edit_requests(&mut reloaded);
+    register_fire_rating_schema(&mut reloaded, &created.definition_id);
+    handle_load_project(&mut reloaded, path.to_str().unwrap()).unwrap();
+    assert_eq!(
+        codes(&get(&reloaded, def), 1),
+        ["FireRating@2", "FireRating@3"]
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn property_descriptor_setter_refuses_unknown_descriptors_and_mixed_selectors() {
+    let mut world = init_model_api_test_world();
+    register_model_api_edit_requests(&mut world);
+    let created = handle_create_definition(&mut world, make_rect_extrusion_request()).unwrap();
+    register_fire_rating_schema(&mut world, &created.definition_id);
+    let refs = vec![reference("FireRating", "2")];
+    let request = |extra: Value| {
+        let mut value = json!({
+            "definition_id": created.definition_id,
+            "references": refs,
+        });
+        for (key, item) in extra.as_object().unwrap() {
+            value[key] = item.clone();
+        }
+        serde_json::from_value::<SetSemanticReferencesRequest>(value).unwrap()
+    };
+    for bad in [
+        json!({"property_set": "Pset_Common", "property_name": "Nope"}),
+        json!({"property_set": "Other", "property_name": "FireRating"}),
+        json!({"property_set": "Pset_Common"}),
+        json!({"property_set": "Pset_Common", "property_name": "FireRating", "parameter_name": "width"}),
+    ] {
+        assert!(
+            handle_set_semantic_references(&mut world, request(bad.clone())).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn clearing_a_registered_descriptor_survives_reload() {
+    use crate::plugins::modeling::definition::DefinitionId;
+    use crate::plugins::modeling::property_sets::{
+        PropertyDescriptorKey, PropertySetSchemaRegistry,
+    };
+    let mut world = init_model_api_test_world();
+    register_model_api_edit_requests(&mut world);
+    let created = handle_create_definition(&mut world, make_rect_extrusion_request()).unwrap();
+    // The registered schema itself declares a reference (as a plugin could).
+    let register = |world: &mut World| {
+        register_fire_rating_schema(world, &created.definition_id);
+        let key = PropertyDescriptorKey {
+            definition_id: DefinitionId(created.definition_id.clone()),
+            property_set: "Pset_Common".into(),
+            property_name: "FireRating".into(),
+        };
+        world
+            .resource_mut::<PropertySetSchemaRegistry>()
+            .set_property_references(&key, [reference("FireRating", "1")].into_iter().collect());
+    };
+    register(&mut world);
+    set(
+        &mut world,
+        json!({"definition_id": created.definition_id, "property_set": "Pset_Common", "property_name": "FireRating"}),
+        "replace",
+        &[],
+    );
+    let def = json!({"definition_id": created.definition_id});
+    assert_eq!(get(&world, def.clone()).holders.len(), 1);
+
+    let path =
+        std::env::temp_dir().join(format!("talos-semref-clr-{}.talos3d", uuid::Uuid::new_v4()));
+    handle_save_project(&mut world, path.to_str().unwrap()).unwrap();
+    let mut reloaded = init_model_api_test_world();
+    register_model_api_edit_requests(&mut reloaded);
+    register(&mut reloaded);
+    handle_load_project(&mut reloaded, path.to_str().unwrap()).unwrap();
+    assert_eq!(
+        get(&reloaded, def).holders.len(),
+        1,
+        "the authored clear wins over the registered declaration"
+    );
+    std::fs::remove_file(path).unwrap();
 }

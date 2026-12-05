@@ -9271,7 +9271,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "set_semantic_references",
-        description = "Replace (default), add or remove versioned external vocabulary references on an entity (element_id; one undoable edit plan), a Definition (definition_id), or one of its parameters (definition_id + parameter_name). Changing a vocabulary version is always this explicit edit: add the new reference and remove the old; nothing ever rewrites a binding for you."
+        description = "Replace (default), add or remove versioned external vocabulary references on an entity (element_id; one undoable edit plan), a Definition (definition_id), one of its parameters (definition_id + parameter_name), or one of its property-set descriptors (definition_id + property_set + property_name; undoable and saved with the project). Changing a vocabulary version is always this explicit edit: add the new reference and remove the old; nothing ever rewrites a binding for you."
     )]
     pub(super) async fn set_semantic_references_tool(
         &self,

@@ -44,6 +44,7 @@ use crate::{
         modeling::{
             definition::{DefinitionLibraryRegistry, DefinitionSnapshot},
             dependency_graph::stamp_authored_entity_dependencies,
+            property_sets::{PropertyReferenceOverrides, PropertySetSchemaRegistry},
         },
         named_views::NamedViewRegistry,
         property_edit::PropertyEditState,
@@ -332,6 +333,9 @@ struct ProjectFile {
     definitions: Option<DefinitionSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     definition_libraries: Option<DefinitionLibraryRegistry>,
+    /// Authored semantic references of property descriptors (ADR-068 §4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    property_semantic_references: Option<PropertyReferenceOverrides>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     named_views: Option<NamedViewRegistry>,
     /// The orbit camera as the user left it, so reopening restores the view
@@ -780,6 +784,7 @@ pub fn new_document(world: &mut World) {
     if let Err(error) = apply_registered_bundled_definition_libraries(world) {
         error!("Failed to restore bundled definition libraries for new document: {error}");
     }
+    restore_property_reference_overrides(world, PropertyReferenceOverrides::default());
     world.insert_resource(NamedViewRegistry::default());
     world.insert_resource(SceneLightingSettings::default());
     // Curation substrate (ADR-040 / PP80): reset the SourceRegistry's
@@ -1754,6 +1759,10 @@ fn build_project_file(world: &mut World) -> Result<ProjectFile, String> {
         textures,
         definitions,
         definition_libraries,
+        property_semantic_references: world
+            .get_resource::<PropertyReferenceOverrides>()
+            .filter(|overrides| !overrides.is_empty())
+            .cloned(),
         named_views,
         viewport_camera: current_viewport_camera(world),
         lighting,
@@ -1823,6 +1832,7 @@ pub(crate) fn serialize_entity_records_as_project(
         textures,
         definitions,
         definition_libraries: None,
+        property_semantic_references: None,
         named_views,
         viewport_camera: None,
         lighting,
@@ -2063,6 +2073,26 @@ pub(crate) fn restore_or_frame_camera_on_document_open(world: &mut World) {
     crate::plugins::command_registry::frame_camera_on_document_open(world);
 }
 
+/// Replace the authored property-descriptor references and re-apply them to
+/// the registered schemas. Registered schemas are runtime data, so a previous
+/// document's overrides are first withdrawn.
+fn restore_property_reference_overrides(world: &mut World, next: PropertyReferenceOverrides) {
+    let previous = world
+        .remove_resource::<PropertyReferenceOverrides>()
+        .unwrap_or_default();
+    if let Some(mut registry) = world.get_resource_mut::<PropertySetSchemaRegistry>() {
+        // Withdrawn overrides lose their effect; only declared schemas remain
+        // authoritative for descriptors the new document does not override.
+        for entry in previous.iter() {
+            if next.get(&entry.key).is_none() {
+                registry.set_property_references(&entry.key, Default::default());
+            }
+        }
+        next.apply_to(&mut registry);
+    }
+    world.insert_resource(next);
+}
+
 fn load_project(world: &mut World, project: ProjectFile) -> Result<(), String> {
     let ProjectFile {
         extensions,
@@ -2078,6 +2108,7 @@ fn load_project(world: &mut World, project: ProjectFile) -> Result<(), String> {
         textures,
         definitions,
         definition_libraries,
+        property_semantic_references,
         named_views,
         viewport_camera,
         lighting,
@@ -2309,6 +2340,7 @@ fn load_project(world: &mut World, project: ProjectFile) -> Result<(), String> {
     if let Err(error) = apply_registered_bundled_definition_libraries(world) {
         error!("Failed to restore bundled definition libraries after project load: {error}");
     }
+    restore_property_reference_overrides(world, property_semantic_references.unwrap_or_default());
     world.insert_resource(named_views.unwrap_or_default());
     world.insert_resource(SavedViewportCamera(viewport_camera));
     if let Some(lighting) = lighting {
@@ -3235,6 +3267,7 @@ mod tests {
             textures: None,
             definitions: None,
             definition_libraries: None,
+            property_semantic_references: None,
             named_views: None,
             viewport_camera: None,
             lighting: Some(SceneLightingSettings::default()),
@@ -3406,6 +3439,7 @@ mod tests {
                 textures: None,
                 definitions: None,
                 definition_libraries: None,
+                property_semantic_references: None,
                 named_views: None,
                 viewport_camera: None,
                 lighting: Some(SceneLightingSettings::default()),
@@ -3863,6 +3897,7 @@ mod tests {
                 textures: None,
                 definitions: None,
                 definition_libraries: None,
+                property_semantic_references: None,
                 named_views: None,
                 viewport_camera: None,
                 lighting: Some(SceneLightingSettings::default()),
@@ -3900,6 +3935,7 @@ mod tests {
                 textures: None,
                 definitions: None,
                 definition_libraries: None,
+                property_semantic_references: None,
                 named_views: None,
                 viewport_camera: None,
                 lighting: None,
@@ -3940,6 +3976,7 @@ mod tests {
                 textures: None,
                 definitions: None,
                 definition_libraries: None,
+                property_semantic_references: None,
                 named_views: None,
                 viewport_camera: None,
                 lighting: None,
@@ -3994,6 +4031,7 @@ mod tests {
             textures: None,
             definitions: None,
             definition_libraries: None,
+            property_semantic_references: None,
             named_views: None,
             viewport_camera: None,
             lighting: Some(SceneLightingSettings::default()),
@@ -4074,6 +4112,7 @@ mod tests {
             textures: None,
             definitions: None,
             definition_libraries: None,
+            property_semantic_references: None,
             named_views: None,
             viewport_camera: None,
             lighting: Some(SceneLightingSettings::default()),
@@ -5200,6 +5239,7 @@ mod tests {
             textures: None,
             definitions: None,
             definition_libraries: None,
+            property_semantic_references: None,
             named_views: None,
             viewport_camera: None,
             lighting: Some(SceneLightingSettings::default()),

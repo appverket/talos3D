@@ -53,7 +53,7 @@ fn allocate_stable_id(prefix: &str, counter: &AtomicU64) -> String {
 ///
 /// Generated from a millisecond-precision timestamp combined with a
 /// process-global monotonic counter, giving uniqueness across restarts.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "model-api", derive(schemars::JsonSchema))]
 pub struct DefinitionId(pub String);
 
