@@ -6,8 +6,9 @@ pub mod prelude {
         TerrainProviderRegistryAppExt, WorkbenchDescriptor, CAPABILITY_API_VERSION,
     };
     pub use crate::commands::{
-        activate_tool_command, CommandCategory, CommandDescriptor, CommandRegistryAppExt,
-        CommandResult, IconRegistry, ViewportContextCommandRegistry,
+        activate_tool_command, CommandCategory, CommandChoice, CommandChoiceSpec,
+        CommandDescriptor, CommandRegistryAppExt, CommandResult, IconRegistry,
+        ViewportContextCommandRegistry,
     };
     pub use crate::definitions::{
         BindingSide, ConstraintSeverity, OverridePolicy, ParamType, ParameterBinding, ParameterDef,
@@ -41,8 +42,9 @@ pub mod capabilities {
 
 pub mod commands {
     pub use talos3d_core::plugins::command_registry::{
-        activate_tool_command, CommandCategory, CommandDescriptor, CommandRegistryAppExt,
-        CommandResult, IconRegistry, ViewportContextCommandRegistry,
+        activate_tool_command, CommandCategory, CommandChoice, CommandChoiceSpec,
+        CommandDescriptor, CommandRegistryAppExt, CommandResult, IconRegistry,
+        ViewportContextCommandRegistry,
     };
 }
 

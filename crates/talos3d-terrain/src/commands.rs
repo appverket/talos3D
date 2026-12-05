@@ -1,7 +1,8 @@
 use bevy::{ecs::world::EntityRef, prelude::*};
 use serde_json::Value;
 use talos3d_capability_api::commands::{
-    CommandCategory, CommandDescriptor, CommandRegistryAppExt, CommandResult,
+    CommandCategory, CommandChoice, CommandChoiceSpec, CommandDescriptor, CommandRegistryAppExt,
+    CommandResult,
 };
 use talos3d_core::plugins::{
     command_registry::activate_tool_command,
@@ -156,25 +157,25 @@ impl Plugin for TerrainCommandPlugin {
             },
             execute_cut_fill_analysis,
         )
-        .register_command(
+        .register_choice_command(
             CommandDescriptor {
                 id: "terrain.set_visualization_mode".to_string(),
-                label: "Cycle Terrain Visualization".to_string(),
-                description: "Switch terrain shading between standard, slope, aspect, elevation bands, and the latest cut/fill result.".to_string(),
+                label: "Terrain Visualization".to_string(),
+                description: "Set the terrain shading mode: standard, slope, aspect, elevation bands, or the latest cut/fill result. Without a mode argument, advances to the next mode.".to_string(),
                 category: CommandCategory::View,
                 parameters: Some(serde_json::json!({
                     "type": "object",
-                                        "properties": {
+                    "properties": {
                         "mode": {
                             "type": "string",
-                            "enum": ["standard", "slope", "aspect", "elevation_bands", "cut_fill"]
+                            "enum": TerrainVisualizationMode::ALL.map(TerrainVisualizationMode::as_str)
                         },
                         "elevation_band_width": {"type": "number", "minimum": 0.0001}
                     }
                 })),
                 default_shortcut: None,
                 icon: Some("icon.view".to_string()),
-                hint: Some("Set the active terrain visualization mode".to_string()),
+                hint: Some("Choose how terrain surfaces are shaded".to_string()),
                 requires_selection: false,
                 show_in_menu: true,
                 version: 1,
@@ -182,6 +183,7 @@ impl Plugin for TerrainCommandPlugin {
                 capability_id: Some("terrain".to_string()),
             },
             execute_set_visualization_mode,
+            visualization_mode_choices(),
         )
         .register_command(
             CommandDescriptor {
@@ -892,8 +894,10 @@ fn execute_set_visualization_mode(
         // and the menu without one row per mode.
         None => world
             .get_resource::<TerrainVisualizationState>()
-            .map(|state| state.mode.next())
-            .unwrap_or_default(),
+            .copied()
+            .unwrap_or_default()
+            .mode
+            .next(),
     };
     let requested_band_width = parameters
         .get("elevation_band_width")
@@ -1369,15 +1373,27 @@ fn parse_elevation_curve_type(value: &str) -> Result<ElevationCurveType, String>
 }
 
 fn parse_visualization_mode(value: &str) -> Result<TerrainVisualizationMode, String> {
-    match value {
-        "standard" => Ok(TerrainVisualizationMode::Standard),
-        "slope" => Ok(TerrainVisualizationMode::Slope),
-        "aspect" => Ok(TerrainVisualizationMode::Aspect),
-        "elevation_bands" | "elevation-bands" => Ok(TerrainVisualizationMode::ElevationBands),
-        "cut_fill" | "cut-fill" => Ok(TerrainVisualizationMode::CutFill),
-        _ => Err(
-            "mode must be one of: standard, slope, aspect, elevation_bands, cut_fill".to_string(),
-        ),
+    TerrainVisualizationMode::parse(value).ok_or_else(|| {
+        let valid = TerrainVisualizationMode::ALL.map(TerrainVisualizationMode::as_str);
+        format!("mode must be one of: {}", valid.join(", "))
+    })
+}
+
+/// Menu model for the visualization command: one radio-style row per mode,
+/// the active one checked.
+fn visualization_mode_choices() -> CommandChoiceSpec {
+    CommandChoiceSpec {
+        parameter: "mode".to_string(),
+        choices: TerrainVisualizationMode::ALL
+            .map(|mode| CommandChoice::new(mode.as_str(), mode.label()))
+            .into(),
+        current: |world| {
+            let state = world
+                .get_resource::<TerrainVisualizationState>()
+                .copied()
+                .unwrap_or_default();
+            Some(state.mode.as_str().to_string())
+        },
     }
 }
 
@@ -1692,6 +1708,7 @@ mod tests {
         world.insert_resource(Messages::<EndCommandGroup>::default());
         world.insert_resource(ElementIdAllocator::default());
         world.insert_resource(StatusBarData::default());
+        world.register_component::<TerrainSurface>();
         world
     }
 
@@ -1999,6 +2016,102 @@ mod tests {
             world.resource::<StatusBarData>().hint,
             "Terrain visualization: Elevation bands"
         );
+    }
+
+    #[test]
+    fn every_mode_can_be_set_explicitly() {
+        for mode in TerrainVisualizationMode::ALL {
+            let mut world = init_command_test_world();
+            // Start from a different mode so a no-op cannot pass.
+            world.insert_resource(TerrainVisualizationState {
+                mode: mode.next(),
+                ..Default::default()
+            });
+            let result =
+                execute_set_visualization_mode(&mut world, &json!({"mode": mode.as_str()}))
+                    .expect("explicit mode is accepted");
+            assert_eq!(world.resource::<TerrainVisualizationState>().mode, mode);
+            assert_eq!(result.output.unwrap()["mode"], json!(mode.as_str()));
+        }
+    }
+
+    #[test]
+    fn invalid_mode_is_refused_and_state_is_unchanged() {
+        let mut world = init_command_test_world();
+        world.insert_resource(TerrainVisualizationState {
+            mode: TerrainVisualizationMode::Slope,
+            ..Default::default()
+        });
+        for bad in [json!({"mode": "sepia"}), json!({"mode": ""})] {
+            let error = execute_set_visualization_mode(&mut world, &bad)
+                .expect_err("unknown mode must be refused");
+            assert!(error.contains("standard, slope, aspect"), "{error}");
+        }
+        assert_eq!(
+            world.resource::<TerrainVisualizationState>().mode,
+            TerrainVisualizationMode::Slope
+        );
+    }
+
+    #[test]
+    fn parameterless_invocation_still_cycles_through_every_mode() {
+        let mut world = init_command_test_world();
+        let mut seen = vec![];
+        for _ in 0..TerrainVisualizationMode::ALL.len() {
+            execute_set_visualization_mode(&mut world, &json!({})).expect("cycle succeeds");
+            seen.push(world.resource::<TerrainVisualizationState>().mode);
+        }
+        let mut expected = TerrainVisualizationMode::ALL.to_vec();
+        expected.rotate_left(1);
+        assert_eq!(seen, expected);
+    }
+
+    #[test]
+    fn menu_model_lists_all_modes_with_current_checked() {
+        use talos3d_core::plugins::command_registry::{
+            refresh_command_toggle_states, CommandToggleStates,
+        };
+
+        for current in TerrainVisualizationMode::ALL {
+            let mut app = App::new();
+            app.insert_resource(TerrainVisualizationState {
+                mode: current,
+                ..Default::default()
+            });
+            TerrainCommandPlugin.build(&mut app);
+            refresh_command_toggle_states(app.world_mut());
+
+            let states = app.world().resource::<CommandToggleStates>();
+            let menu = states
+                .choice_menu("terrain.set_visualization_mode")
+                .expect("visualization command exposes a choice menu");
+            let expected: Vec<(&str, bool)> = TerrainVisualizationMode::ALL
+                .iter()
+                .map(|mode| (mode.label(), *mode == current))
+                .collect();
+            assert_eq!(menu.rows(), expected);
+            assert_eq!(
+                menu.parameters_for(&menu.choices[1]),
+                json!({"mode": "slope"})
+            );
+
+            // The declared schema enum and the menu offer the same modes.
+            let registry = app
+                .world()
+                .resource::<talos3d_core::plugins::command_registry::CommandRegistry>();
+            let schema = registry
+                .get("terrain.set_visualization_mode")
+                .and_then(|d| d.parameters.as_ref())
+                .expect("schema");
+            let enum_values: Vec<&str> = schema["properties"]["mode"]["enum"]
+                .as_array()
+                .expect("mode enum")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            let menu_values: Vec<&str> = menu.choices.iter().map(|c| c.value.as_str()).collect();
+            assert_eq!(enum_values, menu_values);
+        }
     }
 
     #[test]

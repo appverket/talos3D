@@ -98,8 +98,8 @@ use crate::plugins::{
     },
     command_registry::{
         ordered_menu_categories, queue_command_invocation_resource, viewport_context_commands,
-        CommandCategory, CommandDescriptor, CommandRegistry, CommandRegistryAppExt,
-        CommandToggleStates, IconRegistry, PendingCommandInvocations,
+        CommandCategory, CommandChoiceMenu, CommandDescriptor, CommandRegistry,
+        CommandRegistryAppExt, CommandToggleStates, IconRegistry, PendingCommandInvocations,
         ViewportContextCommandRegistry,
     },
     commands::{
@@ -1865,6 +1865,18 @@ fn draw_command_menu_button(
     toggle_states: &CommandToggleStates,
 ) {
     let enabled = !descriptor.requires_selection || selection_count > 0;
+    if let Some(menu) = toggle_states.choice_menu(&descriptor.id) {
+        draw_choice_command_submenu(
+            ui,
+            descriptor,
+            menu,
+            enabled,
+            pending_command_invocations,
+            status_bar_data,
+            hovered_menu_hint,
+        );
+        return;
+    }
     let shortcut = descriptor
         .default_shortcut
         .as_deref()
@@ -1888,6 +1900,42 @@ fn draw_command_menu_button(
             descriptor,
         );
     }
+}
+
+/// A choice command is a submenu of radio-style rows. Each row invokes the
+/// command with its explicit value; the active value is checked.
+fn draw_choice_command_submenu(
+    ui: &mut egui::Ui,
+    descriptor: &CommandDescriptor,
+    menu: &CommandChoiceMenu,
+    enabled: bool,
+    pending_command_invocations: &mut PendingCommandInvocations,
+    status_bar_data: &mut StatusBarData,
+    hovered_menu_hint: &mut Option<String>,
+) {
+    menu_submenu(ui, &descriptor.label, |ui| {
+        for choice in &menu.choices {
+            let response = menu_row_button_state(
+                ui,
+                enabled,
+                Some(menu.is_checked(choice)),
+                &choice.label,
+                None,
+            );
+            if enabled && response.contains_pointer() {
+                *hovered_menu_hint = descriptor.hint.clone();
+            }
+            if enabled && response.clicked() {
+                egui::Popup::close_all(ui.ctx());
+                status_bar_data.begin_command(format!("{}: {}", descriptor.label, choice.label));
+                queue_command_invocation_resource(
+                    pending_command_invocations,
+                    descriptor.id.clone(),
+                    menu.parameters_for(choice),
+                );
+            }
+        }
+    });
 }
 
 /// Every menu row (commands, toggles and cascades) uses the same leading

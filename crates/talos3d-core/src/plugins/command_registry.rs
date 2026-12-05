@@ -133,12 +133,77 @@ pub type CommandHandler = fn(&mut World, &Value) -> Result<CommandResult, String
 /// is kept, and menus read it generically rather than special-casing ids.
 pub type CommandStateProbe = fn(&World) -> bool;
 
+/// One selectable value of a [`CommandChoiceSpec`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandChoice {
+    /// Value sent as the command parameter.
+    pub value: String,
+    /// Label shown in menus.
+    pub label: String,
+}
+
+impl CommandChoice {
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+        }
+    }
+}
+
+/// Reports which choice of a [`CommandChoiceSpec`] is currently active.
+pub type CommandChoiceProbe = fn(&World) -> Option<String>;
+
+/// Declares that one string parameter of a command selects exactly one value
+/// out of a closed set.
+///
+/// Menus render such a command as a submenu with one radio-style row per
+/// choice, each invoking the same command with `{parameter: value}` and the
+/// active one checked. Invoking the command without arguments keeps whatever
+/// behaviour the handler defines (for example cycling), so keyboard and agent
+/// callers are unaffected.
+#[derive(Debug, Clone)]
+pub struct CommandChoiceSpec {
+    pub parameter: String,
+    pub choices: Vec<CommandChoice>,
+    pub current: CommandChoiceProbe,
+}
+
+/// Menu model of a choice command: what to list and what is checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandChoiceMenu {
+    pub parameter: String,
+    pub choices: Vec<CommandChoice>,
+    pub current: Option<String>,
+}
+
+impl CommandChoiceMenu {
+    /// Whether `choice` is the active one.
+    pub fn is_checked(&self, choice: &CommandChoice) -> bool {
+        self.current.as_deref() == Some(choice.value.as_str())
+    }
+
+    /// Command parameters that select `choice`.
+    pub fn parameters_for(&self, choice: &CommandChoice) -> Value {
+        serde_json::json!({ self.parameter.as_str(): choice.value })
+    }
+
+    /// `(label, checked)` rows in display order.
+    pub fn rows(&self) -> Vec<(&str, bool)> {
+        self.choices
+            .iter()
+            .map(|choice| (choice.label.as_str(), self.is_checked(choice)))
+            .collect()
+    }
+}
+
 #[derive(Clone)]
 struct RegisteredCommand {
     preset: Option<Value>,
     descriptor: CommandDescriptor,
     handler: CommandHandler,
     state_probe: Option<CommandStateProbe>,
+    choice_spec: Option<CommandChoiceSpec>,
 }
 
 /// Current on/off state of every command that declared a [`CommandStateProbe`],
@@ -146,6 +211,7 @@ struct RegisteredCommand {
 #[derive(Resource, Default, Debug, Clone)]
 pub struct CommandToggleStates {
     states: HashMap<String, bool>,
+    choice_menus: HashMap<String, CommandChoiceMenu>,
 }
 
 impl CommandToggleStates {
@@ -153,6 +219,11 @@ impl CommandToggleStates {
     /// action that has no on/off state to show.
     pub fn get(&self, command_id: &str) -> Option<bool> {
         self.states.get(command_id).copied()
+    }
+
+    /// Menu model for a command registered with a [`CommandChoiceSpec`].
+    pub fn choice_menu(&self, command_id: &str) -> Option<&CommandChoiceMenu> {
+        self.choice_menus.get(command_id)
     }
 }
 
@@ -179,7 +250,33 @@ pub fn refresh_command_toggle_states(world: &mut World) {
             (id, state)
         })
         .collect();
-    world.insert_resource(CommandToggleStates { states });
+    let choice_menus = choice_menus_from_registry(world);
+    world.insert_resource(CommandToggleStates {
+        states,
+        choice_menus,
+    });
+}
+
+/// Evaluate every registered choice probe against the current world.
+fn choice_menus_from_registry(world: &World) -> HashMap<String, CommandChoiceMenu> {
+    let Some(registry) = world.get_resource::<CommandRegistry>() else {
+        return HashMap::new();
+    };
+    registry
+        .commands
+        .iter()
+        .filter_map(|command| {
+            let spec = command.choice_spec.as_ref()?;
+            Some((
+                command.descriptor.id.clone(),
+                CommandChoiceMenu {
+                    parameter: spec.parameter.clone(),
+                    choices: spec.choices.clone(),
+                    current: (spec.current)(world),
+                },
+            ))
+        })
+        .collect()
 }
 
 #[derive(Resource, Default)]
@@ -253,6 +350,7 @@ impl CommandRegistry {
             descriptor,
             handler,
             state_probe,
+            choice_spec: None,
         });
     }
 
@@ -382,6 +480,16 @@ pub trait CommandRegistryAppExt {
         state_probe: CommandStateProbe,
     ) -> &mut Self;
 
+    /// Register a command whose `choice.parameter` picks one value out of a
+    /// closed set. Menus show it as a radio-style submenu bound to the same
+    /// command, with the active value checked.
+    fn register_choice_command(
+        &mut self,
+        descriptor: CommandDescriptor,
+        handler: CommandHandler,
+        choice: CommandChoiceSpec,
+    ) -> &mut Self;
+
     /// Evaluate this condition once when the user opens the viewport menu.
     fn register_viewport_context_command_if(
         &mut self,
@@ -463,6 +571,28 @@ impl CommandRegistryAppExt for App {
             handler,
             Some(state_probe),
         );
+        self
+    }
+
+    fn register_choice_command(
+        &mut self,
+        descriptor: CommandDescriptor,
+        handler: CommandHandler,
+        choice: CommandChoiceSpec,
+    ) -> &mut Self {
+        let id = descriptor.id.clone();
+        // A rejected duplicate must not hand its choices to the first command.
+        let is_new = self
+            .world()
+            .get_resource::<CommandRegistry>()
+            .is_none_or(|registry| registry.get(&id).is_none());
+        self.register_command(descriptor, handler);
+        if is_new {
+            let mut registry = self.world_mut().resource_mut::<CommandRegistry>();
+            if let Some(index) = registry.index_by_id.get(&id).copied() {
+                registry.commands[index].choice_spec = Some(choice);
+            }
+        }
         self
     }
 
@@ -1685,5 +1815,69 @@ mod tests {
         };
         selected_ids.sort();
         assert_eq!(selected_ids, vec![1, 2]);
+    }
+    #[derive(Resource, Default)]
+    struct TestChoice(String);
+
+    fn test_choice_descriptor() -> CommandDescriptor {
+        CommandDescriptor {
+            id: "test.choice".to_string(),
+            label: "Pick".to_string(),
+            description: "choice command".to_string(),
+            category: CommandCategory::View,
+            parameters: None,
+            default_shortcut: None,
+            icon: None,
+            hint: None,
+            requires_selection: false,
+            show_in_menu: true,
+            version: 1,
+            activates_tool: None,
+            capability_id: None,
+        }
+    }
+
+    fn test_choice_spec() -> CommandChoiceSpec {
+        CommandChoiceSpec {
+            parameter: "mode".to_string(),
+            choices: vec![
+                CommandChoice::new("a", "Alpha"),
+                CommandChoice::new("b", "Beta"),
+            ],
+            current: |world| Some(world.resource::<TestChoice>().0.clone()),
+        }
+    }
+
+    #[test]
+    fn choice_command_menu_model_lists_choices_with_current_checked() {
+        let mut app = App::new();
+        app.init_resource::<CommandRegistry>()
+            .insert_resource(TestChoice("b".to_string()))
+            .register_choice_command(test_choice_descriptor(), execute_noop, test_choice_spec());
+        refresh_command_toggle_states(app.world_mut());
+
+        let states = app.world().resource::<CommandToggleStates>();
+        let menu = states.choice_menu("test.choice").expect("choice menu");
+        assert_eq!(menu.rows(), vec![("Alpha", false), ("Beta", true)]);
+        assert_eq!(
+            menu.parameters_for(&menu.choices[0]),
+            serde_json::json!({"mode": "a"})
+        );
+        assert!(states.choice_menu("core.new").is_none());
+    }
+
+    #[test]
+    fn duplicate_choice_registration_does_not_override_first() {
+        let mut app = App::new();
+        app.init_resource::<CommandRegistry>()
+            .insert_resource(TestChoice::default())
+            .register_command(test_choice_descriptor(), execute_noop)
+            .register_choice_command(test_choice_descriptor(), execute_noop, test_choice_spec());
+        refresh_command_toggle_states(app.world_mut());
+        assert!(app
+            .world()
+            .resource::<CommandToggleStates>()
+            .choice_menu("test.choice")
+            .is_none());
     }
 }

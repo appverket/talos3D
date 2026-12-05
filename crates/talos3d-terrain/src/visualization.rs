@@ -29,6 +29,23 @@ pub enum TerrainVisualizationMode {
 }
 
 impl TerrainVisualizationMode {
+    /// Every mode, in cycle and menu order.
+    pub const ALL: [Self; 5] = [
+        Self::Standard,
+        Self::Slope,
+        Self::Aspect,
+        Self::ElevationBands,
+        Self::CutFill,
+    ];
+
+    /// Parse a mode from its [`as_str`](Self::as_str) id (hyphens accepted).
+    pub fn parse(value: &str) -> Option<Self> {
+        let normalized = value.replace('-', "_");
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.as_str() == normalized)
+    }
+
     /// The next mode in a fixed cycle, so a no-argument invocation (a menu
     /// click, a shortcut) can advance through every mode.
     pub fn next(self) -> Self {
