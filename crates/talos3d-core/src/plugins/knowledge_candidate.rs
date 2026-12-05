@@ -20,8 +20,9 @@ pub struct Request {
     /// Optional bounded native integration scenario in an empty disposable document.
     #[serde(default)]
     pub scenario: Option<scenario::Scenario>,
-    /// The candidate asset, or `{"asset_ref": "<content_hash>"}` to evaluate
-    /// an asset this runtime already decoded (exact bytes, no resend).
+    /// The candidate asset, or `{"asset_ref": "<content_hash>"}` to evaluate an
+    /// asset this runtime already decoded or a shared release this app admitted,
+    /// such as a pinned baseline (exact bytes, no resend).
     #[serde(deserialize_with = "knowledge_cloud::asset_ref::deserialize")]
     #[schemars(with = "knowledge_cloud::asset_ref::AssetOrRef")]
     pub asset: knowledge_cloud::Asset,

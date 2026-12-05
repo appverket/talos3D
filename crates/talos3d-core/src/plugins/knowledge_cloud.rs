@@ -165,12 +165,47 @@ pub mod asset_ref {
     use std::collections::VecDeque;
     use std::sync::{Mutex, OnceLock};
 
-    const MAX_RETAINED: usize = 16;
-
-    fn cache() -> &'static Mutex<VecDeque<(String, Asset)>> {
-        static CACHE: OnceLock<Mutex<VecDeque<(String, Asset)>>> = OnceLock::new();
-        CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
+    /// A bounded, most-recent-first store of decoded assets keyed by revision.
+    struct Retained {
+        entries: OnceLock<Mutex<VecDeque<(String, Asset)>>>,
+        max: usize,
     }
+    impl Retained {
+        const fn new(max: usize) -> Self {
+            Self {
+                entries: OnceLock::new(),
+                max,
+            }
+        }
+        fn insert(&self, revision: String, asset: &Asset) {
+            let mut entries = self
+                .entries
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            entries.retain(|(r, _)| *r != revision);
+            entries.push_back((revision, asset.clone()));
+            while entries.len() > self.max {
+                entries.pop_front();
+            }
+        }
+        fn find(&self, revision: &str) -> Option<Asset> {
+            let entries = self
+                .entries
+                .get()?
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            entries
+                .iter()
+                .find(|(r, _)| r == revision)
+                .map(|(_, asset)| asset.clone())
+        }
+    }
+    /// Assets a runtime tool decoded in this app session.
+    static DECODED: Retained = Retained::new(16);
+    /// Shared releases this app admitted, keyed by their released content hash,
+    /// so a reviewer can execute a pinned baseline from its exact bytes.
+    static RELEASED: Retained = Retained::new(64);
 
     /// The same canonical revision `check_knowledge_candidate` reports.
     pub fn revision(asset: &Asset) -> Option<String> {
@@ -180,27 +215,23 @@ pub mod asset_ref {
     }
 
     pub fn retain(asset: &Asset) {
-        let Some(revision) = revision(asset) else {
-            return;
-        };
-        let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
-        cache.retain(|(r, _)| *r != revision);
-        cache.push_back((revision, asset.clone()));
-        while cache.len() > MAX_RETAINED {
-            cache.pop_front();
+        if let Some(revision) = revision(asset) {
+            DECODED.insert(revision, asset);
         }
     }
 
+    /// Records a shared release whose bytes matched `content_hash` on admission.
+    pub(super) fn retain_release(content_hash: &str, asset: &Asset) {
+        RELEASED.insert(content_hash.to_owned(), asset);
+    }
+
     pub fn resolve(revision: &str) -> Option<Asset> {
-        let cache = cache().lock().unwrap_or_else(|e| e.into_inner());
-        cache
-            .iter()
-            .find(|(r, _)| r == revision)
-            .map(|(_, asset)| asset.clone())
+        DECODED.find(revision).or_else(|| RELEASED.find(revision))
     }
 
     /// Accepts the asset object, the same object serialized as a JSON string,
-    /// or `{"asset_ref": "<content_hash>"}` naming an asset this runtime decoded.
+    /// or `{"asset_ref": "<content_hash>"}` naming an asset this runtime decoded
+    /// or a shared release this app admitted.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Asset, D::Error> {
         let mut value = Value::deserialize(deserializer)?;
         if let Value::String(text) = &value {
@@ -213,7 +244,7 @@ pub mod asset_ref {
                     .ok_or_else(|| D::Error::custom("asset_ref must be a content_hash string"))?;
                 return resolve(reference).ok_or_else(|| {
                     D::Error::custom(format!(
-                        "asset_ref {reference} is not retained by this runtime; pass the exact asset object once"
+                        "asset_ref {reference} is neither a recently decoded asset nor a shared release admitted by this app; pass the exact asset object once"
                     ))
                 });
             }
@@ -232,7 +263,9 @@ pub mod asset_ref {
         Ref {
             /// content_hash of an asset this runtime already checked or
             /// evaluated in this app session (for example the exact candidate
-            /// under review). Resolves only to byte-identical content.
+            /// under review), or the released content_hash of a shared release
+            /// this app admitted (for example a pinned baseline). Resolves only
+            /// to byte-identical content.
             asset_ref: String,
         },
     }
@@ -242,7 +275,8 @@ pub mod asset_ref {
 #[serde(deny_unknown_fields)]
 pub struct CandidateCheck {
     /// The candidate asset, or `{"asset_ref": "<content_hash>"}` to reuse an
-    /// asset this runtime already decoded without resending it.
+    /// asset this runtime already decoded, or a shared release this app
+    /// admitted, without resending it.
     #[serde(deserialize_with = "asset_ref::deserialize")]
     #[schemars(with = "asset_ref::AssetOrRef")]
     pub asset: Asset,
@@ -406,6 +440,10 @@ pub(crate) fn admit_revision(
         || asset.contains_private_context
     {
         return Err("Knowledge release identity mismatch".into());
+    }
+    // Only unscoped shared releases; scoped retrievals stay private.
+    if scope.is_none() {
+        asset_ref::retain_release(content_hash, &asset);
     }
     Ok(AdmittedAsset {
         asset,
@@ -1427,7 +1465,7 @@ mod tests {
         let revision = asset_ref::revision(&asset).unwrap();
         let unknown = "f".repeat(64);
         let miss = serde_json::from_value::<CandidateCheck>(json!({"asset":{"asset_ref":unknown}}));
-        assert!(miss.err().unwrap().to_string().contains("not retained"));
+        assert!(miss.err().unwrap().to_string().contains("neither"));
         // Decoding the object (also when sent as a JSON string) retains it.
         let text = serde_json::to_string(&asset).unwrap();
         let inline: CandidateCheck = serde_json::from_value(json!({ "asset": text })).unwrap();
@@ -1438,6 +1476,34 @@ mod tests {
         let evaluated: candidate_runtime::Request =
             serde_json::from_value(json!({"asset":{"asset_ref":revision}})).unwrap();
         assert_eq!(asset_ref::revision(&evaluated.asset).unwrap(), revision);
+    }
+
+    #[test]
+    fn admitted_shared_release_resolves_by_its_released_content_hash() {
+        let asset = passage("asset-ref-release").asset;
+        // Released bytes need not be the canonical re-serialization.
+        let bytes = serde_json::to_vec_pretty(&asset).unwrap();
+        let hash = hex::encode(Sha256::digest(&bytes));
+        assert_ne!(Some(hash.clone()), asset_ref::revision(&asset));
+        assert!(asset_ref::resolve(&hash).is_none());
+        admit_revision(&bytes, &asset.id, &hash, &json!(asset.kind), None).unwrap();
+        let baseline: candidate_runtime::Request =
+            serde_json::from_value(json!({"asset":{"asset_ref":hash}})).unwrap();
+        assert_eq!(baseline.asset.id, asset.id);
+        // Scoped (private) retrievals are not exposed by reference.
+        let private = passage("asset-ref-private").asset;
+        let bytes = serde_json::to_vec_pretty(&private).unwrap();
+        let hash = hex::encode(Sha256::digest(&bytes));
+        let scope: evaluation::Scope = serde_json::from_value(json!({"manifest_sha256":"m","contract_sha256":"c","slot_id":"s","nonce":"n","arm":"a","native_instance_id":"i"})).unwrap();
+        admit_revision(
+            &bytes,
+            &private.id,
+            &hash,
+            &json!(private.kind),
+            Some(&scope),
+        )
+        .unwrap();
+        assert!(asset_ref::resolve(&hash).is_none());
     }
 
     #[test]
