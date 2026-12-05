@@ -442,6 +442,51 @@ mod tests {
     }
 
     #[test]
+    fn creates_queued_in_one_frame_all_join_the_active_draft() {
+        let mut app = drafting_app();
+        let draft_id = enter_drafting_on(
+            &mut app,
+            &plane(Vec3::new(0.0, 0.0, -4.0), Vec3::NEG_Z, Vec3::X),
+        );
+        let ids = [ElementId(600), ElementId(601), ElementId(602)];
+        for (index, id) in ids.iter().enumerate() {
+            crate::plugins::commands::enqueue_create_boxed_entity(
+                app.world_mut(),
+                unit_box(*id, Vec3::new(index as f32 * 2.0, 1.0, 0.0)),
+            );
+        }
+        app.update();
+        let mut members = draft_members(app.world(), draft_id);
+        members.sort();
+        assert_eq!(
+            members,
+            ids.to_vec(),
+            "no create may drop an earlier member"
+        );
+
+        app.world_mut()
+            .resource_mut::<PendingCommandQueue>()
+            .queue_undo();
+        app.update();
+        let mut members = draft_members(app.world(), draft_id);
+        members.sort();
+        assert_eq!(
+            members,
+            ids[..2].to_vec(),
+            "one undo removes only the last create and its membership"
+        );
+        assert!(find_entity_by_element_id_readonly(app.world(), ids[2]).is_none());
+
+        app.world_mut()
+            .resource_mut::<PendingCommandQueue>()
+            .queue_redo();
+        app.update();
+        let mut members = draft_members(app.world(), draft_id);
+        members.sort();
+        assert_eq!(members, ids.to_vec());
+    }
+
+    #[test]
     fn viewport_tool_and_agent_command_author_the_same_entity() {
         let elevation = plane(Vec3::new(0.0, 0.0, -4.0), Vec3::NEG_Z, Vec3::X);
         let request = CreateBoxCommand {

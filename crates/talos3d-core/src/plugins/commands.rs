@@ -232,6 +232,78 @@ impl EditorCommand for ModifyEntitiesHistoryCommand {
     }
 }
 
+/// Before/after snapshots that add `member` to `container`, or `None` when the
+/// container is gone or already holds the member.
+type MembershipAddSnapshots =
+    fn(&World, ElementId, ElementId) -> Option<(BoxedEntity, BoxedEntity)>;
+
+/// Adds a freshly created entity to a container, resolving the container's
+/// snapshots when the command applies rather than when it is queued.
+///
+/// Several creates queued in one frame (a batched agent call, a multi-create
+/// tool) would otherwise each capture the same stale container snapshot, and
+/// the last one applied would silently drop the earlier members. Resolving at
+/// apply time extends the container's current membership; the resolved pair is
+/// kept so undo and redo restore exactly what was applied. The edit still runs
+/// through the shared `core.authored_changes` plan; a refusal leaves the
+/// membership unapplied and is logged.
+struct AddMembershipHistoryCommand {
+    label: &'static str,
+    container: ElementId,
+    member: ElementId,
+    snapshots: MembershipAddSnapshots,
+    resolved: Option<(BoxedEntity, BoxedEntity)>,
+}
+
+impl AddMembershipHistoryCommand {
+    fn resolve(&self, world: &World) -> Option<(BoxedEntity, BoxedEntity)> {
+        let (before, after) = (self.snapshots)(world, self.container, self.member)?;
+        match prepare_entity_changes(
+            world,
+            ApplyEntityChangesCommand {
+                label: self.label,
+                before: vec![before.clone()],
+                after: vec![after.clone()],
+            },
+        ) {
+            Ok(_) => Some((before, after)),
+            Err(reason) => {
+                warn!("{} refused for {:?}: {reason}", self.label, self.member);
+                None
+            }
+        }
+    }
+}
+
+impl EditorCommand for AddMembershipHistoryCommand {
+    fn label(&self) -> &'static str {
+        self.label
+    }
+
+    fn apply(&mut self, world: &mut World) {
+        if self.resolved.is_none() {
+            self.resolved = self.resolve(world);
+        }
+        if let Some((before, after)) = &self.resolved {
+            apply_snapshot_changes(
+                world,
+                std::slice::from_ref(after),
+                std::slice::from_ref(before),
+            );
+        }
+    }
+
+    fn undo(&mut self, world: &mut World) {
+        if let Some((before, after)) = &self.resolved {
+            apply_snapshot_changes(
+                world,
+                std::slice::from_ref(before),
+                std::slice::from_ref(after),
+            );
+        }
+    }
+}
+
 fn apply_snapshot_changes(world: &mut World, target: &[BoxedEntity], previous: &[BoxedEntity]) {
     let previous_by_id: HashMap<_, _> = previous
         .iter()
@@ -794,16 +866,15 @@ fn enqueue_create_entity_in_frame(world: &mut World, snapshot: BoxedEntity, loca
     // alike); plane-coordinate primitives record membership in their own
     // create command.
     if let Some(draft_id) = draft_id {
-        if let Some((before, after)) = draft_membership_add_snapshots(world, draft_id, new_id) {
-            enqueue_apply_entity_changes(
-                world,
-                ApplyEntityChangesCommand {
-                    label: "Add to Draft",
-                    before: vec![before],
-                    after: vec![after],
-                },
-            );
-        }
+        world
+            .resource_mut::<PendingCommandQueue>()
+            .push_command(Box::new(AddMembershipHistoryCommand {
+                label: "Add to Draft",
+                container: draft_id,
+                member: new_id,
+                snapshots: draft_membership_add_snapshots,
+                resolved: None,
+            }));
     }
 
     if atomic {
