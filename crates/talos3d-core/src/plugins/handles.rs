@@ -183,8 +183,50 @@ impl HandleInteractionState {
         self.hovered.is_some() || self.pressed.is_some() || self.property_drag.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn clear_property_drag_for_test(&mut self) {
+        self.property_drag = None;
+    }
+
     pub fn property_drag_active(&self) -> bool {
         self.property_drag.is_some()
+    }
+
+    /// The live authored-handle drag, for the UX trace. It reports the same
+    /// facts a transform drag does: the grab anchor, a stable candidate
+    /// identity and digest, and the presented after-snapshot.
+    pub(crate) fn property_drag_trace(&self) -> Option<PropertyDragTrace> {
+        self.property_drag.as_ref().map(|drag| PropertyDragTrace {
+            anchor: drag.anchor,
+            handle_id: drag.handle_id.clone(),
+            after: drag.current.clone(),
+        })
+    }
+}
+
+/// Presented state of an authored-handle (property) drag.
+#[derive(Debug, Clone)]
+pub(crate) struct PropertyDragTrace {
+    pub(crate) anchor: Vec3,
+    pub(crate) handle_id: String,
+    pub(crate) after: BoxedEntity,
+}
+
+impl PropertyDragTrace {
+    /// Identity of the presented candidate: element, handle and content digest.
+    pub(crate) fn identity(&self) -> (String, String) {
+        let digest = blake3::hash(self.after.to_json().to_string().as_bytes())
+            .to_hex()
+            .to_string();
+        (
+            format!(
+                "property-drag:{}:{}:{}",
+                self.after.element_id().0,
+                self.handle_id,
+                &digest[..16]
+            ),
+            digest,
+        )
     }
 }
 
@@ -392,12 +434,7 @@ fn update_hovered_handle(world: &World, mut commands: Commands, hover_handles: H
             hover_handles.pivot_point.position,
         )
         .into_iter()
-        .filter_map(|handle| {
-            let distance = handle.screen_position.distance(cursor_position);
-            (distance <= hover_handles.apertures.handle_px).then_some((distance, handle))
-        })
-        .min_by(|left, right| left.0.total_cmp(&right.0))
-        .map(|(_, handle)| handle)
+        .pipe_nearest(cursor_position, hover_handles.apertures.handle_px)
         .or_else(|| inferred_move_handle(world, camera, camera_transform, cursor_position))
     } else {
         None
@@ -407,6 +444,40 @@ fn update_hovered_handle(world: &World, mut commands: Commands, hover_handles: H
         world.resource_mut::<HandleInteractionState>().hovered = new_hovered;
     });
 }
+
+/// Screen-distance quantum for grip picking. Grips drawn at the same place
+/// (a wall endpoint and the aggregate corner grips behind it) differ only by
+/// projection float noise; anything closer than this counts as a tie.
+const GRIP_TIE_PX: f32 = 0.5;
+
+/// Deterministic grip pick. Nearest grip within `aperture` wins; grips within
+/// [`GRIP_TIE_PX`] of each other tie, and a tie goes to the authored grip (an
+/// endpoint with its own drag, or a Center grip) over an aggregate transform
+/// corner. Remaining ties keep list order, so the result never depends on
+/// float noise.
+trait NearestHandle: Iterator<Item = ResolvedHandle> + Sized {
+    fn pipe_nearest(self, pointer: Vec2, aperture: f32) -> Option<ResolvedHandle> {
+        let candidates: Vec<(f32, ResolvedHandle)> = self
+            .filter_map(|handle| {
+                let distance = handle.screen_position.distance(pointer);
+                (distance <= aperture).then_some((distance, handle))
+            })
+            .collect();
+        let nearest = candidates.iter().map(|(d, _)| *d).min_by(f32::total_cmp)?;
+        candidates
+            .into_iter()
+            .filter(|(distance, _)| *distance <= nearest + GRIP_TIE_PX)
+            .min_by(|(ld, left), (rd, right)| {
+                let rank = |handle: &ResolvedHandle| {
+                    !matches!(handle.interaction, HandleInteraction::Authored { .. })
+                };
+                rank(left).cmp(&rank(right)).then(ld.total_cmp(rd))
+            })
+            .map(|(_, handle)| handle)
+    }
+}
+
+impl<I: Iterator<Item = ResolvedHandle>> NearestHandle for I {}
 
 fn inferred_move_handle(
     world: &World,
@@ -455,12 +526,7 @@ fn pick_handle_at_press(world: &mut World, position: Vec2) -> Option<ResolvedHan
         context.pivot_point.position,
     )
     .into_iter()
-    .filter_map(|handle| {
-        let distance = handle.screen_position.distance(position);
-        (distance <= context.apertures.handle_px).then_some((distance, handle))
-    })
-    .min_by(|a, b| a.0.total_cmp(&b.0))
-    .map(|(_, handle)| handle)
+    .pipe_nearest(position, context.apertures.handle_px)
     .or_else(|| inferred_move_handle(world, camera, transform, position))
 }
 
@@ -667,9 +733,32 @@ fn begin_handle_drag(world: &mut World, pending: PendingHandlePress) {
         },
     };
 
-    if start_result.is_err() {
+    if let Err(reason) = &start_result {
+        // Never fail silently: a grip that cannot start says why.
+        if let Some(mut status) = world.get_resource_mut::<StatusBarData>() {
+            status.hint = format!("Cannot drag {}: {reason}", pending.handle.label);
+        }
         world.resource_mut::<PivotPoint>().position = Some(pending.handle.position);
     }
+}
+
+/// Installs a presented authored-handle drag, for trace tests.
+#[cfg(test)]
+pub(crate) fn set_property_drag_for_test(
+    world: &mut World,
+    before: BoxedEntity,
+    current: BoxedEntity,
+    handle_id: &str,
+    anchor: Vec3,
+) {
+    world.resource_mut::<HandleInteractionState>().property_drag = Some(PropertyHandleDrag {
+        label: "test".into(),
+        before,
+        current,
+        handle_id: handle_id.into(),
+        anchor,
+        preview_entity: None,
+    });
 }
 
 /// Which grip family [`begin_grip_drag_for_test`] presses.
@@ -1870,6 +1959,58 @@ mod tests {
         assert_ne!(
             edits[0].after[0], previewed,
             "commit follows the later cursor"
+        );
+    }
+
+    #[test]
+    fn stacked_grips_resolve_to_the_authored_endpoint_regardless_of_float_noise() {
+        let grip = |id: &str, screen: Vec2, interaction: HandleInteraction| ResolvedHandle {
+            entity: Entity::from_bits(1),
+            id: id.into(),
+            label: id.into(),
+            position: Vec3::ZERO,
+            screen_position: screen,
+            render_style: HandleRenderStyle::Vertex,
+            interaction,
+        };
+        let corner = HandleInteraction::Transform {
+            mode: TransformMode::Moving,
+            axis: AxisConstraint::None,
+            pivot_override: None,
+        };
+        let endpoint = HandleInteraction::Authored {
+            handle_id: "start".into(),
+        };
+        let pointer = Vec2::new(496., 504.);
+        // Either order, and with the transform corners marginally nearer.
+        for offset in [0.0_f32, 0.2, -0.2] {
+            for authored_first in [true, false] {
+                let mut grips = vec![
+                    grip(
+                        "start",
+                        pointer + Vec2::new(offset.abs() + 0.3, 0.),
+                        endpoint.clone(),
+                    ),
+                    grip("front", pointer + Vec2::new(0.1, 0.), corner.clone()),
+                    grip("back", pointer, corner.clone()),
+                ];
+                if !authored_first {
+                    grips.reverse();
+                }
+                let picked = grips.into_iter().pipe_nearest(pointer, 12.0).unwrap();
+                assert_eq!(picked.id, "start", "offset {offset} first {authored_first}");
+            }
+        }
+        // A corner clearly nearer than the aperture-tie still wins.
+        let far_endpoint = grip("start", pointer + Vec2::new(6., 0.), endpoint);
+        let near_corner = grip("front", pointer, corner);
+        assert_eq!(
+            vec![far_endpoint, near_corner]
+                .into_iter()
+                .pipe_nearest(pointer, 12.0)
+                .unwrap()
+                .id,
+            "front"
         );
     }
 
