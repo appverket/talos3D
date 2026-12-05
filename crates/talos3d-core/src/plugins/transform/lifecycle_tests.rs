@@ -947,3 +947,108 @@ fn compound_cancel_restores_presentation_without_touching_authored_state() {
     );
     assert_eq!(world.resource::<History>().undo_stack_len(), 0);
 }
+
+/// Front-on elevation (`view ray` parallel to the ground) and pitched views must
+/// both start, preview, commit, undo and redo a Move grip drag through the real
+/// begin/update/confirm systems with no ground hit available at all.
+fn view_drag_fixture(pitch: f32) -> (World, Entity) {
+    use bevy::camera::CameraProjection as _;
+    let mut world = fixture();
+    *world.resource_mut::<TransformState>() = TransformState::default();
+    *world.resource_mut::<InputOwnership>() = InputOwnership::Idle;
+    *world.resource_mut::<CursorWorldPos>() = CursorWorldPos::default();
+    world.init_resource::<crate::plugins::handles::HandleContext>();
+    let entity = find_entity_by_element_id_readonly(&world, ElementId(1)).unwrap();
+    world.entity_mut(entity).insert(Selected);
+    let mut window = Window::default();
+    window.resolution.set(800., 600.);
+    window.set_cursor_position(Some(Vec2::new(400., 300.)));
+    world.spawn((window, PrimaryWindow));
+    let mut projection = OrthographicProjection::default_3d();
+    projection.area = Rect::new(-4., -3., 4., 3.);
+    let mut camera = Camera::default();
+    camera.computed.clip_from_view = projection.get_clip_from_view();
+    camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+        physical_size: UVec2::new(800, 600),
+        scale_factor: 1.,
+    });
+    let mut transform = Transform::from_xyz(0., 0., 10.);
+    transform.rotate_around(Vec3::ZERO, Quat::from_rotation_x(pitch));
+    world.spawn((
+        camera,
+        GlobalTransform::from(transform),
+        OrbitCamera::default(),
+    ));
+    (world, entity)
+}
+
+#[test]
+fn move_grip_drag_works_front_on_and_pitched_through_presentation_path() {
+    use crate::plugins::handles::TestGrip;
+    for (pitch, grip_kind) in [
+        (0.0_f32, TestGrip::MoveCorner),
+        (0.0, TestGrip::AuthoredCenter),
+        (-0.25, TestGrip::MoveCorner),
+        (-0.25, TestGrip::AuthoredCenter),
+    ] {
+        let (mut world, entity) = view_drag_fixture(pitch);
+        let before = capture_snapshot(&world, ElementId(1)).unwrap();
+        let grip = Vec3::new(0.5, 0.5, 0.5);
+        crate::plugins::handles::begin_grip_drag_for_test(&mut world, entity, grip, grip_kind);
+        assert!(
+            !world.resource::<TransformState>().is_idle(),
+            "{grip_kind:?} pitch {pitch}: drag must start without a ground hit"
+        );
+        world
+            .query::<&mut Window>()
+            .single_mut(&mut world)
+            .unwrap()
+            .set_cursor_position(Some(Vec2::new(600., 300.)));
+        update_transform_preview(&mut world);
+        let active = world.resource::<ActiveTransformPreview>();
+        assert!(
+            active.refusal.is_none(),
+            "pitch {pitch}: {:?}",
+            active.refusal
+        );
+        let plan = active
+            .plan
+            .clone()
+            .unwrap_or_else(|| panic!("pitch {pitch}: no candidate"));
+        let presented = world.resource::<ActiveTransformPreview>().snapshots.clone();
+        assert_eq!(plan.after_snapshots(), presented, "preview == commit plan");
+        let moved = presented[0].center();
+        assert!(
+            moved.x > 0.5,
+            "pitch {pitch}: box follows cursor, got {moved}"
+        );
+        if pitch == 0.0 {
+            // The drag plane contains the view-plane axes through the grip.
+            assert!(
+                moved.abs_diff_eq(Vec3::new(1.5, -0.5, 0.0), 1e-4),
+                "{moved}"
+            );
+        }
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Enter);
+        confirm_transform(&mut world);
+        drain(&mut world);
+        assert_eq!(
+            capture_snapshot(&world, ElementId(1)).unwrap().center(),
+            moved
+        );
+        world.resource_mut::<PendingCommandQueue>().queue_undo();
+        drain(&mut world);
+        assert_eq!(
+            capture_snapshot(&world, ElementId(1)).as_ref(),
+            Some(&before)
+        );
+        world.resource_mut::<PendingCommandQueue>().queue_redo();
+        drain(&mut world);
+        assert_eq!(
+            capture_snapshot(&world, ElementId(1)).unwrap().center(),
+            moved
+        );
+    }
+}

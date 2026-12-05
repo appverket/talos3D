@@ -244,6 +244,8 @@ struct PropertyHandleDrag {
     before: BoxedEntity,
     current: BoxedEntity,
     handle_id: String,
+    /// World grab point; anchors the drag plane when no ground hit exists.
+    anchor: Vec3,
     preview_entity: Option<Entity>,
 }
 
@@ -526,9 +528,9 @@ pub(crate) fn handle_handle_pointer_input(world: &mut World) {
 }
 
 fn begin_handle_drag(world: &mut World, pending: PendingHandlePress) {
-    // Transform grips already supply a world-space grab point. A front view
-    // need not intersect the ground plane to start a drag.
-    let cursor_world = current_cursor_world(world).or_else(|| {
+    // A front view need not intersect the ground plane to start a drag: the
+    // manipulator falls back to a plane through the grab point.
+    let cursor_world = handle_drag_cursor(world, pending.handle.position).or_else(|| {
         matches!(
             pending.handle.interaction,
             HandleInteraction::Transform { .. }
@@ -569,6 +571,7 @@ fn begin_handle_drag(world: &mut World, pending: PendingHandlePress) {
                     before: snapshot.clone(),
                     current: after,
                     handle_id: handle_id.clone(),
+                    anchor: pending.handle.position,
                     preview_entity,
                 });
             return;
@@ -661,6 +664,63 @@ fn begin_handle_drag(world: &mut World, pending: PendingHandlePress) {
     }
 }
 
+/// Which grip family [`begin_grip_drag_for_test`] presses.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TestGrip {
+    /// Aggregate transform Move corner.
+    MoveCorner,
+    /// Authored Center grip (for example a wall's), which starts a Move in
+    /// Move display mode.
+    AuthoredCenter,
+}
+
+/// Starts a drag exactly as a pressed grip does, for tests that must exercise
+/// the presentation path through the real begin/update/confirm systems rather
+/// than a hand-built `TransformState`.
+#[cfg(test)]
+pub(crate) fn begin_grip_drag_for_test(
+    world: &mut World,
+    entity: Entity,
+    position: Vec3,
+    grip: TestGrip,
+) {
+    let (render_style, interaction) = match grip {
+        TestGrip::MoveCorner => (
+            HandleRenderStyle::Move,
+            HandleInteraction::Transform {
+                mode: TransformMode::Moving,
+                axis: AxisConstraint::None,
+                pivot_override: None,
+            },
+        ),
+        TestGrip::AuthoredCenter => {
+            world.resource_mut::<HandleContext>().display_mode = HandleDisplayMode::Move;
+            (
+                HandleRenderStyle::Center,
+                HandleInteraction::Authored {
+                    handle_id: "center".into(),
+                },
+            )
+        }
+    };
+    begin_handle_drag(
+        world,
+        PendingHandlePress {
+            handle: ResolvedHandle {
+                entity,
+                id: "grip_test".into(),
+                label: "Move".into(),
+                position,
+                screen_position: Vec2::ZERO,
+                render_style,
+                interaction,
+            },
+            pressed_cursor_screen: Vec2::ZERO,
+        },
+    );
+}
+
 fn transform_handle_initial_cursor(
     mode: TransformMode,
     handle_position: Vec3,
@@ -685,7 +745,7 @@ fn update_property_handle_drag(world: &mut World) {
         return;
     }
 
-    if let Some(cursor_world) = current_cursor_world(world) {
+    if let Some(cursor_world) = handle_drag_cursor(world, drag.anchor) {
         if let Some(after) = drag.before.drag_handle(&drag.handle_id, cursor_world) {
             drag.current = after;
         }
@@ -1511,6 +1571,20 @@ fn current_cursor_screen(world: &mut World) -> Option<Vec2> {
     cursor_window_position(window)
 }
 
+/// Cursor for a handle drag anchored at `anchor`. Snapping and the ground-plane
+/// cursor win when present; otherwise (for example a front-on elevation whose
+/// view ray is parallel to the ground) use the shared manipulator drag plane
+/// through the grab point, never a second set of movement rules.
+fn handle_drag_cursor(world: &World, anchor: Vec3) -> Option<Vec3> {
+    current_cursor_world(world).or_else(|| {
+        crate::plugins::transform::manipulator_cursor_on_drag_plane(
+            world,
+            anchor,
+            AxisConstraint::None,
+        )
+    })
+}
+
 fn current_cursor_world(world: &World) -> Option<Vec3> {
     let snap_result = world.resource::<SnapResult>();
     if let Some(position) = snap_result.position.or(snap_result.raw_position) {
@@ -1692,6 +1766,106 @@ mod tests {
         assert_eq!(late_edits.len(), 1);
         assert_eq!(late_edits[0].before[0], before);
         assert_eq!(late_edits[0].after[0], preview);
+    }
+
+    #[test]
+    fn authored_guide_drag_works_front_on_without_a_ground_hit() {
+        use crate::plugins::{
+            camera::OrbitCamera,
+            guide_line::{GuideLineFactory, GuideLineNode, GuideLineSnapshot},
+        };
+        use bevy::camera::CameraProjection as _;
+        let mut world = World::new();
+        let mut registry = CapabilityRegistry::default();
+        registry.register_factory(GuideLineFactory);
+        world.insert_resource(registry);
+        world.init_resource::<HandleContext>();
+        world.init_resource::<HandleInteractionState>();
+        world.init_resource::<InputOwnership>();
+        world.init_resource::<SnapResult>();
+        world.init_resource::<CursorWorldPos>();
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<ButtonInput<MouseButton>>();
+        world.init_resource::<Messages<ApplyEntityChangesCommand>>();
+        let before: BoxedEntity = GuideLineSnapshot {
+            element_id: ElementId(1),
+            anchor: Vec3::new(0.0, 0.0, 0.5),
+            direction: Vec3::Z,
+            finite_length: None,
+            visible: true,
+            label: None,
+        }
+        .into();
+        before.apply_to(&mut world);
+        let entity = world
+            .query_filtered::<Entity, With<GuideLineNode>>()
+            .single(&world)
+            .unwrap();
+        // Front-on orthographic view: the ray is parallel to the ground.
+        let mut window = Window::default();
+        window.resolution.set(800., 600.);
+        window.set_cursor_position(Some(Vec2::new(600., 200.)));
+        world.spawn((window, PrimaryWindow));
+        let mut projection = OrthographicProjection::default_3d();
+        projection.area = Rect::new(-4., -3., 4., 3.);
+        let mut camera = Camera::default();
+        camera.computed.clip_from_view = projection.get_clip_from_view();
+        camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+            physical_size: UVec2::new(800, 600),
+            scale_factor: 1.,
+        });
+        world.spawn((
+            camera,
+            GlobalTransform::from(Transform::from_xyz(0., 0., 10.)),
+            OrbitCamera::default(),
+        ));
+        let handles =
+            build_display_handles(entity, &before, HandleDisplayMode::Combined, None, None)
+                .unwrap();
+        begin_handle_drag(
+            &mut world,
+            PendingHandlePress {
+                handle: handles[0].clone(),
+                pressed_cursor_screen: Vec2::ZERO,
+            },
+        );
+        let drag = world
+            .resource::<HandleInteractionState>()
+            .property_drag
+            .as_ref()
+            .expect("authored drag must start without a ground hit");
+        // Plane through the grab point facing the camera: x=2, y=1 at z=0.5.
+        let expected = before.translate_by(Vec3::new(2.0, 1.0, 0.0));
+        assert!(drag.current.handles()[0]
+            .position
+            .abs_diff_eq(expected.handles()[0].position, 1e-4));
+        let previewed = drag.current.clone();
+        // A later cursor position keeps driving the same preview/commit plan.
+        world
+            .query::<&mut Window>()
+            .single_mut(&mut world)
+            .unwrap()
+            .set_cursor_position(Some(Vec2::new(500., 300.)));
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        update_property_handle_drag(&mut world);
+        let edits: Vec<_> = world
+            .resource_mut::<Messages<ApplyEntityChangesCommand>>()
+            .drain()
+            .collect();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].before[0], before);
+        assert!(edits[0].after[0].handles()[0]
+            .position
+            .abs_diff_eq(Vec3::new(1.0, 0.0, 0.5), 1e-4));
+        assert_ne!(
+            edits[0].after[0], previewed,
+            "commit follows the later cursor"
+        );
     }
 
     #[test]
