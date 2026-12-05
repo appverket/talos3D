@@ -108,7 +108,9 @@ web-sys = { version = "0.3", features = [
     "EventTarget",
     "HtmlCanvasElement",
     "Location",
+    "Navigator",
     "PointerEvent",
+    "Storage",
     "Window",
 ] }
 

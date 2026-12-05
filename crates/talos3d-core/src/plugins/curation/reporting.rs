@@ -1,5 +1,6 @@
 //! Minimized private observations. Export is a host decision, never a model
 //! argument. Pending records are credential/source-bound and are not manifests.
+use super::outbox_storage::{platform_blob_store, IncidentBlobStore};
 use super::{agent_skill_cloud, AgentCorpusConnection, CurationConnection, RemedyKey};
 use bevy::prelude::Resource;
 use serde::{Deserialize, Serialize};
@@ -249,13 +250,30 @@ impl Observation {
     }
 }
 /// Set only by trusted host configuration. No MCP tool can mutate this policy.
-#[derive(Clone, Default, Resource)]
+#[derive(Clone, Resource)]
 pub struct HarnessIncidentPolicy {
     pub export_enabled: bool,
     /// Separate authorization for bounded prose, never inferred from identifier-only export.
     pub knowledge_export_enabled: bool,
     /// Optional host-owned private cache, outside project/source repositories.
+    ///
+    /// Native hosts supply an absolute file path. The browser build defaults to
+    /// a logical `localStorage` location so offline reports are durable; export
+    /// stays disabled until the host grants permission.
     pub pending_path: Option<PathBuf>,
+}
+#[allow(clippy::derivable_impls)] // the browser default differs from native
+impl Default for HarnessIncidentPolicy {
+    fn default() -> Self {
+        Self {
+            export_enabled: false,
+            knowledge_export_enabled: false,
+            #[cfg(target_arch = "wasm32")]
+            pending_path: Some(PathBuf::from("talos3d/pending-incidents.json")),
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_path: None,
+        }
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -287,8 +305,18 @@ struct PendingState {
     initialized: bool,
     records: BTreeMap<String, PendingRecord>,
 }
-#[derive(Clone, Default, Resource)]
-pub struct HarnessIncidentStore(Arc<Mutex<PendingState>>);
+/// One outbox over a host storage adapter. Native uses files, the browser uses
+/// `localStorage`; the logic is identical.
+#[derive(Clone, Resource)]
+pub struct HarnessIncidentStore {
+    state: Arc<Mutex<PendingState>>,
+    io: Arc<dyn IncidentBlobStore>,
+}
+impl Default for HarnessIncidentStore {
+    fn default() -> Self {
+        Self::with_backend(platform_blob_store())
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PendingFile {
@@ -341,6 +369,15 @@ fn fingerprint(token: Option<&str>) -> Option<String> {
         .map(|v| hex::encode(Sha256::digest(v.as_bytes())))
 }
 impl HarnessIncidentStore {
+    /// Build an outbox over an explicit storage adapter.
+    #[must_use]
+    pub fn with_backend(io: Arc<dyn IncidentBlobStore>) -> Self {
+        Self {
+            state: Arc::default(),
+            io,
+        }
+    }
+
     /// Local delivery evidence only. A recorded observation is not a queued
     /// remote repair; callers must preserve the submitted distinction.
     pub(crate) fn local_receipt(
@@ -352,7 +389,7 @@ impl HarnessIncidentStore {
         let record = state.records.get(event_id).cloned();
         drop(state);
         let record = record
-            .or(read_archived(policy, event_id)?)
+            .or(read_archived(&*self.io, policy, event_id)?)
             .ok_or("Unknown local curator event; report the corpus gap first")?;
         Ok(
             json!({"event_id":event_id,"submitted":record.submitted,"incident_id":record.incident_id,"applicability":record.observation.applicability}),
@@ -362,10 +399,10 @@ impl HarnessIncidentStore {
         &'a self,
         policy: &HarnessIncidentPolicy,
     ) -> Result<std::sync::MutexGuard<'a, PendingState>, String> {
-        let mut state = self.0.lock().expect("pending incidents poisoned");
+        let mut state = self.state.lock().expect("pending incidents poisoned");
         if !state.initialized || state.loaded_path != policy.pending_path {
             let records = if let Some(path) = &policy.pending_path {
-                read_pending(path)?
+                read_pending(&*self.io, path)?
             } else {
                 BTreeMap::new()
             };
@@ -490,6 +527,7 @@ impl HarnessIncidentStore {
             }) {
                 observation.event_id = old.observation.event_id.clone();
             } else if let Some(old) = read_archived_detector(
+                &*self.io,
                 policy,
                 &observation,
                 &source,
@@ -499,7 +537,7 @@ impl HarnessIncidentStore {
                 observation.event_id = old.observation.event_id;
             }
         }
-        let archived = read_archived(policy, &observation.event_id)?;
+        let archived = read_archived(&*self.io, policy, &observation.event_id)?;
         if let Some(old) = state
             .records
             .get(&observation.event_id)
@@ -529,7 +567,7 @@ impl HarnessIncidentStore {
         };
         let mut candidate = state.records.clone();
         candidate.insert(observation.event_id.clone(), record);
-        persist_active(policy, &mut candidate)?;
+        persist_active(&*self.io, policy, &mut candidate)?;
         state.records = candidate;
         Ok(
             json!({"event_id":observation.event_id,"recorded_locally":true,"duplicate":false,"submitted":false,"export_enabled":policy.export_enabled,"durability":if policy.pending_path.is_some(){"private_host_file"}else{"application_lifetime"},"note":"Recording is local. Export requires explicit host policy and the original service/credential; no investigation or provider execution is started."}),
@@ -684,7 +722,7 @@ impl HarnessIncidentStore {
         let state = self.load(policy)?;
         let record = match state.records.get(event_id) {
             Some(record) => record.clone(),
-            None => read_archived(policy, event_id)?
+            None => read_archived(&*self.io, policy, event_id)?
                 .ok_or("Incident unavailable for this host identity")?,
         };
         // A short-lived credential is not a stable account identity. For an
@@ -758,7 +796,7 @@ impl HarnessIncidentStore {
         }
         let mut state = self.load(policy)?;
         let mut candidate = state.records.clone();
-        let current = active_record(&mut candidate, policy, event_id)?;
+        let current = active_record(&*self.io, &mut candidate, policy, event_id)?;
         if !current.submitted
             || current.source != before.source
             || current.incident_id != before.incident_id
@@ -771,7 +809,7 @@ impl HarnessIncidentStore {
         // feedback move to the current session. Unsubmitted reports never move.
         current.source = source(connection)?;
         let authorized = current.clone();
-        persist_active(policy, &mut candidate)?;
+        persist_active(&*self.io, policy, &mut candidate)?;
         state.records = candidate;
         Ok(authorized)
     }
@@ -799,7 +837,7 @@ impl HarnessIncidentStore {
         {
             let mut state = self.load(policy)?;
             let mut candidate = state.records.clone();
-            let current = active_record(&mut candidate, policy, &request.event_id)?;
+            let current = active_record(&*self.io, &mut candidate, policy, &request.event_id)?;
             if current.source != record.source
                 || current.incident_id != record.incident_id
                 || current.credential_fingerprint != fingerprint(corpus.bearer_token.as_deref())
@@ -823,7 +861,7 @@ impl HarnessIncidentStore {
                     submitted: false,
                     rejection: None,
                 });
-                persist_active(policy, &mut candidate)?;
+                persist_active(&*self.io, policy, &mut candidate)?;
                 state.records = candidate;
             }
         }
@@ -923,7 +961,7 @@ impl HarnessIncidentStore {
                         }) {
                             current.rejection = Some("retry_report_rejected".into());
                         }
-                        persist_active(policy, &mut candidate)?;
+                        persist_active(&*self.io, policy, &mut candidate)?;
                         state.records = candidate;
                         rejected += 1;
                         continue;
@@ -949,7 +987,7 @@ impl HarnessIncidentStore {
                 }) {
                     current.submitted = true;
                 }
-                persist_active(policy, &mut candidate)?;
+                persist_active(&*self.io, policy, &mut candidate)?;
                 state.records = candidate;
                 submitted += 1;
             }
@@ -1064,7 +1102,7 @@ impl HarnessIncidentStore {
                 current.submitted = true;
                 current.incident_id = receipt["incident_id"].as_str().map(str::to_owned);
             }
-            persist_active(policy, &mut candidate)?;
+            persist_active(&*self.io, policy, &mut candidate)?;
             state.records = candidate;
             submitted += 1;
         }
@@ -1073,21 +1111,13 @@ impl HarnessIncidentStore {
         )
     }
 }
-#[cfg(not(target_arch = "wasm32"))]
-fn read_pending(path: &Path) -> Result<BTreeMap<String, PendingRecord>, String> {
-    use std::io::Read;
-    if !path.is_absolute() {
-        return Err("Private incident cache path must be absolute and host-configured".into());
-    }
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(_) => return Err("Private incident cache unavailable".into()),
+fn read_pending(
+    io: &dyn IncidentBlobStore,
+    path: &Path,
+) -> Result<BTreeMap<String, PendingRecord>, String> {
+    let Some(bytes) = io.read(path, MAX_BYTES)? else {
+        return Ok(BTreeMap::new());
     };
-    let mut bytes = Vec::new();
-    file.take((MAX_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "Private incident cache read failed")?;
     if bytes.len() > MAX_BYTES {
         return Err("Private incident cache exceeds capacity".into());
     }
@@ -1112,10 +1142,6 @@ fn read_pending(path: &Path) -> Result<BTreeMap<String, PendingRecord>, String> 
         }
     }
     Ok(parsed.records)
-}
-#[cfg(target_arch = "wasm32")]
-fn read_pending(_: &Path) -> Result<BTreeMap<String, PendingRecord>, String> {
-    Err("Persistent private incident storage needs a host adapter on this target".into())
 }
 // Acknowledged history is not pending delivery. Keep it on disk, addressable
 // by event id, without loading an unbounded history into the active outbox.
@@ -1155,13 +1181,14 @@ fn archive_path(policy: &HarnessIncidentPolicy, key: &str) -> Result<Option<Path
 }
 
 fn read_archive_key(
+    io: &dyn IncidentBlobStore,
     policy: &HarnessIncidentPolicy,
     key: &str,
 ) -> Result<Option<PendingRecord>, String> {
     let Some(path) = archive_path(policy, key)? else {
         return Ok(None);
     };
-    let records = read_pending(&path)?;
+    let records = read_pending(io, &path)?;
     if records.is_empty() {
         return Ok(None);
     }
@@ -1185,10 +1212,11 @@ fn read_archive_key(
 }
 
 fn read_archived(
+    io: &dyn IncidentBlobStore,
     policy: &HarnessIncidentPolicy,
     event_id: &str,
 ) -> Result<Option<PendingRecord>, String> {
-    let record = read_archive_key(policy, event_id)?;
+    let record = read_archive_key(io, policy, event_id)?;
     if record
         .as_ref()
         .is_some_and(|r| r.observation.event_id != event_id)
@@ -1199,6 +1227,7 @@ fn read_archived(
 }
 
 fn read_archived_detector(
+    io: &dyn IncidentBlobStore,
     policy: &HarnessIncidentPolicy,
     observation: &Observation,
     source: &str,
@@ -1206,7 +1235,7 @@ fn read_archived_detector(
     detector: &str,
 ) -> Result<Option<PendingRecord>, String> {
     let key = detector_archive_key(observation, source, credential, detector);
-    let record = read_archive_key(policy, &key)?;
+    let record = read_archive_key(io, policy, &key)?;
     if record.as_ref().is_some_and(|r| {
         r.detector.as_deref() != Some(detector)
             || detector_archive_key(
@@ -1221,36 +1250,21 @@ fn read_archived_detector(
     Ok(record)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn archive_record(policy: &HarnessIncidentPolicy, record: &PendingRecord) -> Result<(), String> {
+fn archive_record(
+    io: &dyn IncidentBlobStore,
+    policy: &HarnessIncidentPolicy,
+    record: &PendingRecord,
+) -> Result<(), String> {
     let path = archive_path(policy, &record.observation.event_id)?
         .ok_or("Persistent receipt storage required")?;
-    let directory = path.parent().ok_or("Private receipt directory required")?;
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(directory) {
-        Ok(()) => (),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if !std::fs::symlink_metadata(directory)
-                .map_err(|_| "Private receipt directory unavailable")?
-                .is_dir()
-            {
-                return Err("Invalid private receipt directory".into());
-            }
-        }
-        Err(_) => return Err("Private receipt directory unavailable".into()),
-    }
+    io.ensure_collection(&path)?;
     let records = BTreeMap::from([(record.observation.event_id.clone(), record.clone())]);
     let bytes = serde_json::to_vec(&PendingFile {
         schema: PENDING_SCHEMA.into(),
         records,
     })
     .map_err(|_| "Private receipt serialization failed")?;
-    write_pending(&path, &bytes)?;
+    io.write(&path, &bytes)?;
     if let Some(detector) = &record.detector {
         let key = detector_archive_key(
             &record.observation,
@@ -1258,16 +1272,14 @@ fn archive_record(policy: &HarnessIncidentPolicy, record: &PendingRecord) -> Res
             &record.credential_fingerprint,
             detector,
         );
-        write_pending(&archive_path(policy, &key)?.unwrap(), &bytes)?;
+        let path = archive_path(policy, &key)?.ok_or("Persistent receipt storage required")?;
+        io.write(&path, &bytes)?;
     }
     Ok(())
 }
-#[cfg(target_arch = "wasm32")]
-fn archive_record(_: &HarnessIncidentPolicy, _: &PendingRecord) -> Result<(), String> {
-    Err("Persistent private receipt storage needs a host adapter".into())
-}
 
 fn active_record<'a>(
+    io: &dyn IncidentBlobStore,
     records: &'a mut BTreeMap<String, PendingRecord>,
     policy: &HarnessIncidentPolicy,
     event_id: &str,
@@ -1275,7 +1287,7 @@ fn active_record<'a>(
     if !records.contains_key(event_id) {
         // Read current durable state after any await, never restore a stale
         // pre-authorization snapshot over more recent feedback.
-        let current = read_archived(policy, event_id)?.ok_or("Incident unavailable")?;
+        let current = read_archived(io, policy, event_id)?.ok_or("Incident unavailable")?;
         records.insert(event_id.to_owned(), current);
     }
     records
@@ -1284,6 +1296,7 @@ fn active_record<'a>(
 }
 
 fn persist_active(
+    io: &dyn IncidentBlobStore,
     policy: &HarnessIncidentPolicy,
     records: &mut BTreeMap<String, PendingRecord>,
 ) -> Result<(), String> {
@@ -1310,7 +1323,7 @@ fn persist_active(
             for record in acknowledged {
                 // Archive and fsync first. A failed active-file replace leaves
                 // harmless duplicate history, never erased pending delivery.
-                archive_record(policy, &record)?;
+                archive_record(io, policy, &record)?;
                 records.remove(&record.observation.event_id);
             }
         }
@@ -1321,10 +1334,11 @@ fn persist_active(
             );
         }
     }
-    persist(policy, records)
+    persist(io, policy, records)
 }
 
 fn persist(
+    io: &dyn IncidentBlobStore,
     policy: &HarnessIncidentPolicy,
     records: &BTreeMap<String, PendingRecord>,
 ) -> Result<(), String> {
@@ -1337,55 +1351,13 @@ fn persist(
         return Err("Private incident byte capacity reached".into());
     }
     if let Some(path) = &policy.pending_path {
-        write_pending(path, &bytes)?;
+        io.write(path, &bytes)?;
     }
     Ok(())
 }
-#[cfg(not(target_arch = "wasm32"))]
-fn write_pending(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    if !path.is_absolute() {
-        return Err("Private incident cache must be absolute".into());
-    }
-    let parent = path
-        .parent()
-        .ok_or("Private incident cache needs parent directory")?;
-    std::fs::create_dir_all(parent).map_err(|_| "Private incident directory unavailable")?;
-    let temp = parent.join(format!(".pending-incidents-{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options
-            .open(&temp)
-            .map_err(|_| "Private incident write unavailable")?;
-        file.write_all(bytes)
-            .map_err(|_| "Private incident write failed")?;
-        file.sync_all()
-            .map_err(|_| "Private incident sync failed")?;
-        std::fs::rename(&temp, path).map_err(|_| "Private incident replace failed")?;
-        #[cfg(unix)]
-        std::fs::File::open(parent)
-            .and_then(|d| d.sync_all())
-            .map_err(|_| "Private incident directory sync failed")?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(temp);
-    }
-    result
-}
-#[cfg(target_arch = "wasm32")]
-fn write_pending(_: &Path, _: &[u8]) -> Result<(), String> {
-    Err("Persistent private incident storage needs a host adapter on this target".into())
-}
-
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use super::super::outbox_storage::FileBlobStore;
     #[test]
     fn invalid_retry_outcome_names_every_violated_field() {
         let report = super::RetryOutcome {
@@ -1516,9 +1488,9 @@ mod tests {
             let record = state.records.get_mut(event).unwrap();
             record.submitted = true;
             record.incident_id = Some(uuid::Uuid::new_v4().to_string());
-            archive_record(&policy, record).unwrap();
+            archive_record(&FileBlobStore, &policy, record).unwrap();
             state.records.remove(event);
-            persist(&policy, &state.records).unwrap();
+            persist(&FileBlobStore, &policy, &state.records).unwrap();
         }
         let status = store
             .incident_status(event, &policy, &connection, &renewed)
@@ -1649,7 +1621,7 @@ mod tests {
             let row = state.records.get_mut(event).unwrap();
             row.submitted = true;
             row.incident_id = Some(uuid::Uuid::new_v4().to_string());
-            persist(&policy, &state.records).unwrap();
+            persist(&FileBlobStore, &policy, &state.records).unwrap();
         }
         let mut report = RetryOutcome {
             event_id: event.into(),
@@ -1694,8 +1666,10 @@ mod tests {
         let record = restarted
             .bound_record(event, &policy, &connection, &corpus)
             .unwrap();
-        archive_record(&policy, &record).unwrap();
-        let archived = read_archived(&policy, event).unwrap().unwrap();
+        archive_record(&FileBlobStore, &policy, &record).unwrap();
+        let archived = read_archived(&FileBlobStore, &policy, event)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             archived.feedback[0].rejection.as_deref(),
             Some("retry_report_rejected")
@@ -1806,9 +1780,9 @@ mod tests {
             let row = state.records.get_mut(event).unwrap();
             row.submitted = true;
             row.incident_id = Some(uuid::Uuid::new_v4().to_string());
-            archive_record(&policy, row).unwrap();
+            archive_record(&FileBlobStore, &policy, row).unwrap();
             state.records.remove(event);
-            persist(&policy, &state.records).unwrap();
+            persist(&FileBlobStore, &policy, &state.records).unwrap();
         }
         let request = RetryOutcome {
             event_id: event.into(),
@@ -1921,7 +1895,7 @@ mod tests {
             let row = state.records.get_mut(event).unwrap();
             row.submitted = true;
             row.incident_id = Some(uuid::Uuid::new_v4().to_string());
-            persist(&policy, &state.records).unwrap();
+            persist(&FileBlobStore, &policy, &state.records).unwrap();
         }
         let report = RetryOutcome {
             event_id: event.into(),
@@ -2189,7 +2163,7 @@ mod tests {
                 }
                 state.records.insert(id, record);
             }
-            persist(&policy, &state.records).unwrap();
+            persist(&FileBlobStore, &policy, &state.records).unwrap();
         }
         let fresh = store
             .report(request(None), &policy, &connection, Some("original"))
@@ -2253,7 +2227,7 @@ mod tests {
             old.observation.failure_code = format!("synthetic_{n}");
             records.insert(old.observation.event_id.clone(), old);
         }
-        persist_active(&policy, &mut records).unwrap();
+        persist_active(&FileBlobStore, &policy, &mut records).unwrap();
         assert_eq!(records.len(), 4);
         assert!(!records[&acknowledged[1]].feedback[0].submitted);
         assert!(records.contains_key(fresh["event_id"].as_str().unwrap()));
@@ -2291,7 +2265,7 @@ mod tests {
             b"not a directory",
         )
         .unwrap();
-        assert!(persist_active(&policy, &mut records).is_err());
+        assert!(persist_active(&FileBlobStore, &policy, &mut records).is_err());
         assert_eq!(
             std::fs::read(policy.pending_path.as_ref().unwrap()).unwrap(),
             before
@@ -2605,5 +2579,142 @@ mod tests {
             store.submit(&policy, &connection(), &corpus).await.unwrap()["status"],
             "no_eligible_pending_reports"
         );
+    }
+
+    // ---- Offline continuity: one scenario, every storage adapter ----------
+
+    /// Record while the service is unreachable, "restart" (fresh store over
+    /// the same durable area), reconnect and deliver, then prove no duplicate
+    /// export happens even if the same event is reported again.
+    async fn offline_then_online<F: Fn() -> HarnessIncidentStore>(
+        restart: F,
+        pending_path: PathBuf,
+    ) {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = probe.local_addr().unwrap();
+        drop(probe); // closed port: the service is offline.
+        let connection = CurationConnection {
+            base_url: format!("http://{address}/v1/curation"),
+            trusted_public_keys: vec![],
+        };
+        let corpus = AgentCorpusConnection {
+            base_url: format!("http://{address}/v1/corpus"),
+            bearer_token: Some("synthetic-credential-a".into()),
+            ..Default::default()
+        };
+        let policy = HarnessIncidentPolicy {
+            export_enabled: true,
+            pending_path: Some(pending_path),
+            ..Default::default()
+        };
+        let before = restart();
+        let receipt = before
+            .report(
+                request(None),
+                &policy,
+                &connection,
+                corpus.bearer_token.as_deref(),
+            )
+            .unwrap();
+        let event = receipt["event_id"].as_str().unwrap().to_owned();
+        let offline = before
+            .notify_curator(receipt.clone(), &policy, &connection, &corpus)
+            .await;
+        assert_eq!(offline["submission"]["status"], "delivery_unavailable");
+        assert_eq!(offline["notification_status"], "local_only");
+        drop(before);
+
+        // Restart: the queue survived and is still local-only.
+        let after = restart();
+        let local = after.local_receipt(&event, &policy).unwrap();
+        assert_eq!(local["submitted"], false);
+
+        // Reconnect: the service comes up on the same origin.
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let received = seen.clone();
+        let app = axum::Router::new().route(
+            "/v1/curation/incidents",
+            axum::routing::post(move |axum::Json(value): axum::Json<Value>| {
+                let received = received.clone();
+                async move {
+                    received.lock().unwrap().push(value);
+                    axum::Json(json!({"incident_id":uuid::Uuid::new_v4().to_string()}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let delivered = after
+            .notify_curator(receipt.clone(), &policy, &connection, &corpus)
+            .await;
+        assert_eq!(delivered["submission"]["submitted_count"], 1);
+        assert_eq!(delivered["notification_status"], "submitted");
+        assert!(delivered["incident_id"].as_str().is_some());
+
+        // Re-reporting the same event id and another flush export nothing more.
+        let again = after
+            .report(
+                request(Some(event.clone())),
+                &policy,
+                &connection,
+                corpus.bearer_token.as_deref(),
+            )
+            .unwrap();
+        assert_eq!(again["event_id"], json!(event));
+        assert_eq!(
+            after.submit(&policy, &connection, &corpus).await.unwrap()["submitted_count"],
+            0
+        );
+        // Delivery survives another restart as a submitted receipt.
+        assert_eq!(
+            restart().local_receipt(&event, &policy).unwrap()["submitted"],
+            true
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0]["event_id"], json!(event));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn native_file_outbox_survives_restart_and_submits_once_on_reconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        offline_then_online(
+            HarnessIncidentStore::default,
+            dir.path().join("pending.json"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn browser_style_kv_outbox_survives_reload_and_submits_once_on_reconnect() {
+        use super::super::outbox_storage::{KvBlobStore, MemoryKv};
+        let area = MemoryKv::default();
+        offline_then_online(
+            move || HarnessIncidentStore::with_backend(Arc::new(KvBlobStore::new(area.clone()))),
+            PathBuf::from("talos3d/pending-incidents.json"),
+        )
+        .await;
+    }
+
+    #[test]
+    fn kv_outbox_reports_quota_and_unavailable_storage_without_claiming_durability() {
+        use super::super::outbox_storage::{KvBlobStore, MemoryKv};
+        let area = MemoryKv::default();
+        let store = HarnessIncidentStore::with_backend(Arc::new(KvBlobStore::new(area.clone())));
+        let policy = HarnessIncidentPolicy {
+            pending_path: Some(PathBuf::from("talos3d/pending-incidents.json")),
+            ..Default::default()
+        };
+        let conn = connection();
+        area.set_quota(Some(64));
+        assert!(store.report(request(None), &policy, &conn, None).is_err());
+        area.set_quota(None);
+        area.set_unavailable(true);
+        assert!(store.report(request(None), &policy, &conn, None).is_err());
+        area.set_unavailable(false);
+        // Nothing half-written was left behind by the failed attempts.
+        let fresh = HarnessIncidentStore::with_backend(Arc::new(KvBlobStore::new(area)));
+        assert!(fresh.report(request(None), &policy, &conn, None).is_ok());
     }
 }
