@@ -50,6 +50,18 @@ struct TraceState {
     shared: Arc<Mutex<Option<UxDragTrace>>>,
     pending: Option<InputStamp>,
     frame: Option<RenderStamp>,
+    /// An authored-handle commit that had not yet applied at its release frame.
+    awaiting: Option<AwaitingCommit>,
+}
+/// Frames to wait for a deferred commit before reporting it as not applied.
+const COMMIT_WAIT_FRAMES: u32 = 240;
+struct AwaitingCommit {
+    sequence: u64,
+    index: usize,
+    started: Instant,
+    base: ModelRevision,
+    after: crate::authored_entity::BoxedEntity,
+    frames: u32,
 }
 struct InputStamp {
     sequence: u64,
@@ -97,6 +109,7 @@ pub(super) fn begin(world: &mut World, sequence: u64) {
     });
     state.pending = None;
     state.frame = None;
+    state.awaiting = None;
 }
 pub(super) fn observe(world: &World) -> Option<UxDragTrace> {
     world
@@ -156,7 +169,43 @@ pub(super) fn input(world: &mut World, step: &UxStep) {
         release_property,
     });
 }
+/// Completes a release sample whose commit applied after the release frame, so
+/// exactness and `release_to_commit_ms` describe the real commit, as for moves.
+fn finalize_awaiting_commit(world: &mut World) {
+    let Some(mut waiting) = world.resource_mut::<TraceState>().awaiting.take() else {
+        return;
+    };
+    let Some(history) = world.get_resource::<History>() else {
+        return;
+    };
+    let revision = history.revision_token();
+    let advanced = revision.document_id == waiting.base.document_id
+        && revision.revision > waiting.base.revision;
+    if !advanced && waiting.frames < COMMIT_WAIT_FRAMES {
+        waiting.frames += 1;
+        world.resource_mut::<TraceState>().awaiting = Some(waiting);
+        return;
+    }
+    let id = waiting.after.element_id();
+    let exact = advanced
+        && revision.revision == waiting.base.revision + 1
+        && capture_snapshot_index(world, [id])
+            .get(&id)
+            .is_some_and(|(_, actual)| *actual == waiting.after);
+    let elapsed = waiting.started.elapsed().as_secs_f64() * 1000.;
+    let shared = world.resource::<TraceState>().shared.clone();
+    let mut buffer = shared.lock().unwrap();
+    if let Some(trace) = buffer.as_mut().filter(|t| t.sequence == waiting.sequence) {
+        if let Some(sample) = trace.samples.get_mut(waiting.index) {
+            sample.committed_exact_candidate = Some(exact);
+            sample.release_to_commit_ms = exact.then_some(elapsed);
+            sample.model_revision = revision;
+        }
+    }
+}
+
 fn record_main_frame(world: &mut World) {
+    finalize_awaiting_commit(world);
     world.resource_mut::<TraceState>().frame = None;
     let Some(stamp) = world.resource_mut::<TraceState>().pending.take() else {
         return;
@@ -179,13 +228,19 @@ fn record_main_frame(world: &mut World) {
                 .get_resource::<crate::plugins::handles::HandleInteractionState>()?
                 .property_drag_trace()
         });
-    let property_committed = stamp.release_property.as_ref().map(|(trace, base)| {
+    // A refused candidate never commits. Otherwise a not-yet-applied commit is
+    // pending (None) until `finalize_awaiting_commit` sees it land.
+    let property_committed = stamp.release_property.as_ref().and_then(|(trace, base)| {
+        if trace.refusal.is_some() {
+            return Some(false);
+        }
         let id = trace.after.element_id();
-        revision.document_id == base.document_id
+        let applied = revision.document_id == base.document_id
             && revision.revision == base.revision + 1
             && capture_snapshot_index(world, [id])
                 .get(&id)
-                .is_some_and(|(_, actual)| *actual == trace.after)
+                .is_some_and(|(_, actual)| *actual == trace.after);
+        applied.then_some(true)
     });
     let committed = property_committed.or(stamp.release_plan.as_ref().map(|plan| {
         let captured =
@@ -238,7 +293,9 @@ fn record_main_frame(world: &mut World) {
         present_ms: None,
         committed_exact_candidate: committed,
         release_to_commit_ms: (committed == Some(true)).then_some(elapsed),
-        preview_error: active.and_then(|a| a.refusal.clone()),
+        preview_error: active
+            .and_then(|a| a.refusal.clone())
+            .or(property.as_ref().and_then(|p| p.refusal.clone())),
     };
     let shared = world.resource::<TraceState>().shared.clone();
     let index = {
@@ -251,6 +308,20 @@ fn record_main_frame(world: &mut World) {
         trace.samples.push(UxDragTraceSample { index, ..sample });
         index
     };
+    if let Some((trace, base)) = stamp
+        .release_property
+        .as_ref()
+        .filter(|(trace, _)| trace.refusal.is_none() && property_committed.is_none())
+    {
+        world.resource_mut::<TraceState>().awaiting = Some(AwaitingCommit {
+            sequence: stamp.sequence,
+            index,
+            started: stamp.started,
+            base: base.clone(),
+            after: trace.after.clone(),
+            frames: 0,
+        });
+    }
     if primary_window_entity(world).is_ok() {
         world.resource_mut::<TraceState>().frame = Some(RenderStamp {
             shared,
@@ -496,10 +567,104 @@ mod tests {
             let samples = observe(&world).unwrap().samples;
             let release = samples.last().unwrap();
             assert_eq!(release.action, "release");
-            assert_eq!(release.committed_exact_candidate, Some(commit));
+            // A commit that has not applied yet stays pending, never false.
+            assert_eq!(release.committed_exact_candidate, commit.then_some(true));
             assert_eq!(release.plan_id, live.plan_id);
             assert_eq!(release.digest, live.digest);
             assert_eq!(release.release_to_commit_ms.is_some(), commit);
+        }
+    }
+
+    /// The commit of an authored-handle drag may land after the release frame.
+    /// The release sample must finalize when it applies (exact + latency), and
+    /// a commit that never applies is reported as not exact after a bound.
+    #[test]
+    fn deferred_property_commit_finalizes_the_release_sample() {
+        for lands in [true, false] {
+            let mut world = World::new();
+            let mut registry = CapabilityRegistry::default();
+            registry.register_factory(PrimitiveFactory::<BoxPrimitive>::new());
+            world.insert_resource(registry);
+            world.init_resource::<History>();
+            world.init_resource::<TraceState>();
+            world.init_resource::<ActiveTransformPreview>();
+            world.init_resource::<AuthoredEditPlanRegistry>();
+            world.init_resource::<PendingCommandQueue>();
+            world.init_resource::<SemanticEnforcement>();
+            world.init_resource::<ElementIdAllocator>();
+            world.init_resource::<crate::plugins::handles::HandleInteractionState>();
+            let before: BoxedEntity = PrimitiveSnapshot {
+                element_id: ElementId(1),
+                primitive: BoxPrimitive {
+                    centre: Vec3::ZERO,
+                    half_extents: Vec3::splat(0.5),
+                },
+                rotation: ShapeRotation::default(),
+                layer: None,
+                material_assignment: None,
+                opening_context: None,
+                subobject_display_overrides: None,
+            }
+            .into();
+            before.apply_to(&mut world);
+            let after = before.translate_by(Vec3::X);
+            crate::plugins::handles::set_property_drag_for_test(
+                &mut world,
+                before.clone(),
+                after.clone(),
+                "start",
+                Vec3::ZERO,
+            );
+            begin(&mut world, 1);
+            input(
+                &mut world,
+                &UxStep {
+                    sequence: 1,
+                    action: UxStepAction::MouseButton {
+                        position: Vec2::ZERO,
+                        button: MouseButton::Left,
+                        state: ButtonState::Released,
+                    },
+                },
+            );
+            world
+                .resource_mut::<crate::plugins::handles::HandleInteractionState>()
+                .clear_property_drag_for_test();
+            // Release frame: the commit has not applied yet.
+            record_main_frame(&mut world);
+            let release = observe(&world).unwrap().samples[0].clone();
+            assert_eq!(release.committed_exact_candidate, None);
+            assert_eq!(release.model_revision.revision, 0);
+            if lands {
+                let plan = AuthoredEditPlan::capture(
+                    &world,
+                    None,
+                    world.resource::<History>().revision_token(),
+                    PlanContext::default(),
+                    vec![before],
+                    vec![after],
+                    Default::default(),
+                )
+                .unwrap();
+                let plan = world
+                    .resource_mut::<AuthoredEditPlanRegistry>()
+                    .publish(plan)
+                    .unwrap();
+                queue_captured_plan(&mut world, plan.plan_id()).unwrap();
+                apply_pending_history_commands_for_test(&mut world);
+                record_main_frame(&mut world);
+                let done = observe(&world).unwrap().samples[0].clone();
+                assert_eq!(done.committed_exact_candidate, Some(true));
+                assert!(done.release_to_commit_ms.is_some());
+                assert_eq!(done.model_revision.revision, 1);
+            } else {
+                for _ in 0..=COMMIT_WAIT_FRAMES {
+                    record_main_frame(&mut world);
+                }
+                let done = observe(&world).unwrap().samples[0].clone();
+                assert_eq!(done.committed_exact_candidate, Some(false));
+                assert_eq!(done.release_to_commit_ms, None);
+            }
         }
     }
 }

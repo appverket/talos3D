@@ -48,6 +48,8 @@ const HANDLE_VERTICAL_COLOR: Color = Color::srgb(0.74, 0.55, 1.0);
 const HANDLE_HIGHLIGHT_COLOR: Color = Color::srgb(1.0, 0.85, 0.1);
 /// Hovered/grabbed grips are drawn this much larger so the grab is obvious.
 const HANDLE_HIGHLIGHT_SCALE: f32 = 1.6;
+/// Preview colour for a candidate the shared edit planner refuses.
+const HANDLE_REFUSED_COLOR: Color = Color::srgb(0.95, 0.2, 0.15);
 const PIVOT_COLOR: Color = Color::srgb(0.96, 0.35, 0.8);
 const ROTATE_RING_COLOR: Color = Color::srgb(0.42, 0.95, 0.58);
 const ROTATE_RING_SEGMENTS: usize = 24;
@@ -200,6 +202,7 @@ impl HandleInteractionState {
             anchor: drag.anchor,
             handle_id: drag.handle_id.clone(),
             after: drag.current.clone(),
+            refusal: drag.refusal.clone(),
         })
     }
 }
@@ -210,6 +213,8 @@ pub(crate) struct PropertyDragTrace {
     pub(crate) anchor: Vec3,
     pub(crate) handle_id: String,
     pub(crate) after: BoxedEntity,
+    /// The shared planner's refusal of this candidate, if any.
+    pub(crate) refusal: Option<String>,
 }
 
 impl PropertyDragTrace {
@@ -288,6 +293,10 @@ struct PropertyHandleDrag {
     handle_id: String,
     /// World grab point; anchors the drag plane when no ground hit exists.
     anchor: Vec3,
+    /// Why the shared edit planner refuses the presented candidate, if it does.
+    refusal: Option<String>,
+    /// The candidate `refusal` was computed for; planning reruns only on change.
+    validated: Option<BoxedEntity>,
     preview_entity: Option<Entity>,
 }
 
@@ -638,6 +647,8 @@ fn begin_handle_drag(world: &mut World, pending: PendingHandlePress) {
                     current: after,
                     handle_id: handle_id.clone(),
                     anchor: pending.handle.position,
+                    refusal: None,
+                    validated: None,
                     preview_entity,
                 });
             return;
@@ -757,6 +768,8 @@ pub(crate) fn set_property_drag_for_test(
         current,
         handle_id: handle_id.into(),
         anchor,
+        refusal: None,
+        validated: None,
         preview_entity: None,
     });
 }
@@ -826,6 +839,30 @@ fn transform_handle_initial_cursor(
     }
 }
 
+/// Plans the presented candidate through the same entry the commit uses
+/// ([`prepare_entity_changes`]) so a refusal is shown while dragging, not
+/// discovered at release. Runs only when the candidate changed.
+fn validate_property_drag(world: &mut World, drag: &mut PropertyHandleDrag) {
+    if drag.validated.as_ref() == Some(&drag.current) {
+        return;
+    }
+    drag.validated = Some(drag.current.clone());
+    drag.refusal = crate::plugins::commands::prepare_entity_changes(
+        world,
+        ApplyEntityChangesCommand {
+            label: "Drag handle",
+            before: vec![drag.before.clone()],
+            after: vec![drag.current.clone()],
+        },
+    )
+    .err();
+    if let (Some(reason), Some(mut status)) =
+        (&drag.refusal, world.get_resource_mut::<StatusBarData>())
+    {
+        status.hint = format!("Cannot {}: {reason}", drag.label.to_lowercase());
+    }
+}
+
 fn update_property_handle_drag(world: &mut World) {
     let Some(mut drag) = take_property_handle_drag(world) else {
         return;
@@ -848,6 +885,7 @@ fn update_property_handle_drag(world: &mut World) {
     drag.preview_entity = drag
         .current
         .sync_preview_entity(world, drag.preview_entity.take());
+    validate_property_drag(world, &mut drag);
 
     let confirm = {
         let mouse_buttons = world.resource::<ButtonInput<MouseButton>>();
@@ -860,7 +898,13 @@ fn update_property_handle_drag(world: &mut World) {
     };
 
     if confirm {
-        if drag.before != drag.current {
+        if let Some(reason) = drag.refusal.clone() {
+            // The same planner refuses here as on the command/MCP route; the
+            // gesture ends with no edit and a visible reason.
+            if let Some(mut status) = world.get_resource_mut::<StatusBarData>() {
+                status.set_feedback(format!("{} refused: {reason}", drag.label), 6.0);
+            }
+        } else if drag.before != drag.current {
             world
                 .resource_mut::<Messages<ApplyEntityChangesCommand>>()
                 .write(ApplyEntityChangesCommand {
@@ -888,7 +932,10 @@ fn update_handle_status(
     }
 
     if let Some(drag) = &handle_state.property_drag {
-        status_bar_data.hint = format!("Drag {} · Release confirm · Esc cancel", drag.label);
+        status_bar_data.hint = match &drag.refusal {
+            Some(reason) => format!("Refused: {reason} · Release does nothing · Esc cancel"),
+            None => format!("Drag {} · Release confirm · Esc cancel", drag.label),
+        };
         return;
     }
 
@@ -932,8 +979,12 @@ fn draw_property_handle_preview(
         return;
     };
 
-    drag.current
-        .draw_preview(&mut gizmos, HANDLE_PARAMETER_COLOR);
+    let color = if drag.refusal.is_some() {
+        HANDLE_REFUSED_COLOR
+    } else {
+        HANDLE_PARAMETER_COLOR
+    };
+    drag.current.draw_preview(&mut gizmos, color);
     #[cfg(feature = "perf-stats")]
     add_gizmo_line_count(&mut perf_stats, drag.current.preview_line_count());
 }
@@ -2011,6 +2062,120 @@ mod tests {
                 .unwrap()
                 .id,
             "front"
+        );
+    }
+
+    #[test]
+    fn planner_refusal_is_visible_while_dragging_and_release_commits_nothing() {
+        use crate::plugins::{
+            authored_edit_plan::modifiers::{EditPlanModifiers, OrderedEditModifier},
+            guide_line::{GuideLineFactory, GuideLineNode, GuideLineSnapshot},
+        };
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut registry = CapabilityRegistry::default();
+        registry.register_factory(GuideLineFactory);
+        world.insert_resource(registry);
+        // Stand-in for hosting validation: the same planner entry the command
+        // and MCP routes use refuses a candidate that strands a hosted opening.
+        let mut modifiers = EditPlanModifiers::default();
+        modifiers
+            .register(OrderedEditModifier::new(
+                "test.hosting",
+                100,
+                "core.authored_changes",
+                |_, _, draft| {
+                    let strands = draft
+                        .after
+                        .iter()
+                        .any(|s| s.handles().iter().any(|h| h.position.x > 1.0));
+                    if strands {
+                        draft
+                            .context
+                            .refusals
+                            .push("hosted opening #4 would fall outside the wall".into());
+                    }
+                },
+            ))
+            .unwrap();
+        world.insert_resource(modifiers);
+        world.init_resource::<HandleContext>();
+        world.init_resource::<HandleInteractionState>();
+        world.init_resource::<InputOwnership>();
+        world.init_resource::<StatusBarData>();
+        world.init_resource::<SnapResult>();
+        world.init_resource::<CursorWorldPos>();
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<ButtonInput<MouseButton>>();
+        world.init_resource::<Messages<ApplyEntityChangesCommand>>();
+        let before: BoxedEntity = GuideLineSnapshot {
+            element_id: ElementId(1),
+            anchor: Vec3::ZERO,
+            direction: Vec3::Z,
+            finite_length: None,
+            visible: true,
+            label: None,
+        }
+        .into();
+        before.apply_to(&mut world);
+        let entity = world
+            .query_filtered::<Entity, With<GuideLineNode>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(entity).insert(Selected);
+        let handles =
+            build_display_handles(entity, &before, HandleDisplayMode::Combined, None, None)
+                .unwrap();
+        let drag_to = |world: &mut World, x: f32| {
+            world.resource_mut::<SnapResult>().position = Some(Vec3::new(x, 0.0, 0.0));
+            world
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left);
+            update_property_handle_drag(world);
+            world.run_system_once(update_handle_status).unwrap();
+        };
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        world.resource_mut::<SnapResult>().position = Some(Vec3::new(0.5, 0.0, 0.0));
+        begin_handle_drag(
+            &mut world,
+            PendingHandlePress {
+                handle: handles[0].clone(),
+                pressed_cursor_screen: Vec2::ZERO,
+            },
+        );
+        // Valid candidate: no refusal.
+        drag_to(&mut world, 0.5);
+        let drag = world.resource::<HandleInteractionState>();
+        assert_eq!(drag.property_drag_trace().unwrap().refusal, None);
+        // Invalid candidate: refusal shown in trace data and status bar.
+        drag_to(&mut world, 2.0);
+        let trace = world
+            .resource::<HandleInteractionState>()
+            .property_drag_trace()
+            .unwrap();
+        let reason = trace.refusal.expect("refusal visible while dragging");
+        assert!(reason.contains("hosted opening #4"));
+        assert!(world.resource::<StatusBarData>().hint.contains(&reason));
+        // Release: nothing is committed, and the reason stays visible.
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        update_property_handle_drag(&mut world);
+        assert_eq!(
+            world
+                .resource_mut::<Messages<ApplyEntityChangesCommand>>()
+                .drain()
+                .count(),
+            0
+        );
+        assert!(!world
+            .resource::<HandleInteractionState>()
+            .property_drag_active());
+        assert!(
+            crate::plugins::ui::hint_text(world.resource::<StatusBarData>())
+                .contains("hosted opening #4")
         );
     }
 
