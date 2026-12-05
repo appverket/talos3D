@@ -127,7 +127,14 @@ number. The per-event `notification_status`, `submitted`, and `incident_id` are
 refreshed after delivery; a batch count never establishes this event's intake.
 `local_only` requires existing host consent/authentication and a bounded
 `submit_pending_harness_incidents` retry. `get_harness_incident_status` follows
-that event through intake and release. A queued job is not a remedy, and a
+that event through intake and release. Product hosts export minimized public
+failure identifiers by default and give the user a visible opt-out; the receipt's
+`export` object (also `shared_export` in `get_agent_curation_status`) reports the
+effective `setting` (`on_by_default`, `opted_out` or `host_controlled`),
+`credential_ready` and `enabled`. Export needs a credential and service URL, stops
+on opt-out or sign-out without deleting local records, and never exports another
+account's reports or private evidence (prose needs a separate explicit host
+permission, which the default never grants). A queued job is not a remedy, and a
 released reference is not proof of executable coverage or a successful edit.
 Only the curator proposes shared knowledge; the user agent discovers a released
 revision, re-plans against current state, verifies the result and reports the

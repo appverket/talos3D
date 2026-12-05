@@ -339,9 +339,27 @@ impl Observation {
         Ok(())
     }
 }
+/// Who decides whether minimized failure identifiers leave the host.
+///
+/// Owner decision 2026-12-05: product hosts export by default and give the
+/// user a visible opt-out. Headless, test and operator-configured hosts keep
+/// explicit control. No MCP tool can change this.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportSetting {
+    /// `export_enabled` is set directly by the host configuration (default).
+    #[default]
+    HostControlled,
+    /// Product default: export is on while a credential and service exist.
+    OnByDefault,
+    /// The user opted out. Reports stay local; nothing is deleted.
+    OptedOut,
+}
 /// Set only by trusted host configuration. No MCP tool can mutate this policy.
 #[derive(Clone, Resource)]
 pub struct HarnessIncidentPolicy {
+    /// Effective permission. Product hosts derive it with
+    /// [`HarnessIncidentPolicy::apply_export_setting`].
     pub export_enabled: bool,
     /// Separate authorization for bounded prose, never inferred from identifier-only export.
     pub knowledge_export_enabled: bool,
@@ -351,6 +369,8 @@ pub struct HarnessIncidentPolicy {
     /// a logical `localStorage` location so offline reports are durable; export
     /// stays disabled until the host grants permission.
     pub pending_path: Option<PathBuf>,
+    /// Source of `export_enabled`; reported truthfully through MCP.
+    pub export_setting: ExportSetting,
 }
 #[allow(clippy::derivable_impls)] // the browser default differs from native
 impl Default for HarnessIncidentPolicy {
@@ -362,7 +382,45 @@ impl Default for HarnessIncidentPolicy {
             pending_path: Some(PathBuf::from("talos3d/pending-incidents.json")),
             #[cfg(not(target_arch = "wasm32"))]
             pending_path: None,
+            export_setting: ExportSetting::HostControlled,
         }
+    }
+}
+/// Export needs both a service URL and an account credential.
+#[must_use]
+pub fn credential_ready(connection: &CurationConnection, corpus: &AgentCorpusConnection) -> bool {
+    !connection.base_url.is_empty()
+        && corpus
+            .bearer_token
+            .as_deref()
+            .is_some_and(|t| !t.is_empty())
+}
+impl HarnessIncidentPolicy {
+    /// Derive the effective permission for a product host. Identifier export
+    /// needs the default (not opted out) and a credential plus service URL.
+    /// Prose/private evidence is never enabled by the default: it needs its
+    /// own explicit host permission, so it is switched off here.
+    pub fn apply_export_setting(&mut self, setting: ExportSetting, credential_ready: bool) {
+        self.export_setting = setting;
+        if setting == ExportSetting::HostControlled {
+            return;
+        }
+        self.export_enabled = setting == ExportSetting::OnByDefault && credential_ready;
+        self.knowledge_export_enabled = false;
+    }
+    /// Truthful, credential-free description for MCP receipts and status.
+    #[must_use]
+    pub fn export_report(&self, credential_ready: bool) -> Value {
+        json!({
+            "setting": self.export_setting,
+            "on_by_default": self.export_setting != ExportSetting::HostControlled
+                && self.export_setting != ExportSetting::OptedOut,
+            "opted_out": self.export_setting == ExportSetting::OptedOut,
+            "enabled": self.export_enabled,
+            "credential_ready": credential_ready,
+            "private_evidence_export_enabled": self.knowledge_export_enabled,
+            "scope": "minimized public failure identifiers only",
+        })
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -708,6 +766,7 @@ impl HarnessIncidentStore {
             .submit(policy, connection, corpus)
             .await
             .unwrap_or_else(|_| json!({"status":"delivery_unavailable"}));
+        receipt["export"] = policy.export_report(credential_ready(connection, corpus));
         let event_id = receipt["event_id"].as_str().unwrap_or_default().to_owned();
         let (store, policy, connection, corpus) = (
             self.clone(),
@@ -1674,6 +1733,7 @@ mod tests {
             export_enabled: true,
             knowledge_export_enabled: true,
             pending_path: Some(dir.path().join("pending.json")),
+            ..HarnessIncidentPolicy::default()
         };
         let connection = CurationConnection {
             base_url: format!("http://{address}"),
@@ -1819,6 +1879,7 @@ mod tests {
             export_enabled: true,
             knowledge_export_enabled: true,
             pending_path: Some(dir.path().join("pending.json")),
+            ..HarnessIncidentPolicy::default()
         };
         let connection = CurationConnection {
             base_url: format!(
@@ -1938,6 +1999,7 @@ mod tests {
             export_enabled: true,
             knowledge_export_enabled: false,
             pending_path: Some(dir.path().join("pending.json")),
+            ..HarnessIncidentPolicy::default()
         };
         let connection = CurationConnection {
             base_url: "http://127.0.0.1:1/v1/curation".into(),

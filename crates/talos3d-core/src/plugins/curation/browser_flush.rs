@@ -3,11 +3,7 @@
 //! online. It only ever calls [`HarnessIncidentStore::submit`], so the host
 //! export permission, credential/source binding and event-id idempotency are
 //! enforced in exactly one place, shared with native hosts.
-use super::{
-    reporting::{HarnessIncidentPolicy, HarnessIncidentStore},
-    CurationConnection,
-};
-use crate::plugins::agent_skills::AgentCorpusConnection;
+use super::outbox_flush::FlushInputs;
 use bevy::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -27,27 +23,15 @@ pub(crate) fn flush_browser_outbox(world: &mut World, mut last: Local<f64>) {
         return;
     }
     *last = now;
-    let exportable = world
-        .get_resource::<HarnessIncidentPolicy>()
-        .is_some_and(|p| p.export_enabled);
-    if !exportable || !browser_online() || IN_FLIGHT.swap(true, Ordering::SeqCst) {
+    if !browser_online() || IN_FLIGHT.load(Ordering::SeqCst) {
         return;
     }
-    // A store created lazily by the first MCP call would miss reports queued
-    // in a previous page session, so create it here.
-    world.init_resource::<HarnessIncidentStore>();
-    let policy = world.resource::<HarnessIncidentPolicy>().clone();
-    let store = world.resource::<HarnessIncidentStore>().clone();
-    let connection = world
-        .get_resource::<CurationConnection>()
-        .cloned()
-        .unwrap_or_default();
-    let corpus = world
-        .get_resource::<AgentCorpusConnection>()
-        .cloned()
-        .unwrap_or_default();
+    let Some(inputs) = FlushInputs::from_world(world) else {
+        return;
+    };
+    IN_FLIGHT.store(true, Ordering::SeqCst);
     wasm_bindgen_futures::spawn_local(async move {
-        let _ = store.submit(&policy, &connection, &corpus).await;
+        inputs.deliver().await;
         IN_FLIGHT.store(false, Ordering::SeqCst);
     });
 }

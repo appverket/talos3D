@@ -182,11 +182,14 @@ impl ModelApiServer {
             .map(|tool| tool.name.to_string())
             .collect();
         let mut status = store.status_for(configured, &tools, observation, artifact_id);
-        let (policy, _, _, _) = self
+        let (policy, _, incident_connection, corpus) = self
             .round_trip(ModelApiRequest::HarnessIncidentContext)
             .await
             .unwrap_or_default();
         status["shared_export_enabled"] = json!(policy.export_enabled);
+        status["shared_export"] = policy.export_report(
+            crate::plugins::curation::reporting::credential_ready(&incident_connection, &corpus),
+        );
         status
     }
     async fn capture_knowledge_gap(&self, topic: String, question: String, kind: String) -> Value {

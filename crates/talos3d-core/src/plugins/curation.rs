@@ -17,6 +17,9 @@ pub use native::CurationSubscriber;
 
 #[cfg(all(feature = "model-api", target_arch = "wasm32"))]
 pub(crate) mod browser_flush;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod export_consent;
+pub(crate) mod outbox_flush;
 pub mod outbox_storage;
 pub mod reporting;
 

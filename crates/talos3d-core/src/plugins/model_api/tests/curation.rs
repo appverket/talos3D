@@ -137,6 +137,10 @@ async fn curation_is_discoverable_without_a_configured_service() {
     assert_eq!(status["freshness"], "unverified");
     assert_eq!(status["release_sequence"], Value::Null);
     assert_eq!(status["shared_export_enabled"], false);
+    assert_eq!(status["shared_export"]["setting"], "host_controlled");
+    assert_eq!(status["shared_export"]["on_by_default"], false);
+    assert_eq!(status["shared_export"]["opted_out"], false);
+    assert_eq!(status["shared_export"]["credential_ready"], false);
     use crate::plugins::curation::reporting::{ObservationKind, ReportHarnessIncident};
     let recorded: Value = server
         .report_harness_incident_tool(Parameters(ReportHarnessIncident {
