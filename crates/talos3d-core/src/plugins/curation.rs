@@ -543,6 +543,26 @@ impl CurationReleaseStore {
     /// (`knowledge:<hash>`), so the artifact id is only a fallback match
     /// (full id or `kind:asset` suffix). Absence of release evidence is never
     /// a remedy.
+    /// Sequence and remedy keys of the active, non-withdrawn release of exactly
+    /// this artifact revision. `None` when the manifest does not declare it.
+    #[must_use]
+    pub fn release_lineage(
+        &self,
+        artifact_id: &str,
+        revision: &str,
+    ) -> Option<(u64, Vec<RemedyKey>)> {
+        let state = self.0.lock().expect("curation state poisoned");
+        let manifest = state.manifest.as_ref()?;
+        let release = manifest.releases.iter().find(|r| {
+            r.artifact_id == artifact_id
+                && r.revision == revision
+                && !r.withdrawn
+                && !state
+                    .tombstones
+                    .contains(&(r.artifact_id.clone(), r.revision.clone()))
+        })?;
+        Some((manifest.sequence, release.remedy_keys.clone()))
+    }
     pub fn declares_remedy(&self, asset_id: &str, revision: &str, from_revision: &str) -> bool {
         let state = self.0.lock().expect("curation state poisoned");
         let suffix = format!(":{asset_id}");

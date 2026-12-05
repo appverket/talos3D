@@ -1573,6 +1573,7 @@ pub fn draw_definitions_window(
                         ui,
                         state,
                         definitions,
+                        libraries,
                         &library_entries,
                         definition_entries.as_slice(),
                         drafts,
@@ -1773,6 +1774,7 @@ fn draw_definition_browser_left_panel(
     ui: &mut egui::Ui,
     state: &mut DefinitionsWindowState,
     definitions: &dyn crate::plugins::modeling::definition::DefinitionLookup,
+    libraries: &DefinitionLibraryRegistry,
     library_entries: &[&DefinitionLibrary],
     definition_entries: &[DefinitionListEntry],
     drafts: &mut DefinitionDraftRegistry,
@@ -1801,13 +1803,20 @@ fn draw_definition_browser_left_panel(
             }
             for library in library_entries {
                 let selected = state.selected_library_id.as_deref() == Some(library.id.0.as_str());
-                if ui
-                    .selectable_label(
-                        selected,
-                        format!("{} ({})", library.name, library.definitions.len()),
-                    )
-                    .clicked()
-                {
+                let release = libraries.curator_release(&library.id);
+                let label = match release {
+                    Some(_) => format!(
+                        "{} ({}) - curator release",
+                        library.name,
+                        library.definitions.len()
+                    ),
+                    None => format!("{} ({})", library.name, library.definitions.len()),
+                };
+                let mut response = ui.selectable_label(selected, label);
+                if let Some(info) = release {
+                    response = response.on_hover_text(super::curator_library::release_detail(info));
+                }
+                if response.clicked() {
                     state.selected_library_id = Some(library.id.0.clone());
                     state.source_manually_selected = true;
                     state.selected_definition_id = None;

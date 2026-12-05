@@ -129,6 +129,11 @@ impl LocalCorpusStore {
         Ok(Self { dir, max_bytes })
     }
 
+    /// This source's cache directory (also holds sibling durable records).
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub(crate) fn blob_path(&self, hash: &str) -> PathBuf {
         self.dir.join("blobs").join(hash.to_ascii_lowercase())
     }

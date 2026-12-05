@@ -2348,3 +2348,24 @@ oldest-first eviction. Logout, credential changes and page reload invalidate
 references. An expired reference returns an explicit error. Capturing does not
 acknowledge storage; restoring a reference leaves the document dirty. Use the
 ordinary project storage UI for durable persistence.
+
+## Curator-released Definition libraries
+
+Definition libraries the hosted curator releases (`definition_library.v1`
+corpus assets) are added to the Definition library automatically, on desktop
+and in the browser, with no rebuild and no user action. They appear in the
+Definitions window (marked "curator release", hover for revision, receipt date
+and remedy lineage), in `definition.library.list` and `definition.library.get`
+(`curator_release`), and in `discover_curated_paths` with `path_kind` set to
+`definition`. Discovery also matches the `element_classes` a release declares,
+so searching by an element class finds a release whose Definition names do not
+contain the class. `curator_release` carries the exact `revision`,
+`first_seen_unix` (when this app first admitted the revision; not a curator
+timestamp), the manifest `release_sequence` and the public `remedies` keys the
+signed manifest declares. A library withdrawn by the signed index or by a
+manifest tombstone of its exact revision leaves the library. Re-delivery of the
+same revision changes nothing. Provenance persists beside the verified corpus
+cache on desktop and in browser storage on the web.
+
+A future approve-before-adding step plugs in through
+`curator_library::ReleasedLibraryAdmissionPolicy`; only `AutoAdmit` exists.

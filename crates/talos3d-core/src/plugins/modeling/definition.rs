@@ -2594,9 +2594,40 @@ impl DefinitionLibraryFile {
     pub const VERSION: u32 = 1;
 }
 
+/// Provenance of a curator-released library: what the user sees marking the
+/// library as curator-released and tying it to the failure modes it addresses.
+/// Derived from the signed corpus and release manifest, never project data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "model-api", derive(schemars::JsonSchema))]
+pub struct CuratorReleaseInfo {
+    /// Exact released revision (content hash).
+    pub revision: String,
+    /// Unix seconds when this app first admitted this revision.
+    pub first_seen_unix: u64,
+    /// Public artifact id of the release manifest entry, when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_id: Option<String>,
+    /// Release title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Element classes the release declares it serves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub element_classes: Vec<String>,
+    /// Sequence of the signed manifest that declares this release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_sequence: Option<u64>,
+    /// Public failure/gap keys this release declares it remedies, each as
+    /// ordered `field -> value` pairs (for example `element_class`, `gap_kind`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remedies: Vec<std::collections::BTreeMap<String, String>>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Resource)]
 pub struct DefinitionLibraryRegistry {
     libraries: HashMap<DefinitionLibraryId, DefinitionLibrary>,
+    /// Curator-release provenance projection; derived, never persisted.
+    #[serde(skip)]
+    curator_releases: HashMap<DefinitionLibraryId, CuratorReleaseInfo>,
     /// Change stamp for UI caches; see [`RegistryGeneration`].
     #[serde(skip)]
     generation: RegistryGeneration,
@@ -2619,9 +2650,38 @@ impl DefinitionLibraryRegistry {
     pub fn remove(&mut self, id: &DefinitionLibraryId) -> Option<DefinitionLibrary> {
         let old = self.libraries.remove(id);
         if old.is_some() {
+            self.curator_releases.remove(id);
             self.generation.bump();
         }
         old
+    }
+
+    /// Curator-release provenance of a library, if it is one.
+    pub fn curator_release(&self, id: &DefinitionLibraryId) -> Option<&CuratorReleaseInfo> {
+        self.curator_releases.get(id)
+    }
+
+    /// Set or clear provenance. Bumps the change stamp only on a real change.
+    pub fn set_curator_release(
+        &mut self,
+        id: &DefinitionLibraryId,
+        info: Option<CuratorReleaseInfo>,
+    ) {
+        if !self.libraries.contains_key(id) {
+            return;
+        }
+        let changed = match info {
+            Some(info) => {
+                self.curator_releases
+                    .insert(id.clone(), info.clone())
+                    .as_ref()
+                    != Some(&info)
+            }
+            None => self.curator_releases.remove(id).is_some(),
+        };
+        if changed {
+            self.generation.bump();
+        }
     }
 
     /// Current change stamp. Differs from the stamp of any prior observation

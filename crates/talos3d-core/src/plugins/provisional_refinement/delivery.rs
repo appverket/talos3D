@@ -23,10 +23,14 @@ struct Delivery {
     assets: VecDeque<AdmittedAsset>,
     accepted_connection: Option<AgentCorpusConnection>,
     incomplete: bool,
+    /// Revisions this app cannot use (missing tools, rejected on install). They
+    /// are not fetched again, so they cannot starve later releases.
+    skipped: BTreeSet<String>,
 }
 struct Batch {
     index: Index,
     assets: Vec<AdmittedAsset>,
+    skipped: Vec<String>,
     incomplete: bool,
 }
 #[derive(Resource)]
@@ -34,6 +38,38 @@ struct Pending {
     connection: AgentCorpusConnection,
     receiver: Mutex<mpsc::Receiver<Result<Batch, String>>>,
 }
+const MAX_LIBRARIES_PER_PASS: usize = 16;
+const WAITING_POLL_SECONDS: u64 = 30;
+const IDLE_POLL_SECONDS: u64 = 120;
+
+/// Released Definition libraries not yet installed, bounded per pass. Libraries
+/// serving a class a waiting component needs come first, so a continuation is
+/// never delayed by unrelated releases; every other release follows. `true`
+/// means more remain and another pass is needed.
+fn pending_libraries<'a>(
+    index: &'a Index,
+    installed: &BTreeSet<String>,
+    waiting_classes: &BTreeSet<String>,
+) -> (Vec<&'a knowledge_cloud::IndexEntry>, bool) {
+    let serves_waiting = |e: &knowledge_cloud::IndexEntry| {
+        e.asset["element_classes"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|c| c.as_str().is_some_and(|c| waiting_classes.contains(c)))
+        })
+    };
+    let mut entries: Vec<_> = index
+        .assets
+        .iter()
+        .filter(|e| {
+            e.asset["asset_kind"] == "definition_library.v1" && !installed.contains(&e.content_hash)
+        })
+        .collect();
+    entries.sort_by_key(|e| !serves_waiting(e));
+    let incomplete = entries.len() > MAX_LIBRARIES_PER_PASS;
+    entries.truncate(MAX_LIBRARIES_PER_PASS);
+    (entries, incomplete)
+}
+
 pub fn request_refresh(world: &mut World) {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(corpus) = world.get_resource::<knowledge_cloud::local_corpus::LocalCorpus>() {
@@ -77,16 +113,26 @@ pub fn update(world: &mut World) {
     {
         let mut state = world.resource_mut::<Delivery>();
         state.assets.clear();
+        state.skipped.clear();
         state.accepted_connection = None;
         state.incomplete = true;
         state.force = true;
     }
     if let Some(asset) = world.resource_mut::<Delivery>().assets.pop_front() {
+        let revision = asset.revision().to_owned();
         let result = knowledge_cloud::install(world, asset);
-        world.resource_mut::<Delivery>().status = match result {
+        let mut state = world.resource_mut::<Delivery>();
+        state.status = match result {
             Ok(_) => "Released component cached; checking current intent.".into(),
-            Err(e) => e,
+            Err(e) => {
+                state.skipped.insert(revision);
+                e
+            }
         };
+        if state.assets.is_empty() && state.incomplete {
+            // More releases remain beyond this pass; continue promptly.
+            state.force = true;
+        }
         return;
     }
     if let Some(pending) = world.get_resource::<Pending>() {
@@ -114,7 +160,10 @@ pub fn update(world: &mut World) {
                 knowledge_cloud::reconcile(world, &batch.index);
                 let mut state = world.resource_mut::<Delivery>();
                 state.assets = batch.assets.into();
+                state.skipped.extend(batch.skipped);
                 state.incomplete = batch.incomplete;
+                // More releases remain: continue promptly instead of waiting a full poll.
+                state.force = batch.incomplete && !state.assets.is_empty();
                 state.accepted_connection = Some(pending.connection);
                 state.status =
                     "Released corpus checked. Waiting for a compatible component.".into();
@@ -145,11 +194,16 @@ pub fn update(world: &mut World) {
         }
     }
     let state = world.resource::<Delivery>();
-    if state.classes.is_empty() || (!state.force && state.next.is_some_and(|t| Instant::now() < t))
-    {
+    if !state.force && state.next.is_some_and(|t| Instant::now() < t) {
         return;
     }
-    let Some(connection) = world.get_resource::<AgentCorpusConnection>().cloned() else {
+    // Released Definition libraries appear automatically, so the check also
+    // runs with no waiting component; it just polls less often.
+    let Some(connection) = world
+        .get_resource::<AgentCorpusConnection>()
+        .filter(|c| !c.base_url.is_empty() && !c.trusted_public_keys.is_empty())
+        .cloned()
+    else {
         return;
     };
     let store = world
@@ -157,7 +211,7 @@ pub fn update(world: &mut World) {
         .cloned()
         .unwrap_or_default();
     let classes = state.classes.clone();
-    let mut installed = BTreeSet::new();
+    let mut installed = state.skipped.clone();
     if let Some(libraries) = world.get_resource::<DefinitionLibraryRegistry>() {
         for lib in libraries.list() {
             if let Some(r) =
@@ -168,7 +222,14 @@ pub fn update(world: &mut World) {
         }
     }
     let mut state = world.resource_mut::<Delivery>();
-    state.next = Some(Instant::now() + Duration::from_secs(30));
+    state.next = Some(
+        Instant::now()
+            + Duration::from_secs(if classes.is_empty() {
+                IDLE_POLL_SECONDS
+            } else {
+                WAITING_POLL_SECONDS
+            }),
+    );
     state.force = false;
     state.status = "Checking released components…".into();
     let (sender, receiver) = mpsc::channel();
@@ -179,22 +240,9 @@ pub fn update(world: &mut World) {
     let job = async move {
         let index = knowledge_cloud::index(&connection, &store).await?;
         let mut assets = Vec::new();
-        let entries: Vec<_> = index
-            .assets
-            .iter()
-            .filter(|e| {
-                e.asset["asset_kind"] == "definition_library.v1"
-                    && !installed.contains(&e.content_hash)
-            })
-            .filter(|e| {
-                e.asset["element_classes"].as_array().is_none_or(|a| {
-                    a.iter()
-                        .any(|c| c.as_str().is_some_and(|c| classes.contains(c)))
-                })
-            })
-            .collect();
-        let incomplete = entries.len() > 16;
-        for entry in entries.into_iter().take(16) {
+        let mut skipped = Vec::new();
+        let (entries, incomplete) = pending_libraries(&index, &installed, &classes);
+        for entry in entries {
             let Some(id) = entry.asset["id"].as_str() else {
                 continue;
             };
@@ -213,11 +261,14 @@ pub fn update(world: &mut World) {
             .is_empty()
             {
                 assets.push(asset);
+            } else {
+                skipped.push(entry.content_hash.clone());
             }
         }
         Ok(Batch {
             index,
             assets,
+            skipped,
             incomplete,
         })
     };
@@ -258,5 +309,64 @@ mod tests {
         assert!(!settled(&world));
         world.resource_mut::<Delivery>().incomplete = false;
         assert!(settled(&world));
+    }
+}
+
+#[cfg(test)]
+mod library_selection_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn entry(id: &str, hash: &str, class: &str, kind: &str) -> knowledge_cloud::IndexEntry {
+        knowledge_cloud::IndexEntry {
+            content_hash: hash.into(),
+            asset: json!({"id":id,"asset_kind":kind,"element_classes":[class]}),
+            sequence: 0,
+        }
+    }
+    fn index(entries: Vec<knowledge_cloud::IndexEntry>) -> Index {
+        Index {
+            schema: knowledge_cloud::SCHEMA.into(),
+            epoch: 1,
+            assets: entries,
+            withdrawn_asset_ids: vec![],
+            evaluation_scope: None,
+            released: None,
+        }
+    }
+
+    #[test]
+    fn every_uninstalled_library_is_fetched_even_with_no_waiting_component() {
+        let index = index(vec![
+            entry("a", "h1", "window", "definition_library.v1"),
+            entry("b", "h2", "door", "definition_library.v1"),
+            entry("c", "h3", "door", "recipe.v1"),
+        ]);
+        let installed: BTreeSet<String> = ["h2".to_string()].into();
+        let (entries, incomplete) = pending_libraries(&index, &installed, &BTreeSet::new());
+        let ids: Vec<_> = entries.iter().map(|e| e.content_hash.as_str()).collect();
+        assert_eq!(ids, ["h1"]);
+        assert!(!incomplete);
+    }
+
+    #[test]
+    fn waiting_classes_go_first_and_overflow_is_reported() {
+        let mut entries: Vec<_> = (0..20)
+            .map(|i| {
+                entry(
+                    &format!("x{i}"),
+                    &format!("h{i}"),
+                    "other",
+                    "definition_library.v1",
+                )
+            })
+            .collect();
+        entries.push(entry("wanted", "hw", "window", "definition_library.v1"));
+        let index = index(entries);
+        let waiting: BTreeSet<String> = ["window".to_string()].into();
+        let (picked, incomplete) = pending_libraries(&index, &BTreeSet::new(), &waiting);
+        assert_eq!(picked.len(), MAX_LIBRARIES_PER_PASS);
+        assert_eq!(picked[0].content_hash, "hw");
+        assert!(incomplete);
     }
 }

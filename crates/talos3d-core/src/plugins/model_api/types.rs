@@ -1513,6 +1513,10 @@ pub struct DefinitionLibraryEntry {
     pub scope: String,
     pub definition_count: usize,
     pub source_path: Option<String>,
+    /// Present when the hosted curator released this library: revision, when
+    /// this app received it and the failure modes it declares to remedy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curator_release: Option<crate::plugins::modeling::definition::CuratorReleaseInfo>,
 }
 
 #[cfg_attr(feature = "model-api", derive(JsonSchema))]

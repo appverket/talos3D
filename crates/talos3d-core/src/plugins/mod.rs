@@ -22,6 +22,7 @@ pub mod constraint_spec;
 pub mod corpus_gap;
 #[cfg(feature = "model-api")]
 pub mod curation;
+pub mod curator_library;
 pub mod cursor;
 pub mod definition_adoption;
 pub mod definition_authoring;

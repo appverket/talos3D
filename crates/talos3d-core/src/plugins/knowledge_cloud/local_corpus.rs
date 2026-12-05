@@ -396,6 +396,7 @@ pub struct LocalCorpusPlugin(pub LocalCorpusConfig);
 
 impl Plugin for LocalCorpusPlugin {
     fn build(&self, app: &mut App) {
+        crate::plugins::curator_library::ensure_plugin(app);
         let (updates, receiver) = mpsc::channel();
         app.insert_resource(LocalCorpus::new(self.0.clone(), updates))
             .init_resource::<ApplyingRelease>()
@@ -415,6 +416,7 @@ fn start_local_corpus(
     corpus: Res<LocalCorpus>,
     connection: Option<Res<AgentCorpusConnection>>,
     curation: Res<CurationReleaseStore>,
+    mut ledger: ResMut<crate::plugins::curator_library::CuratorLibraryLedger>,
     proxy: Option<Res<EventLoopProxyWrapper>>,
 ) {
     let shared = &corpus.shared;
@@ -438,6 +440,12 @@ fn start_local_corpus(
             return;
         }
     };
+    // Curator-release provenance lives beside the verified corpus snapshot it
+    // describes, so a restart restores both together.
+    ledger.attach_storage(
+        crate::plugins::curation::outbox_storage::platform_blob_store(),
+        store.dir().join("curator-library-ledger.json"),
+    );
     *shared.active.lock().expect("corpus active lock poisoned") = Some(Active {
         store: store.clone(),
         connection: connection.clone(),
@@ -492,6 +500,7 @@ fn install_cached_corpus(world: &mut World) {
             );
             let listed = cached.index.assets.len();
             let epoch = cached.index.epoch;
+            super::note_release_index(world, &cached.index);
             let (installed, failures) = install_assets(world, cached.admitted);
             corpus.shared.status().install_failures =
                 failures.iter().take(MAX_REPORTED).cloned().collect();
