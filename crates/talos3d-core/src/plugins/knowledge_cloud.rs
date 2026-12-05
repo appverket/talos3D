@@ -150,9 +150,101 @@ pub fn installed_revision(
     })
 }
 
+/// Content-addressed reuse of candidate assets this runtime already decoded.
+///
+/// Agents otherwise retype large assets between calls, and an independent
+/// reviewer must evaluate the exact submitted bytes. A reference resolves only
+/// to an asset whose canonical serialization hashes to the given content hash,
+/// so it can never substitute different content. Bounded and process-local; a
+/// miss asks for the exact asset object once.
+pub mod asset_ref {
+    use super::Asset;
+    use serde::{de::Error as _, Deserialize, Deserializer};
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+    use std::collections::VecDeque;
+    use std::sync::{Mutex, OnceLock};
+
+    const MAX_RETAINED: usize = 16;
+
+    fn cache() -> &'static Mutex<VecDeque<(String, Asset)>> {
+        static CACHE: OnceLock<Mutex<VecDeque<(String, Asset)>>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
+    }
+
+    /// The same canonical revision `check_knowledge_candidate` reports.
+    pub fn revision(asset: &Asset) -> Option<String> {
+        serde_json::to_vec(asset)
+            .ok()
+            .map(|bytes| hex::encode(Sha256::digest(bytes)))
+    }
+
+    pub fn retain(asset: &Asset) {
+        let Some(revision) = revision(asset) else {
+            return;
+        };
+        let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|(r, _)| *r != revision);
+        cache.push_back((revision, asset.clone()));
+        while cache.len() > MAX_RETAINED {
+            cache.pop_front();
+        }
+    }
+
+    pub fn resolve(revision: &str) -> Option<Asset> {
+        let cache = cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .iter()
+            .find(|(r, _)| r == revision)
+            .map(|(_, asset)| asset.clone())
+    }
+
+    /// Accepts the asset object, the same object serialized as a JSON string,
+    /// or `{"asset_ref": "<content_hash>"}` naming an asset this runtime decoded.
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Asset, D::Error> {
+        let mut value = Value::deserialize(deserializer)?;
+        if let Value::String(text) = &value {
+            value = serde_json::from_str(text).map_err(D::Error::custom)?;
+        }
+        if let Some(object) = value.as_object().filter(|o| o.len() == 1) {
+            if let Some(reference) = object.get("asset_ref") {
+                let reference = reference
+                    .as_str()
+                    .ok_or_else(|| D::Error::custom("asset_ref must be a content_hash string"))?;
+                return resolve(reference).ok_or_else(|| {
+                    D::Error::custom(format!(
+                        "asset_ref {reference} is not retained by this runtime; pass the exact asset object once"
+                    ))
+                });
+            }
+        }
+        let asset: Asset = serde_json::from_value(value).map_err(D::Error::custom)?;
+        retain(&asset);
+        Ok(asset)
+    }
+
+    /// Schema of the accepted `asset` forms.
+    #[derive(Deserialize, schemars::JsonSchema)]
+    #[serde(untagged)]
+    #[allow(dead_code)]
+    pub enum AssetOrRef {
+        Asset(Asset),
+        Ref {
+            /// content_hash of an asset this runtime already checked or
+            /// evaluated in this app session (for example the exact candidate
+            /// under review). Resolves only to byte-identical content.
+            asset_ref: String,
+        },
+    }
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CandidateCheck {
+    /// The candidate asset, or `{"asset_ref": "<content_hash>"}` to reuse an
+    /// asset this runtime already decoded without resending it.
+    #[serde(deserialize_with = "asset_ref::deserialize")]
+    #[schemars(with = "asset_ref::AssetOrRef")]
     pub asset: Asset,
     /// Parametric driver cases only. An empty list checks defaults.
     #[serde(default)]
@@ -1329,6 +1421,25 @@ mod tests {
             },
         }
     }
+    #[test]
+    fn candidate_asset_reference_resolves_only_retained_exact_content() {
+        let asset = passage("asset-ref-fixture").asset;
+        let revision = asset_ref::revision(&asset).unwrap();
+        let unknown = "f".repeat(64);
+        let miss = serde_json::from_value::<CandidateCheck>(json!({"asset":{"asset_ref":unknown}}));
+        assert!(miss.err().unwrap().to_string().contains("not retained"));
+        // Decoding the object (also when sent as a JSON string) retains it.
+        let text = serde_json::to_string(&asset).unwrap();
+        let inline: CandidateCheck = serde_json::from_value(json!({ "asset": text })).unwrap();
+        assert_eq!(asset_ref::revision(&inline.asset).unwrap(), revision);
+        let by_ref: CandidateCheck =
+            serde_json::from_value(json!({"asset":{"asset_ref":revision}})).unwrap();
+        assert_eq!(asset_ref::revision(&by_ref.asset).unwrap(), revision);
+        let evaluated: candidate_runtime::Request =
+            serde_json::from_value(json!({"asset":{"asset_ref":revision}})).unwrap();
+        assert_eq!(asset_ref::revision(&evaluated.asset).unwrap(), revision);
+    }
+
     #[test]
     fn misplaced_or_unknown_payload_fields_are_refused_not_dropped() {
         use crate::relational::component::{ComponentParams, DriverPolicy};
