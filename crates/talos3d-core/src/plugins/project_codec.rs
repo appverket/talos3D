@@ -339,6 +339,39 @@ fn buffer_uses(packed: &PackedProject, payload_bytes: usize) -> Result<Vec<usize
 
 /// Explicit compatibility export for older applications and JSON inspection tools.
 /// This operates on the generic document so unknown plugin fields survive too.
+/// Remove stored credentials from encoded project bytes without changing
+/// anything else. Returns `None` when the bytes are clean (the common case),
+/// otherwise the same document re-encoded in its original container together
+/// with the number of credentials dropped. Never reports a value.
+///
+/// Operates on the lossless `Value` form and only on document state
+/// (`document_properties.domain_defaults`), so authored entity data whose
+/// field names merely resemble credential keys is untouched.
+pub fn scrub_stored_credentials(bytes: &[u8]) -> Result<Option<(Vec<u8>, usize)>, String> {
+    let mut root: Value = decode(bytes)?;
+    let scrubbed = root
+        .pointer_mut("/document_properties/domain_defaults")
+        .and_then(Value::as_object_mut)
+        .map_or(0, |defaults| {
+            defaults
+                .values_mut()
+                .map(crate::secrets::redact_secrets)
+                .sum::<usize>()
+        });
+    if scrubbed == 0 {
+        return Ok(None);
+    }
+    let encoded = if bytes.starts_with(BINARY_MAGIC) {
+        binary_envelope(&encode_value(root)?.0)?
+    } else if bytes.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'[') {
+        encode_value(root)?.0
+    } else {
+        root.sort_all_objects();
+        serde_json::to_vec(&root).map_err(|e| e.to_string())?
+    };
+    Ok(Some((encoded, scrubbed)))
+}
+
 pub fn to_legacy_json(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut value: Value = decode(bytes)?;
     value.sort_all_objects();
@@ -471,6 +504,42 @@ mod tests {
         compressed[last] ^= 1;
         corrupted[4] = json!(STANDARD.encode(compressed));
         assert!(decode::<Value>(&serde_json::to_vec(&corrupted).unwrap()).is_err());
+    }
+
+    #[test]
+    fn scrub_stored_credentials_rewrites_each_container_and_leaves_clean_bytes_alone() {
+        const CRED: &str = "sk-codec-regression-0123456789";
+        let mut root = fixture();
+        root["document_properties"] = json!({"domain_defaults": {
+            "assistant_chat_preferences": {"profiles": [{"id": "openai", "api_key": CRED}]},
+            "keep": {"max_tokens": 5}}});
+        root["entities"][0]["api_key"] = json!("entity-field-is-not-document-state");
+        let text = serde_json::to_vec(&root).unwrap();
+        let envelope = encode_value(root).unwrap().0;
+        let binary = binary_envelope(&envelope).unwrap();
+        for (bytes, leaks_in_plain_text) in [(text, true), (envelope, false), (binary, false)] {
+            assert_eq!(
+                String::from_utf8_lossy(&bytes).contains(CRED),
+                leaks_in_plain_text
+            );
+            let (clean, count) = scrub_stored_credentials(&bytes).unwrap().expect("scrubbed");
+            assert_eq!(count, 1);
+            assert_eq!(
+                clean.starts_with(BINARY_MAGIC),
+                bytes.starts_with(BINARY_MAGIC)
+            );
+            let value: Value = decode(&clean).unwrap();
+            assert!(!value.to_string().contains(CRED));
+            assert_eq!(
+                value["document_properties"]["domain_defaults"]["keep"]["max_tokens"],
+                5
+            );
+            assert_eq!(
+                value["entities"][0]["api_key"],
+                "entity-field-is-not-document-state"
+            );
+            assert!(scrub_stored_credentials(&clean).unwrap().is_none());
+        }
     }
 }
 
