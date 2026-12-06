@@ -526,6 +526,7 @@ fn proactive_passage_surfaces_as_must_read_skill_card() {
             jurisdiction: jurisdiction.map(str::to_string),
             classification: None,
             license: Some("cc0".into()),
+            source_version: None,
             proactive_guidance: None,
         })
     };

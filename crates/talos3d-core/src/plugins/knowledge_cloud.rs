@@ -2151,6 +2151,47 @@ mod tests {
     }
 
     #[test]
+    fn legacy_passage_export_decodes_as_a_corpus_passage_keeping_its_source_version() {
+        use crate::capability_registry::{CorpusProvenance, LicenseTag, PassageRef};
+        use crate::plugins::corpus_gap::CorpusPassageRegistry;
+        use crate::plugins::knowledge_persistence::{
+            build_provenance_for_passage, PersistedPassage,
+        };
+        let mut registry = CorpusPassageRegistry::default();
+        registry.register(
+            PassageRef("synthetic.compiled.passage".into()),
+            "Synthetic compiled passage text",
+            CorpusProvenance {
+                source: "Synthetic source".into(),
+                source_version: "2026-01".into(),
+                jurisdiction: Some("scope-A".into()),
+                ingested_at: 0,
+                license: LicenseTag::Cc0,
+                backlink: None,
+                supersedes: Vec::new(),
+            },
+        );
+        let mut world = World::new();
+        world.insert_resource(registry);
+        let capture = legacy_get(
+            &world,
+            LegacyRequest {
+                kind: "corpus_passage.v1".into(),
+                id: "synthetic.compiled.passage".into(),
+            },
+        )
+        .unwrap();
+        // The installer decodes migrated passages with this exact decoder.
+        let passage: PersistedPassage = decode(capture["payload"].clone()).unwrap();
+        assert_eq!(passage.source_version.as_deref(), Some("2026-01"));
+        assert_eq!(
+            build_provenance_for_passage(&passage).source_version,
+            "2026-01"
+        );
+        assert_eq!(serde_json::to_value(&passage).unwrap(), capture["payload"]);
+    }
+
+    #[test]
     fn catalog_payload_schema_uses_actual_decoder_types() {
         let response = payload_schema(&World::new(), "catalog.v1").unwrap();
         let schema = &response["payload_schema"];

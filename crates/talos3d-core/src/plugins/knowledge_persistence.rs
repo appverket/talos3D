@@ -169,6 +169,11 @@ pub struct PersistedPassage {
     /// Defaults to `"public_record"` if omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    /// Version of the cited source (edition, revision date). Carried by the
+    /// legacy export of a compiled passage, so a migrated passage keeps its
+    /// provenance; defaults to `"acquired"` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_version: Option<String>,
     /// Optional data-driven promotion of this passage into a proactive
     /// must-read guidance card (surfaced up front by the capability snapshot).
     /// Omitted by default; present only on passages that encode generative
@@ -286,7 +291,10 @@ pub fn build_provenance_for_passage(p: &PersistedPassage) -> CorpusProvenance {
     };
     CorpusProvenance {
         source: p.citation.clone(),
-        source_version: "acquired".into(),
+        source_version: p
+            .source_version
+            .clone()
+            .unwrap_or_else(|| "acquired".into()),
         jurisdiction: p.jurisdiction.clone(),
         ingested_at: 0,
         license,
