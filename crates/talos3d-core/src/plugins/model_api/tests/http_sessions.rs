@@ -269,13 +269,20 @@ async fn candidate_endpoint_cannot_escalate_or_read_the_user_document() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 3);
-    for expected in [
+    let expected_tools = [
         "get_knowledge_payload_schema",
         "check_knowledge_candidate",
         "evaluate_knowledge_candidate",
-    ] {
-        assert!(names.contains(&expected));
+        // Read-only legacy inventory a curator migrates through this credential.
+        "list_legacy_knowledge_assets",
+        "get_legacy_knowledge_asset",
+        "list_agent_skills",
+        "get_agent_skill",
+        "get_agent_skill_resource",
+    ];
+    assert_eq!(names.len(), expected_tools.len(), "{names:?}");
+    for expected in expected_tools {
+        assert!(names.contains(&expected), "{expected}");
     }
     for name in [
         "set_session_profile",

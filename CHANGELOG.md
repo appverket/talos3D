@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The isolated candidate-runtime MCP credential also serves the read-only shared
+  legacy and released knowledge inventory (`list_legacy_knowledge_assets`,
+  `get_legacy_knowledge_asset`, `list_agent_skills`, `get_agent_skill`,
+  `get_agent_skill_resource`) so a local curator can migrate it without
+  project, edit or install authority.
 - Core adds domain-neutral `level_datum` entities and provenance-bearing
   `level_membership` relations (resident, spanning, exceptional; derived,
   authored, authored override) with persistence, undo, `list_levels` and

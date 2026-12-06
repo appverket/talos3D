@@ -1,9 +1,18 @@
 use super::*;
 
+/// Tools of the isolated candidate-runtime credential: candidate evaluation
+/// plus read-only inventory of the shared legacy and released knowledge a
+/// curator migrates (never private project data, edits, install or evaluation
+/// of a legacy asset).
 pub(super) const CANDIDATE_RUNTIME_TOOLS: &[&str] = &[
     "get_knowledge_payload_schema",
     "check_knowledge_candidate",
     "evaluate_knowledge_candidate",
+    "list_legacy_knowledge_assets",
+    "get_legacy_knowledge_asset",
+    "list_agent_skills",
+    "get_agent_skill",
+    "get_agent_skill_resource",
 ];
 
 #[cfg(feature = "model-api")]
