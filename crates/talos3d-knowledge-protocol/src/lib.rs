@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub mod identity;
+
 pub const SCHEMA: &str = "talos3d.knowledge-asset.v1";
 pub const MAX_ASSET_BYTES: usize = 1_048_576;
 /// Portable kinds and their path kinds. All but the first five are registry kinds: the
@@ -82,6 +84,12 @@ impl std::fmt::Display for InvalidEnvelope {
 impl std::error::Error for InvalidEnvelope {}
 
 impl Asset {
+    /// The runtime id this asset is registered under (see [`identity`]).
+    #[must_use]
+    pub fn runtime_id(&self) -> std::borrow::Cow<'_, str> {
+        identity::runtime_id(&self.kind, &self.id)
+    }
+
     pub fn validate_envelope(&self) -> Result<(), InvalidEnvelope> {
         let mut violations = Vec::new();
         let mut reject = |pointer: &str, code, expected| {
@@ -123,6 +131,13 @@ impl Asset {
                 "/id",
                 "invalid_identifier",
                 Some(json!({"pattern":"^[A-Za-z0-9._/-]{1,160}$"})),
+            );
+        }
+        if identity::qualifier_of(&self.id).is_some_and(|kind| kind != self.kind) {
+            reject(
+                "/id",
+                "foreign_kind_qualifier",
+                Some(json!({"qualifier":format!("{}/", self.kind)})),
             );
         }
         for (field, value) in [
@@ -327,6 +342,27 @@ mod tests {
                 assert!(!validator.is_valid(&missing), "schema missing {field}");
             }
         }
+    }
+    #[test]
+    fn kind_qualified_ids_are_admitted_only_for_their_own_kind() {
+        let mut value = sample("assembly_type.v1");
+        value["id"] = json!(identity::qualified_asset_id("assembly_type.v1", "wall:x"));
+        assert!(accepts(&value));
+        let asset: Asset = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(asset.runtime_id(), "wall:x");
+        assert!(jsonschema::validator_for(&asset_schema())
+            .unwrap()
+            .is_valid(&value));
+        value["kind"] = json!("element_class.v1");
+        value["path_kind"] = json!("element_class");
+        let error = serde_json::from_value::<Asset>(value)
+            .unwrap()
+            .validate_envelope()
+            .unwrap_err();
+        assert!(error
+            .violations
+            .iter()
+            .any(|v| v.code == "foreign_kind_qualifier"));
     }
     #[test]
     fn registry_kinds_are_portable_and_unknown_kinds_stay_rejected() {

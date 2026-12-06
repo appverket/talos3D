@@ -176,7 +176,7 @@ pub fn evaluate_in(mut request: Request, context: Context) -> Result<Scene, Stri
         .as_str()
         .ok_or("Candidate hash missing")?
         .to_owned();
-    let type_id = request.asset.id.clone();
+    let type_id = request.asset.runtime_id().into_owned();
     let mut scratch = World::new();
     let mut registry = CapabilityRegistry::default();
     registry.register_factory(PrimitiveFactory::<ProfileExtrusion>::new());
@@ -954,7 +954,7 @@ mod tests {
         };
         knowledge_cloud::install_payload(&mut registry_world, admitted(req.asset.clone())).unwrap();
         let mut collision = req.asset.clone();
-        collision.id = "recipe.v1/fixture".into();
+        collision.id = "other_class/fixture".into();
         collision.payload["meta"]["id"] = json!(collision.id);
         assert!(
             knowledge_cloud::install_payload(&mut registry_world, admitted(collision))

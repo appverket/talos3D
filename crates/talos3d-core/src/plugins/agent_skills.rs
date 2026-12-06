@@ -58,6 +58,9 @@ impl AgentSkillTrustLevel {
 /// sessions; the curator lists them by searching for this tag.
 pub const MIGRATION_CANDIDATE_TAG: &str = "migration_candidate";
 
+/// Schema of the skill bundle the shared corpus accepts.
+pub const LEGACY_BUNDLE_SCHEMA: &str = "talos3d.agent-skill-bundle.v1";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "model-api", derive(schemars::JsonSchema))]
 pub struct AgentSkill {
@@ -121,6 +124,17 @@ impl AgentSkill {
     /// Whether this is a compiled migration candidate (see [`MIGRATION_CANDIDATE_TAG`]).
     pub fn is_migration_candidate(&self) -> bool {
         self.task_tags.iter().any(|t| t == MIGRATION_CANDIDATE_TAG)
+    }
+
+    /// The exact legacy snapshot of this compiled skill: the skill bundle the
+    /// shared corpus accepts. A compiled source path is a local filesystem
+    /// detail, never content, so it is the only field left out.
+    pub fn legacy_bundle(&self) -> Result<serde_json::Value, String> {
+        let mut skill = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        if let Some(fields) = skill.as_object_mut() {
+            fields.remove("source_path");
+        }
+        Ok(serde_json::json!({"schema":LEGACY_BUNDLE_SCHEMA,"skill":skill,"resources":{}}))
     }
 
     pub(crate) fn matches(&self, query: Option<&str>, tags: &[String]) -> bool {
@@ -304,6 +318,13 @@ impl AgentSkillRegistry {
             .values()
             .filter(|skill| !skill.is_migration_candidate())
             .collect()
+    }
+
+    /// Compiled (shipped) skills the curator migrates to the shared corpus.
+    pub fn migration_candidates(&self) -> impl Iterator<Item = &AgentSkill> {
+        self.skills.values().filter(|s| {
+            s.trust_level == AgentSkillTrustLevel::Shipped && s.is_migration_candidate()
+        })
     }
 
     /// Search skills. Migration candidates match only when the filter names

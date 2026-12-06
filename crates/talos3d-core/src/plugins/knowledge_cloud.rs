@@ -365,7 +365,7 @@ fn check_payload(world: &World, request: CandidateCheck) -> Result<Value, String
         let filter = serde_json::to_value(filter).map_err(|e| e.to_string())?;
         let rows = super::model_api::handle_catalog_query(
             &scratch,
-            request.asset.id.clone(),
+            request.asset.runtime_id().into_owned(),
             filter.clone(),
         )?;
         let result = serde_json::to_value(&rows).map_err(|e| e.to_string())?;
@@ -520,15 +520,16 @@ pub fn read_installed_passage(world: &World, admitted: AdmittedAsset) -> Result<
     if a.kind != "corpus_passage.v1" {
         return Err("Pinned source lookup requires corpus_passage.v1".into());
     }
+    let rid = a.runtime_id();
     let installed = world
         .get_resource::<InstalledAssets>()
         .and_then(|assets| assets.0.get(&a.id));
     if !installed.is_some_and(|v| {
-        v.kind == a.kind && v.revision == admitted.revision && v.runtime_id == a.id
+        v.kind == a.kind && v.revision == admitted.revision && v.runtime_id == *rid
     }) {
         return Err("Install the exact current passage revision before lookup".into());
     }
-    let info = super::model_api::handle_lookup_source_passage(world, a.id.clone())?;
+    let info = super::model_api::handle_lookup_source_passage(world, rid.to_string())?;
     let mut value = serde_json::to_value(info).map_err(|e| e.to_string())?;
     value["content_hash"] = json!(admitted.revision);
     value["delivery"] = json!("verified_dynamic_corpus");
@@ -536,9 +537,9 @@ pub fn read_installed_passage(world: &World, admitted: AdmittedAsset) -> Result<
     evaluation::asset_execution(
         world,
         &a.kind,
-        &a.id,
+        &rid,
         "lookup_source_passage",
-        &json!({"passage_ref":a.id,"content_hash":admitted.revision}),
+        &json!({"passage_ref":*rid,"content_hash":admitted.revision}),
         &value,
     );
     Ok(value)
@@ -896,6 +897,8 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
     let mut owned_payload = None;
     // Parse and validate the complete supported payload before any registry mutation.
     let mut execution = Value::Null;
+    // The identity the runtime registers; the asset id may be a kind-qualified alias.
+    let rid = a.runtime_id().into_owned();
     let runtime_id = match a.kind.as_str() {
         "parametric_type.v1" => {
             let payload: ParametricPayload = decode(a.payload.clone())?;
@@ -903,7 +906,7 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
             let contract = payload.placement_contract;
             let bounds = payload.driver_bounds;
             let refinement = payload.refinement_specializations;
-            if definition.id != a.id {
+            if definition.id != rid {
                 return Err("Parametric identity must match asset identity".into());
             }
             let member_classes: std::collections::BTreeSet<&str> = definition
@@ -928,7 +931,7 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
             }
             if world
                 .get_resource::<ParametricRegistry>()
-                .and_then(|r| r.get(&a.id))
+                .and_then(|r| r.get(&rid))
                 .is_some_and(|d| !d.public)
             {
                 return Err("Dynamic release cannot overwrite a private/internal type".into());
@@ -938,21 +941,21 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
             registry.remove(&definition.id);
             registry.register(definition);
             if let Some(contract) = contract {
-                registry.register_placement_contract(&a.id, contract);
+                registry.register_placement_contract(&rid, contract);
             }
-            registry.register_driver_bounds(&a.id, bounds)?;
-            registry.register_knowledge_revision(&a.id, &admitted.revision);
+            registry.register_driver_bounds(&rid, bounds)?;
+            registry.register_knowledge_revision(&rid, &admitted.revision);
             world.init_resource::<DynamicSpecializations>();
             let mut installed = world.resource_mut::<DynamicSpecializations>();
-            installed.parametric.remove(&a.id);
+            installed.parametric.remove(&rid);
             if !refinement.is_empty() {
-                installed.parametric.insert(a.id.clone(), refinement);
+                installed.parametric.insert(rid.clone(), refinement);
             }
-            a.id.clone()
+            rid.clone()
         }
         "definition_library.v1" => {
             let mut library: DefinitionLibrary = decode(a.payload.clone())?;
-            if library.id.0 != a.id {
+            if library.id.0 != rid {
                 return Err("Library identity must match asset identity".into());
             }
             if world
@@ -986,7 +989,7 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
                 match admission(
                     world,
                     &ReleasedLibraryCandidate {
-                        library_id: &a.id,
+                        library_id: &rid,
                         revision: &admitted.revision,
                         definition_ids: &definition_ids,
                     },
@@ -999,7 +1002,7 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
                 }
             }
             library.scope = DefinitionLibraryScope::SharedRelease;
-            library.source_path = Some(format!("corpus:{}@{}", a.id, admitted.revision));
+            library.source_path = Some(format!("corpus:{}@{}", rid, admitted.revision));
             world.init_resource::<DefinitionLibraryRegistry>();
             world
                 .resource_mut::<DefinitionLibraryRegistry>()
@@ -1007,16 +1010,12 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
             world.init_resource::<super::curator_library::CuratorLibraryLedger>();
             world
                 .resource_mut::<super::curator_library::CuratorLibraryLedger>()
-                .record_installed(
-                    &a.id,
-                    &admitted.revision,
-                    super::curator_library::now_unix(),
-                );
-            a.id.clone()
+                .record_installed(&rid, &admitted.revision, super::curator_library::now_unix());
+            rid.clone()
         }
         "recipe.v1" => {
             let (mut recipe, refinement): (RecipeArtifact, _) = decode_recipe(&a.payload)?;
-            if recipe.meta.id.0 != a.id || !recipe.body.is_authoring_script() {
+            if recipe.meta.id.0 != rid || !recipe.body.is_authoring_script() {
                 return Err("Portable recipe identity/body required".into());
             }
             if world
@@ -1033,7 +1032,7 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
             if world
                 .get_resource::<RecipeArtifactRegistry>()
                 .and_then(|r| r.get_by_family(&family))
-                .is_some_and(|other| other.meta.id.0 != a.id)
+                .is_some_and(|other| other.meta.id.0 != rid)
             {
                 return Err("Recipe executable identity collides with another asset; use a distinct identity".into());
             }
@@ -1060,14 +1059,14 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
             world
                 .resource_mut::<RecipeArtifactRegistry>()
                 .insert(recipe);
-            a.id.clone()
+            rid.clone()
         }
         "catalog.v1" => {
             use crate::capability_registry::{
                 CapabilityRegistry, CatalogProviderDescriptor, CatalogProviderId,
             };
             let data: CatalogData = decode(a.payload.clone())?;
-            if data.id != a.id || data.rows.len() > 10000 {
+            if data.id != rid || data.rows.len() > 10000 {
                 return Err("Catalog identity/size mismatch".into());
             }
             catalog_contract = Some(build_catalog_query_contract(&data)?);
@@ -1103,12 +1102,12 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
             let mut registry = world.resource_mut::<CapabilityRegistry>();
             registry.remove_catalog_provider(&id);
             registry.register_catalog_provider(provider);
-            a.id.clone()
+            rid.clone()
         }
         "corpus_passage.v1" => {
             let mut passage: super::knowledge_persistence::PersistedPassage =
                 decode(a.payload.clone())?;
-            if passage.passage_ref != a.id
+            if passage.passage_ref != rid
                 || passage.text.trim().is_empty()
                 || passage.citation.trim().is_empty()
                 || passage
@@ -1121,7 +1120,7 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
             // Published scope comes from signed admission, never candidate labels.
             let mut meta = passage.meta.clone().unwrap_or_else(|| {
                 crate::curation::CurationMeta::new(
-                    crate::curation::AssetId::new(&a.id),
+                    crate::curation::AssetId::new(&rid),
                     crate::curation::AssetKindId::new("corpus_passage.v1"),
                     crate::curation::Provenance::freeform(crate::plugins::refinement::AgentId(
                         "harness-curator".into(),
@@ -1142,14 +1141,14 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
             world.init_resource::<super::corpus_gap::CorpusPassageRegistry>();
             let mut registry = world.resource_mut::<super::corpus_gap::CorpusPassageRegistry>();
             if registry
-                .get(&crate::capability_registry::PassageRef(a.id.clone()))
+                .get(&crate::capability_registry::PassageRef(rid.clone()))
                 .is_some_and(|p| p.scope != Scope::Shipped)
             {
                 return Err("Dynamic release cannot overwrite a private passage".into());
             }
-            registry.remove_released(&a.id);
+            registry.remove_released(&rid);
             registry.register_released(passage)?;
-            a.id.clone()
+            rid.clone()
         }
         kind => {
             let handler = registry_kinds::handler(world, kind).ok_or(
@@ -1160,9 +1159,9 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
                 .and_then(|r| r.0.get(&a.id))
                 .filter(|r| r.kind == a.kind)
                 .and_then(|r| r.owned_payload.clone());
-            (handler.install)(world, &a.id, &a.payload, previous.as_ref())?;
+            (handler.install)(world, &rid, &a.payload, previous.as_ref())?;
             owned_payload = Some(a.payload.clone());
-            a.id.clone()
+            rid.clone()
         }
     };
     evaluation::record(
@@ -1376,13 +1375,19 @@ pub struct LegacyRequest {
     pub id: String,
 }
 
+/// Legacy-inventory kind of compiled agent skills. They are not corpus assets:
+/// the curator submits them as skill bundles, but they use the same snapshot
+/// read and digest as every portable kind.
+pub const AGENT_SKILL_KIND: &str = "agent_skill";
+
 /// Migration capture includes only shared registries; never document-local
 /// Definitions, occurrences, project passages, or ephemeral parametric types.
 pub fn legacy_list(world: &World) -> Value {
     let installed = world.get_resource::<InstalledAssets>();
     let mut items = Vec::new();
     let mut add = |kind: &str, id: &str, label: &str, portable: bool, gap: Option<&str>| {
-        if installed.is_some_and(|r| r.0.get(id).is_some_and(|a| a.kind == kind)) {
+        // Installed under any asset id (plain or kind-qualified): match its runtime id.
+        if installed.is_some_and(|r| r.by_runtime(kind, id).is_some()) {
             return;
         }
         let mut item = json!({"id":id,"kind":kind,"label":label,"portable":portable,"review_required":true,"next_tool":"get_legacy_knowledge_asset","arguments":{"kind":kind,"id":id}});
@@ -1429,6 +1434,21 @@ pub fn legacy_list(world: &World) -> Value {
             add("catalog.v1", &p.id.0, &p.label, true, None);
         }
     }
+    if let Some(r) = world.get_resource::<super::agent_skills::AgentSkillRegistry>() {
+        for skill in r.migration_candidates() {
+            // A bootstrap contract is compiled substrate, never a remote skill.
+            let gap = skill
+                .must_read_at_bootstrap
+                .then_some("bootstrap_skill_cannot_be_a_remote_skill");
+            add(
+                AGENT_SKILL_KIND,
+                &skill.id.0,
+                &skill.title,
+                gap.is_none(),
+                gap,
+            );
+        }
+    }
     let handlers = registry_kinds::handlers(world);
     for handler in &handlers {
         for item in (handler.legacy_list)(world) {
@@ -1451,6 +1471,7 @@ pub fn legacy_list(world: &World) -> Value {
         .iter()
         .map(|(kind, _)| *kind)
         .chain(handlers.iter().map(|h| h.kind))
+        .chain([AGENT_SKILL_KIND])
         .collect();
     portable_kinds.sort_unstable();
     portable_kinds.dedup();
@@ -1516,6 +1537,12 @@ pub fn legacy_get(world: &World, request: LegacyRequest) -> Result<Value, String
                 .ok_or("Missing catalog")?;
             json!({"id":p.id.0,"label":p.label,"description":p.description,"category":p.category,"region":p.region,"license":p.license,"source_version":p.source_version,"rows":(p.query_fn)(&json!({}))})
         }
+        AGENT_SKILL_KIND => world
+            .resource::<super::agent_skills::AgentSkillRegistry>()
+            .migration_candidates()
+            .find(|s| s.id.0 == request.id)
+            .ok_or("Missing skill")?
+            .legacy_bundle()?,
         kind => (registry_kinds::handler(world, kind)
             .ok_or("Unsupported legacy kind")?
             .legacy_get)(world, &request.id)?,
@@ -1561,6 +1588,39 @@ mod tests {
             },
         }
     }
+    /// A passage whose legacy id the asset id grammar cannot hold is carried
+    /// under a kind-qualified asset id and still resolves by its legacy id.
+    #[test]
+    fn passage_with_ungrammatical_legacy_id_installs_under_qualified_id_and_resolves() {
+        let legacy = "synthetic:source:1";
+        let mut admitted = passage("colon-rev");
+        admitted.asset.id =
+            talos3d_knowledge_protocol::identity::qualified_asset_id("corpus_passage.v1", legacy);
+        admitted.asset.payload["passage_ref"] = json!(legacy);
+        let asset_id = admitted.asset.id.clone();
+        assert!(talos3d_knowledge_protocol::identity::is_valid_asset_id(
+            &asset_id
+        ));
+        let mut world = World::new();
+        world.init_resource::<evaluation::Observations>();
+        let receipt = install(&mut world, admitted.clone()).unwrap();
+        assert_eq!(receipt["runtime_id"], legacy);
+        assert_eq!(receipt["asset_id"], json!(asset_id));
+        assert!(world
+            .resource::<crate::plugins::corpus_gap::CorpusPassageRegistry>()
+            .get(&crate::capability_registry::PassageRef(legacy.into()))
+            .is_some());
+        assert_eq!(
+            installed_revision(&world, "corpus_passage.v1", legacy).map(|r| r.asset_id),
+            Some(asset_id.clone())
+        );
+        assert!(read_installed_passage(&world, admitted.clone()).is_ok());
+        // A payload naming another identity is still refused.
+        let mut wrong = admitted;
+        wrong.asset.payload["passage_ref"] = json!("synthetic:other");
+        assert!(install(&mut world, wrong).is_err());
+    }
+
     #[test]
     fn candidate_asset_reference_resolves_only_retained_exact_content() {
         let asset = passage("asset-ref-fixture").asset;
@@ -1913,6 +1973,130 @@ mod tests {
         // A revision without specialisation clears it for existing members too.
         install(w, admitted(json!({}))).unwrap();
         assert!(ids(w).is_empty());
+    }
+
+    /// Compiled migration-candidate skills are served through the same snapshot
+    /// read and digest as every portable kind; nothing else is exposed.
+    #[test]
+    fn compiled_agent_skill_snapshots_are_listed_and_read_like_portable_kinds() {
+        use super::super::agent_skills::{
+            AgentSkill, AgentSkillId, AgentSkillRegistry, AgentSkillTrustLevel,
+            MIGRATION_CANDIDATE_TAG,
+        };
+        let skill =
+            |id: &str, tags: &[&str], bootstrap: bool, trust: AgentSkillTrustLevel| AgentSkill {
+                id: AgentSkillId(id.into()),
+                title: format!("Title {id}"),
+                summary: "Synthetic".into(),
+                task_tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+                must_read_at_bootstrap: bootstrap,
+                referenced_tool_ids: vec![],
+                required_tool_ids: vec![],
+                forbidden_tool_ids: vec![],
+                validation_tool_ids: vec![],
+                success_criteria: vec!["done".into()],
+                stop_conditions: vec![],
+                screenshot_requirements: vec![],
+                common_failure_modes: vec![],
+                regression_prompt_ids: vec![],
+                next_skill_ids: vec![],
+                body_markdown: "Body".into(),
+                trust_level: trust,
+                source_path: Some("/local/path.md".into()),
+            };
+        let mut registry = AgentSkillRegistry::default();
+        for s in [
+            skill(
+                "synthetic.candidate",
+                &[MIGRATION_CANDIDATE_TAG],
+                false,
+                AgentSkillTrustLevel::Shipped,
+            ),
+            skill(
+                "synthetic.bootstrap",
+                &[MIGRATION_CANDIDATE_TAG],
+                true,
+                AgentSkillTrustLevel::Shipped,
+            ),
+            skill(
+                "synthetic.ordinary",
+                &["x"],
+                false,
+                AgentSkillTrustLevel::Shipped,
+            ),
+            skill(
+                "synthetic.private",
+                &[MIGRATION_CANDIDATE_TAG],
+                false,
+                AgentSkillTrustLevel::ProjectDraft,
+            ),
+        ] {
+            registry.insert(s);
+        }
+        let mut world = World::new();
+        world.insert_resource(registry);
+        let listing = legacy_list(&world);
+        let entries: Vec<_> = listing["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "agent_skill")
+            .collect();
+        assert_eq!(entries.len(), 2, "{listing}");
+        let find = |id: &str| entries.iter().find(|a| a["id"] == id).copied().unwrap();
+        assert_eq!(find("synthetic.candidate")["portable"], true);
+        assert_eq!(find("synthetic.bootstrap")["portable"], false);
+        assert_eq!(
+            find("synthetic.bootstrap")["gap"],
+            "bootstrap_skill_cannot_be_a_remote_skill"
+        );
+        assert!(listing["coverage"]["portable_kinds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("agent_skill")));
+
+        let read = |id: &str| {
+            legacy_get(
+                &world,
+                LegacyRequest {
+                    kind: "agent_skill".into(),
+                    id: id.into(),
+                },
+            )
+        };
+        let snapshot = read("synthetic.candidate").unwrap();
+        let payload = &snapshot["payload"];
+        assert_eq!(payload["schema"], "talos3d.agent-skill-bundle.v1");
+        assert_eq!(payload["skill"]["id"], "synthetic.candidate");
+        assert!(
+            payload["skill"].get("source_path").is_none(),
+            "a local path is not content"
+        );
+        assert_eq!(payload["resources"], json!({}));
+        // The digest is over exactly the payload bytes served, as for every kind.
+        assert_eq!(
+            snapshot["snapshot_sha256"],
+            hex::encode(Sha256::digest(serde_json::to_vec(payload).unwrap()))
+        );
+        assert_eq!(
+            read("synthetic.candidate").unwrap()["snapshot_sha256"],
+            snapshot["snapshot_sha256"]
+        );
+        for hidden in [
+            "synthetic.ordinary",
+            "synthetic.private",
+            "synthetic.missing",
+        ] {
+            assert!(read(hidden).is_err(), "{hidden}");
+        }
+        assert!(legacy_get(
+            &world,
+            LegacyRequest {
+                kind: "recipe.v1".into(),
+                id: "synthetic.candidate".into()
+            }
+        )
+        .is_err());
     }
 
     #[test]

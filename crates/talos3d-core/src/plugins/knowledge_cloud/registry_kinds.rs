@@ -1122,6 +1122,40 @@ mod tests {
         }
     }
 
+    /// Every registry kind installs, is listed as installed, and is withdrawn
+    /// under a kind-qualified asset id exactly as under its plain one.
+    #[test]
+    fn qualified_asset_ids_install_resolve_and_withdraw_for_every_registry_kind() {
+        use talos3d_knowledge_protocol::identity::qualified_asset_id;
+        for f in fixtures() {
+            let qualified = qualified_asset_id(f.kind, f.id);
+            let mut world = World::new();
+            (f.register)(&mut world, f.compiled.clone());
+            assert!(listed(&world, f.kind, f.id).is_some(), "{}", f.kind);
+            let mut payload = f.compiled.clone();
+            (f.edit)(&mut payload);
+            super::super::install(
+                &mut world,
+                admitted(asset(f.kind, &qualified, payload.clone()), "rev-q"),
+            )
+            .unwrap_or_else(|e| panic!("{}: {e}", f.kind));
+            assert_eq!((f.observe)(&world).as_deref(), Some("corpus"), "{}", f.kind);
+            let revision = installed_revision(&world, f.kind, f.id).expect("installed");
+            assert_eq!(revision.asset_id, qualified, "{}", f.kind);
+            assert!(listed(&world, f.kind, f.id).is_none(), "{}", f.kind);
+            // Another identity's qualified id never installs this payload.
+            let other = qualified_asset_id(f.kind, "other.id");
+            assert!(super::super::install(
+                &mut world,
+                admitted(asset(f.kind, &other, payload), "rev-o")
+            )
+            .is_err());
+            withdrawn(&mut world, &qualified);
+            assert_eq!((f.observe)(&world), None, "{}", f.kind);
+            assert!(installed_revision(&world, f.kind, f.id).is_none());
+        }
+    }
+
     #[test]
     fn replacing_a_pack_revision_removes_records_it_no_longer_names() {
         let mut world = World::new();
