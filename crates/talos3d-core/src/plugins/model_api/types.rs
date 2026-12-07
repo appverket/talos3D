@@ -514,6 +514,7 @@ pub struct MaterialInfo {
     /// The shared-corpus release this entry is served from; null when it is
     /// compiled into the app or authored in the project.
     #[serde(default)]
+    #[cfg(feature = "model-api")]
     pub corpus_release: Option<crate::plugins::knowledge_cloud::CorpusRelease>,
 }
 

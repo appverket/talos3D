@@ -19452,7 +19452,7 @@ pub(crate) fn handle_search_local_corpus_passages(world: &World, query: &str) ->
                 "matched_terms":rank.1,"query_terms":terms.len(),
                 "executable":false,"next_tool":"lookup_source_passage","arguments":{"passage_ref":id}});
             if let Some(release) = release {
-                hit["delivery"] = "shared_corpus".into();
+                hit["delivery"] = release.served_from.clone().into();
                 hit["corpus_release"] = serde_json::to_value(release).unwrap_or_default();
                 hit["arguments"] = serde_json::json!({"passage_ref":release.revision.asset_id,
                     "content_hash":release.revision.content_hash});

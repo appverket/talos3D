@@ -1880,6 +1880,11 @@ mod tests {
                 .served_from,
             "evaluation_scope"
         );
+        let found = api::handle_search_local_corpus_passages(&world, "test.dynamic.passage");
+        assert_eq!(
+            found["passages"][0]["delivery"], "evaluation_scope",
+            "{found}"
+        );
     }
 
     /// A passage whose legacy id the asset id grammar cannot hold is carried
