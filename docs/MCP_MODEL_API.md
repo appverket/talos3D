@@ -748,7 +748,11 @@ a new tool is left unclassified, so additions land in a profile deliberately.
 
 Each MCP-enabled instance writes a discovery manifest to:
 
-- `/tmp/talos3d-instances/<instance-id>.json`
+- developer builds: `/tmp/talos3d-instances/<instance-id>.json`, or the directory
+  in `TALOS3D_INSTANCE_REGISTRY_DIR`;
+- commercial builds: `<instance-id>.json` in a private per-user directory (mode
+  0700), for example `~/Library/Application Support/Talos3D/instances` on macOS;
+  the override is ignored.
 
 The manifest includes:
 

@@ -11,6 +11,7 @@ use serde_json::json;
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::Value;
 
+use crate::build_policy::endpoint_override;
 use crate::plugins::authoring_guidance::AuthoringGuidance;
 use crate::plugins::document_properties::DocumentProperties;
 use crate::plugins::egui_chrome::show_top_level_panel;
@@ -448,14 +449,21 @@ impl AssistantPreferences {
     }
 }
 
+/// Relay and MCP endpoints (and the token for the relay) seed the default
+/// profiles from the environment only in developer builds; a commercial build
+/// must not be redirected to another service by its environment.
+fn endpoint_env(name: &str) -> String {
+    endpoint_override(name).unwrap_or_default()
+}
+
 fn default_assistant_profiles() -> Vec<AssistantConnectionProfile> {
     vec![
         AssistantConnectionProfile::new(
             "managed-relay",
             "Managed Relay",
             AssistantProviderKind::ManagedRelay,
-            env::var("TALOS3D_ASSISTANT_RELAY_URL").unwrap_or_default(),
-            env::var("TALOS3D_ASSISTANT_RELAY_TOKEN").unwrap_or_default(),
+            endpoint_env("TALOS3D_ASSISTANT_RELAY_URL"),
+            endpoint_env("TALOS3D_ASSISTANT_RELAY_TOKEN"),
             env::var("TALOS3D_ASSISTANT_RELAY_MODEL")
                 .unwrap_or_else(|_| DEFAULT_OPENAI_MODEL.to_string()),
         ),
@@ -532,7 +540,7 @@ fn default_assistant_preferences() -> AssistantPreferences {
 
     AssistantPreferences {
         active_panel_tab: AssistantPanelTab::Chat,
-        mcp_url: env::var("TALOS3D_ASSISTANT_MCP_URL").unwrap_or_default(),
+        mcp_url: endpoint_env("TALOS3D_ASSISTANT_MCP_URL"),
         active_profile_id,
         profiles,
     }

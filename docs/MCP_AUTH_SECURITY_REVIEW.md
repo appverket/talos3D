@@ -315,6 +315,18 @@ delegated identity. A deployment that exposes stdio across a less trusted
 boundary must add authentication and authorization outside Talos3D or must not
 expose the channel.
 
+## Discovery registry location
+
+A commercial build publishes its discovery manifest in a private per-user
+directory (macOS `~/Library/Application Support/Talos3D/instances`, mode 0700,
+manifest mode 0600) and ignores `TALOS3D_INSTANCE_REGISTRY_DIR`. The manifest
+holds no secret, but `/tmp/talos3d-instances` has a world-writable parent: another
+local user could plant a manifest that points an agent at a hostile endpoint,
+and an agent that then sends it a pairing code or bearer would disclose it.
+Developer builds keep `/tmp/talos3d-instances` and the override for workspace
+tooling. Clients should still verify the instance with `get_instance_info` and
+must not send credentials to an endpoint only because a manifest names it.
+
 ## Secret handling and observability
 
 ### Current controls
@@ -405,6 +417,10 @@ is:
    evaluation environment exist only under the `model-api-dev-hooks` Cargo
    feature, which commercial builds do not enable. Still open: require an
    entropy-bearing format when it is enabled outside tests.
+   The same feature gates the environment overrides of backend origins, trust
+   anchors (`TALOS3D_CORPUS_PUBLIC_KEYS`), project credentials and the instance
+   registry location through `talos3d_core::build_policy`; commercial builds
+   ignore them.
 6. Consider an OS-native IPC transport or a proof-of-possession pairing exchange
    to reduce clipboard and first-redeemer risk.
 7. Bind issued credentials to explicit local scopes only when profiles become

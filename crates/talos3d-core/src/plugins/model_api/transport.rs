@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "model-api")]
+use crate::build_policy::{endpoint_override, ENVIRONMENT_OVERRIDES_ENABLED};
 
 #[cfg(feature = "model-api")]
 const MODEL_API_DEFAULT_HTTP_PORT: u16 = 24842;
@@ -10,8 +12,12 @@ const MODEL_API_INSTANCE_ENV: &str = "TALOS3D_INSTANCE_ID";
 const MODEL_API_PORT_ENV: &str = "TALOS3D_MODEL_API_PORT";
 #[cfg(feature = "model-api")]
 const MODEL_API_REGISTRY_DIR_ENV: &str = "TALOS3D_INSTANCE_REGISTRY_DIR";
+/// Developer-build default; shared scratch space the workspace tooling scans.
 #[cfg(feature = "model-api")]
-const MODEL_API_DEFAULT_REGISTRY_DIR: &str = "/tmp/talos3d-instances";
+const MODEL_API_DEV_REGISTRY_DIR: &str = "/tmp/talos3d-instances";
+/// Commercial-build registry location below the per-user data directory.
+#[cfg(feature = "model-api")]
+const MODEL_API_PRIVATE_REGISTRY_SUBDIR: &str = "Talos3D/instances";
 #[cfg(feature = "model-api-dev-hooks")]
 const MODEL_API_MCP_CONFIG_PATHS_ENV: &str = "TALOS3D_MCP_CONFIG_PATHS";
 #[cfg(feature = "model-api-dev-hooks")]
@@ -433,11 +439,7 @@ pub(super) fn resolve_model_api_runtime(
             })
         })
         .transpose()?;
-    let registry_dir = env::var(MODEL_API_REGISTRY_DIR_ENV)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(MODEL_API_DEFAULT_REGISTRY_DIR));
+    let registry_dir = resolve_registry_dir()?;
 
     let listener = bind_model_api_listener(requested_port)?;
     listener
@@ -537,6 +539,73 @@ fn current_app_name() -> String {
         .unwrap_or_else(|| "talos3d".to_string())
 }
 
+/// Where this build publishes its discovery manifest.
+///
+/// Developer builds use the shared `/tmp/talos3d-instances` (or the
+/// `TALOS3D_INSTANCE_REGISTRY_DIR` override) that the workspace tooling scans.
+/// A commercial build ignores the override and uses a private per-user
+/// directory: `/tmp` has a world-writable parent, so another local user could
+/// plant manifests that point an agent at a hostile endpoint.
+#[cfg(feature = "model-api")]
+pub(super) fn resolve_registry_dir() -> Result<PathBuf, String> {
+    if ENVIRONMENT_OVERRIDES_ENABLED {
+        return Ok(endpoint_override(MODEL_API_REGISTRY_DIR_ENV)
+            .map_or_else(|| PathBuf::from(MODEL_API_DEV_REGISTRY_DIR), PathBuf::from));
+    }
+    private_registry_dir()
+}
+
+/// The per-user registry directory of a commercial build, for example
+/// `~/Library/Application Support/Talos3D/instances` on macOS.
+#[cfg(feature = "model-api")]
+pub(super) fn private_registry_dir() -> Result<PathBuf, String> {
+    use etcetera::BaseStrategy;
+    etcetera::base_strategy::choose_native_strategy()
+        .map(|strategy| strategy.data_dir().join(MODEL_API_PRIVATE_REGISTRY_SUBDIR))
+        .map_err(|error| format!("no per-user directory for the instance registry: {error}"))
+}
+
+/// Create `dir` (and parents) so that only the current user can use it.
+///
+/// An existing directory is tightened to `0700`; a symbolic link in its place
+/// is refused rather than followed.
+#[cfg(feature = "model-api")]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        if fs::symlink_metadata(dir)?.file_type().is_symlink() {
+            return Err(std::io::Error::other(
+                "registry directory is a symbolic link",
+            ));
+        }
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+    }
+    #[cfg(not(unix))]
+    {
+        // The per-user data directory is private to the user's profile.
+        fs::create_dir_all(dir)
+    }
+}
+
+/// Write `bytes` to `path`, readable by the current user only.
+#[cfg(feature = "model-api")]
+fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(bytes)
+}
+
 #[cfg(feature = "model-api")]
 fn write_instance_registry_manifest(
     registry_dir: &Path,
@@ -547,7 +616,7 @@ fn write_instance_registry_manifest(
     started_at_unix_ms: u128,
     requested_port: Option<u16>,
 ) -> Result<PathBuf, String> {
-    fs::create_dir_all(registry_dir).map_err(|error| {
+    create_private_dir(registry_dir).map_err(|error| {
         format!(
             "failed to create instance registry directory {}: {error}",
             registry_dir.display()
@@ -575,7 +644,7 @@ fn write_instance_registry_manifest(
     });
     let bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|error| format!("failed to serialize instance manifest: {error}"))?;
-    fs::write(&registry_path, bytes).map_err(|error| {
+    write_private_file(&registry_path, &bytes).map_err(|error| {
         format!(
             "failed to write instance manifest {}: {error}",
             registry_path.display()
@@ -1048,22 +1117,29 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let config = temp.path().join("client.mcp.json");
         let preset = "preset-pairing-code-0123456789abcdef0123";
+        let home = temp.path().join("home");
+        let decoy_registry = temp.path().join("decoy-registry");
         let vars = [
+            ("HOME", home.display().to_string()),
             ("TALOS3D_MODEL_API_TOKEN", preset.to_string()),
             ("TALOS3D_MCP_CONFIG_PATHS", config.display().to_string()),
             ("TALOS3D_MCP_HEADERS_HELPER", "/bin/false".to_string()),
             ("TALOS3D_MODEL_API_PORT", "0".to_string()),
             (
                 "TALOS3D_INSTANCE_REGISTRY_DIR",
-                temp.path().display().to_string(),
+                decoy_registry.display().to_string(),
             ),
         ];
+        let previous_home = env::var_os("HOME");
         for (key, value) in &vars {
             env::set_var(key, value);
         }
         let resolved = resolve_model_api_runtime();
         for (key, _) in &vars {
             env::remove_var(key);
+        }
+        if let Some(previous) = previous_home {
+            env::set_var("HOME", previous);
         }
         let (runtime, authentication, listener) = resolved.expect("runtime should resolve");
 
@@ -1072,6 +1148,27 @@ mod tests {
             "an environment variable must not preset the pairing code"
         );
         assert!(!config.exists(), "no MCP client config may be written");
+        assert!(
+            !decoy_registry.exists(),
+            "the registry-dir override must be ignored"
+        );
+        let registry_path = std::path::PathBuf::from(&runtime.registry_path);
+        let registry_dir = registry_path.parent().expect("manifest has a parent");
+        assert!(
+            registry_dir.starts_with(&home),
+            "the registry must live under the per-user directory, got {}",
+            registry_dir.display()
+        );
+        assert!(registry_dir.ends_with("Talos3D/instances"));
+        assert!(registry_path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode();
+            assert_eq!(mode(registry_dir) & 0o777, 0o700);
+            assert_eq!(mode(&registry_path) & 0o077, 0, "manifest is user-only");
+        }
+        let _ = fs::remove_file(&registry_path);
         assert!(
             listener
                 .local_addr()
@@ -1085,5 +1182,58 @@ mod tests {
             .pairing_code_for_onboarding()
             .starts_with("talos3d_"));
         assert!(!authentication.is_paired());
+    }
+
+    /// An existing world-readable registry directory is tightened and a
+    /// symbolic link in its place is refused.
+    #[cfg(unix)]
+    #[test]
+    fn private_registry_directory_is_tightened_and_never_a_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let loose = temp.path().join("loose");
+        fs::create_dir(&loose).expect("create");
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o777)).expect("chmod");
+        create_private_dir(&loose).expect("existing directory is accepted");
+        assert_eq!(
+            fs::metadata(&loose).expect("metadata").permissions().mode() & 0o777,
+            0o700
+        );
+        let nested = temp.path().join("a/b/instances");
+        create_private_dir(&nested).expect("nested creation");
+        assert_eq!(
+            fs::metadata(&nested)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+
+        let target = temp.path().join("elsewhere");
+        fs::create_dir(&target).expect("create");
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        assert!(create_private_dir(&link).is_err());
+    }
+
+    /// Developer and internal builds keep the shared `/tmp` default and the
+    /// override that the workspace tooling relies on.
+    #[cfg(feature = "model-api-dev-hooks")]
+    #[test]
+    fn developer_runtime_keeps_the_registry_override_and_tmp_default() {
+        static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = env::var_os(MODEL_API_REGISTRY_DIR_ENV);
+        env::remove_var(MODEL_API_REGISTRY_DIR_ENV);
+        let default = resolve_registry_dir().expect("default");
+        env::set_var(MODEL_API_REGISTRY_DIR_ENV, "/tmp/talos3d-override-probe");
+        let overridden = resolve_registry_dir().expect("override");
+        match previous {
+            Some(value) => env::set_var(MODEL_API_REGISTRY_DIR_ENV, value),
+            None => env::remove_var(MODEL_API_REGISTRY_DIR_ENV),
+        }
+        assert_eq!(default, PathBuf::from("/tmp/talos3d-instances"));
+        assert_eq!(overridden, PathBuf::from("/tmp/talos3d-override-probe"));
     }
 }

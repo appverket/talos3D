@@ -73,8 +73,15 @@ If you are integrating an external agent:
   singletons, and how they compose with progressive refinement
 
 Each MCP-enabled app instance also writes a discovery manifest to
-`/tmp/talos3d-instances/<instance-id>.json` by default. Agents can use that
-registry to find the correct port before connecting.
+`/tmp/talos3d-instances/<instance-id>.json` by default in developer builds
+(commercial builds use a private per-user directory such as
+`~/Library/Application Support/Talos3D/instances` and ignore
+`TALOS3D_INSTANCE_REGISTRY_DIR`). Agents can use that registry to find the
+correct port before connecting.
+
+Environment overrides of backend origins, trust anchors and credential sources
+go through `talos3d_core::build_policy`, never a raw `std::env::var`: commercial
+builds must ignore them and only `model-api-dev-hooks` builds honour them.
 
 See [docs/MCP_MODEL_API.md](./docs/MCP_MODEL_API.md) for the transport and
 tool surface.
