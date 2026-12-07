@@ -191,11 +191,7 @@ pub fn evaluate_in(mut request: Request, context: Context) -> Result<Scene, Stri
     // establishes no envelope, provenance or release authority.
     knowledge_cloud::install_payload(
         &mut scratch,
-        knowledge_cloud::AdmittedAsset {
-            scope_sha256: None,
-            asset: request.asset,
-            revision: revision.clone(),
-        },
+        knowledge_cloud::AdmittedAsset::unscoped(request.asset, revision.clone()),
     )?;
     let created = parametric_mcp::world_create(
         &mut scratch,
@@ -947,11 +943,7 @@ mod tests {
         req.asset.path_kind = "recipe".into();
         req.asset.payload = serde_json::to_value(recipe).unwrap();
         let mut registry_world = World::new();
-        let admitted = |asset| knowledge_cloud::AdmittedAsset {
-            scope_sha256: None,
-            asset,
-            revision: "fixture".into(),
-        };
+        let admitted = |asset| knowledge_cloud::AdmittedAsset::unscoped(asset, "fixture".into());
         knowledge_cloud::install_payload(&mut registry_world, admitted(req.asset.clone())).unwrap();
         let mut collision = req.asset.clone();
         collision.id = "other_class/fixture".into();
@@ -1110,11 +1102,7 @@ mod tests {
         let mut world = scenario::empty_world(Context::default());
         knowledge_cloud::install_payload(
             &mut world,
-            knowledge_cloud::AdmittedAsset {
-                scope_sha256: None,
-                asset: req.asset,
-                revision: "fixture".into(),
-            },
+            knowledge_cloud::AdmittedAsset::unscoped(req.asset, "fixture".into()),
         )
         .unwrap();
         let before = serde_json::to_value(world.resource::<ParametricStore>()).unwrap();

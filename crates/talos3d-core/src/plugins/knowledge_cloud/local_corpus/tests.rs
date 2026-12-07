@@ -780,3 +780,52 @@ mod curator_libraries {
         );
     }
 }
+
+/// get_knowledge_asset's retrieval names an asset by corpus asset id; a
+/// `knowledge:<hex>` artifact id resolves through the signed index, and an
+/// unknown one is routed to the id-mapping tools instead of being reported as
+/// an unreleased revision (TALOS-zccyyyql).
+#[test]
+fn exact_retrieval_resolves_artifact_ids_and_routes_unknown_ones() {
+    let signer = key(9);
+    let (url, routes) = serve();
+    let r = release(3, "artifact-id", "v1");
+    publish(&routes, &signer, &r);
+    let conn = connection(&url, &signer);
+    let store = CurationReleaseStore::default();
+    let hash = sha(&serde_json::to_vec(&r.assets[0]).unwrap());
+    let get = |asset_id: String| {
+        block_on(super::super::retrieve(
+            &conn,
+            &store,
+            &super::super::AssetRequest {
+                asset_id,
+                content_hash: hash.clone(),
+            },
+        ))
+    };
+
+    let by_id = get("test.cache.passage".into()).unwrap();
+    assert_eq!(by_id.revision(), hash);
+    let read = super::super::inspect(&World::new(), &by_id);
+    assert_eq!(read["released"], true);
+    assert!(read.get("resolved_from").is_none());
+
+    let by_artifact = get(format!("knowledge:{hash}")).unwrap();
+    assert_eq!(by_artifact.revision(), hash);
+    let read = super::super::inspect(&World::new(), &by_artifact);
+    assert_eq!(read["asset"]["id"], "test.cache.passage");
+    assert_eq!(
+        read["resolved_from"]["given_asset_id"],
+        format!("knowledge:{hash}")
+    );
+    assert_eq!(read["resolved_from"]["asset_id"], "test.cache.passage");
+
+    let unknown = get(format!("knowledge:{}", "ab".repeat(32))).unwrap_err();
+    assert!(!unknown.message.contains("not currently released"));
+    assert!(unknown.message.contains("artifact id"));
+    let data = unknown.data.unwrap();
+    assert_eq!(data["route"], "ArtifactIdGiven");
+    assert_eq!(data["next_tool"], "list_knowledge_assets");
+    assert_eq!(data["passage_tool"], "search_corpus_knowledge");
+}

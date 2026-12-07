@@ -352,11 +352,7 @@ pub fn evaluate(request: Request, scenario: Scenario, context: Context) -> Resul
     let mut w = empty_world(context);
     knowledge_cloud::install_payload(
         &mut w,
-        knowledge_cloud::AdmittedAsset {
-            scope_sha256: None,
-            asset: request.asset,
-            revision: revision.clone(),
-        },
+        knowledge_cloud::AdmittedAsset::unscoped(request.asset, revision.clone()),
     )?;
     let mut dispatcher = Dispatcher {
         world: &mut w,

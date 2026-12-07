@@ -45,8 +45,21 @@ pub struct AdmittedAsset {
     asset: Asset,
     revision: String,
     scope_sha256: Option<String>,
+    /// The artifact id the caller named when it differs from the asset id,
+    /// so a read response can say how the request was resolved.
+    resolved_from: Option<String>,
 }
 impl AdmittedAsset {
+    /// An admitted copy outside any release lookup (candidate checks and
+    /// disposable registries). It establishes no release authority.
+    pub(crate) fn unscoped(asset: Asset, revision: String) -> Self {
+        Self {
+            asset,
+            revision,
+            scope_sha256: None,
+            resolved_from: None,
+        }
+    }
     /// Content hash of the admitted revision.
     #[must_use]
     pub fn revision(&self) -> &str {
@@ -422,11 +435,7 @@ fn check_payload(world: &World, request: CandidateCheck) -> Result<Value, String
     }
     let installation = install_payload(
         &mut scratch,
-        AdmittedAsset {
-            asset: request.asset.clone(),
-            revision: revision.clone(),
-            scope_sha256: None,
-        },
+        AdmittedAsset::unscoped(request.asset.clone(), revision.clone()),
     )?;
     let mut cases = Vec::new();
     if request.asset.kind == "parametric_type.v1" {
@@ -515,9 +524,10 @@ pub async fn retrieve(
     c: &AgentCorpusConnection,
     store: &super::curation::CurationReleaseStore,
     request: &AssetRequest,
-) -> Result<AdmittedAsset, String> {
+) -> Result<AdmittedAsset, RetrievalError> {
     retrieve_scoped(c, store, request, None).await
 }
+
 /// Admit exact revision bytes for `asset_id`: the content hash must match the
 /// bytes, and the decoded asset must carry the indexed identity and kind and
 /// no private context. The only constructor of [`AdmittedAsset`].
@@ -550,29 +560,157 @@ pub(crate) fn admit_revision(
         asset,
         revision: content_hash.to_owned(),
         scope_sha256: scope.map(evaluation::Scope::digest),
+        resolved_from: None,
     })
 }
+/// A refused exact-revision retrieval. `data` carries a machine-readable route
+/// (for example how to name the asset) when the caller can repair the request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RetrievalError {
+    pub message: String,
+    pub data: Option<Value>,
+}
+impl RetrievalError {
+    fn routed(message: String, data: Value) -> Self {
+        Self {
+            message,
+            data: Some(data),
+        }
+    }
+}
+impl From<String> for RetrievalError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            data: None,
+        }
+    }
+}
+impl From<&str> for RetrievalError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+impl From<RetrievalError> for String {
+    fn from(error: RetrievalError) -> Self {
+        error.message
+    }
+}
+impl std::fmt::Display for RetrievalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Prefix of the stable artifact id a signed index entry carries beside its
+/// corpus asset id (`asset.artifact_id`).
+const ARTIFACT_ID_PREFIX: &str = "knowledge:";
+const EXPECTED_ASSET_ID: &str = "the `id` of a list_knowledge_assets entry (the corpus asset id, e.g. `corpus_passage.v1/<passage>` or `stair_straight`), or the `asset_id` of a `corpus_release` marker";
+
+/// Whether `entry` is named by the artifact-form id `name`: its declared
+/// `artifact_id`, or `knowledge:<content_hash>`.
+fn names_artifact(entry: &IndexEntry, name: &str) -> bool {
+    entry.asset["artifact_id"] == name
+        || name.strip_prefix(ARTIFACT_ID_PREFIX) == Some(entry.content_hash.as_str())
+}
+
+/// Resolve a request against the current signed index to the entry it names.
+///
+/// `asset_id` is the corpus asset id. An artifact id (`knowledge:<hex>`) is
+/// resolved when it names exactly one current entry at the requested revision;
+/// every other mismatch says what was given and how to name the asset, and
+/// never reports a released asset as unreleased.
+pub(crate) fn resolve_request<'a>(
+    index: &'a Index,
+    request: &AssetRequest,
+) -> Result<&'a IndexEntry, RetrievalError> {
+    let given = request.asset_id.as_str();
+    let by_id: Vec<_> = index
+        .assets
+        .iter()
+        .filter(|e| e.asset["id"] == given)
+        .collect();
+    let artifact_form = by_id.is_empty() && given.starts_with(ARTIFACT_ID_PREFIX);
+    let named: Vec<_> = if artifact_form {
+        index
+            .assets
+            .iter()
+            .filter(|e| names_artifact(e, given))
+            .collect()
+    } else {
+        by_id
+    };
+    let exact: Vec<_> = named
+        .iter()
+        .filter(|e| e.content_hash == request.content_hash)
+        .collect();
+    // An asset id names one release; an artifact id resolves only when unambiguous.
+    match exact.as_slice() {
+        [entry] => return Ok(entry),
+        [entry, ..] if !artifact_form => return Ok(entry),
+        _ => {}
+    }
+    let current: Vec<_> = named
+        .iter()
+        .map(|e| json!({"asset_id":e.asset["id"],"artifact_id":e.asset["artifact_id"],"content_hash":e.content_hash}))
+        .collect();
+    if artifact_form {
+        let message = if current.is_empty() {
+            format!("`{given}` is an artifact id, not a corpus asset id, and no current release declares it. asset_id takes {EXPECTED_ASSET_ID}. Map an artifact id to its asset id with list_knowledge_assets (each entry lists `id` beside `artifact_id`); for a reference passage use search_corpus_knowledge, which returns pinned lookup arguments.")
+        } else {
+            format!("`{given}` is an artifact id, not a corpus asset id. It names the release(s) in `current`; call get_knowledge_asset again with that asset_id and content_hash.")
+        };
+        return Err(RetrievalError::routed(
+            message,
+            json!({"route":"ArtifactIdGiven","given_asset_id":given,
+                "requested_content_hash":request.content_hash,
+                "expected_asset_id":EXPECTED_ASSET_ID,"current":current,
+                "next_tool": if current.is_empty() {"list_knowledge_assets"} else {"get_knowledge_asset"},
+                "passage_tool":"search_corpus_knowledge"}),
+        ));
+    }
+    if !current.is_empty() {
+        return Err(RetrievalError::routed(
+            format!("Asset `{given}` is released, but not at content_hash `{}`. Use the current revision in `current`.", request.content_hash),
+            json!({"route":"RevisionNotCurrent","asset_id":given,
+                "requested_content_hash":request.content_hash,"current":current,
+                "next_tool":"get_knowledge_asset"}),
+        ));
+    }
+    let withdrawn = index.withdrawn_asset_ids.iter().any(|w| w == given);
+    Err(RetrievalError::routed(
+        if withdrawn {
+            format!("Asset `{given}` has been withdrawn from the shared corpus; rediscover a current path.")
+        } else {
+            format!("No current release has asset_id `{given}`. asset_id takes {EXPECTED_ASSET_ID}; list_knowledge_assets lists every current one.")
+        },
+        json!({"route": if withdrawn {"Withdrawn"} else {"UnknownAssetId"},
+            "given_asset_id":given,"expected_asset_id":EXPECTED_ASSET_ID,
+            "next_tool":"list_knowledge_assets"}),
+    ))
+}
+
 pub async fn retrieve_scoped(
     c: &AgentCorpusConnection,
     store: &super::curation::CurationReleaseStore,
     request: &AssetRequest,
     scope: Option<&evaluation::Scope>,
-) -> Result<AdmittedAsset, String> {
+) -> Result<AdmittedAsset, RetrievalError> {
     let before = index_scoped(c, store, scope).await?;
-    let expected = before
-        .assets
-        .iter()
-        .find(|e| e.asset["id"] == request.asset_id && e.content_hash == request.content_hash)
-        .ok_or("Knowledge revision is not currently released; rediscover")?;
+    let expected = resolve_request(&before, request)?;
     if request.content_hash.len() != 64
         || !request.content_hash.bytes().all(|b| b.is_ascii_hexdigit())
     {
         return Err("Invalid knowledge revision".into());
     }
+    let asset_id = expected.asset["id"]
+        .as_str()
+        .ok_or("Knowledge index entry has no asset id")?
+        .to_owned();
     let bytes = cloud::request(c, &format!("/revisions/{}", request.content_hash), None).await?;
-    let admitted = admit_revision(
+    let mut admitted = admit_revision(
         &bytes,
-        &request.asset_id,
+        &asset_id,
         &request.content_hash,
         &expected.asset["asset_kind"],
         scope,
@@ -584,6 +722,9 @@ pub async fn retrieve_scoped(
         .any(|e| e.asset["id"] == admitted.asset.id && e.content_hash == request.content_hash)
     {
         return Err("Knowledge changed or was withdrawn during retrieval; rediscover".into());
+    }
+    if asset_id != request.asset_id {
+        admitted.resolved_from = Some(request.asset_id.clone());
     }
     Ok(admitted)
 }
@@ -602,6 +743,10 @@ pub fn inspect(world: &World, admitted: &AdmittedAsset) -> Value {
         value["next_step"] = json!("This exact revision is already installed and served; rediscover it through next_tool. Do not install it again.");
     } else {
         value["next_tool"] = json!("install_knowledge_asset");
+    }
+    if let Some(given) = &admitted.resolved_from {
+        value["resolved_from"] = json!({"given_asset_id":given,"asset_id":admitted.asset.id,
+            "note":"The artifact id was resolved through the signed index. asset_id takes the corpus asset id; use asset.id next time."});
     }
     if released {
         value["release_note"] = json!("released=true is the release decision: this revision is live for every user. Limitations, rights and evidence are the submitter's statements from submission time; wording there about review before release describes the submission, not the current release state.");
@@ -1692,10 +1837,92 @@ pub fn legacy_get(world: &World, request: LegacyRequest) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(id: &str, artifact: &str, hash: &str) -> IndexEntry {
+        IndexEntry {
+            content_hash: hash.into(),
+            asset: json!({"id":id,"artifact_id":artifact,"asset_kind":"element_class.v1"}),
+            sequence: 1,
+        }
+    }
+    fn route(index: &Index, asset_id: &str, hash: &str) -> Result<String, Value> {
+        resolve_request(
+            index,
+            &AssetRequest {
+                asset_id: asset_id.into(),
+                content_hash: hash.into(),
+            },
+        )
+        .map(|e| e.asset["id"].as_str().unwrap().to_owned())
+        .map_err(|e| {
+            assert!(
+                !e.message.contains("not currently released"),
+                "{}",
+                e.message
+            );
+            e.data.unwrap()
+        })
+    }
+
+    /// An asset id resolves as before; an artifact id resolves only when it
+    /// names one current release at the requested revision; every refusal
+    /// names its route and never calls a released asset unreleased.
+    #[test]
+    fn request_resolution_maps_artifact_ids_and_routes_mismatches() {
+        let (h1, h2) = ("1".repeat(64), "2".repeat(64));
+        let artifact = format!("knowledge:{}", "e".repeat(64));
+        let mut index = Index {
+            schema: SCHEMA.into(),
+            epoch: 1,
+            assets: vec![entry("stair_straight", &artifact, &h1)],
+            withdrawn_asset_ids: vec!["retired".into()],
+            evaluation_scope: None,
+            released: Some(true),
+        };
+        assert_eq!(
+            route(&index, "stair_straight", &h1).unwrap(),
+            "stair_straight"
+        );
+        assert_eq!(route(&index, &artifact, &h1).unwrap(), "stair_straight");
+        assert_eq!(
+            route(&index, &format!("knowledge:{h1}"), &h1).unwrap(),
+            "stair_straight"
+        );
+
+        let stale = route(&index, "stair_straight", &h2).unwrap_err();
+        assert_eq!(stale["route"], "RevisionNotCurrent");
+        assert_eq!(stale["current"][0]["content_hash"], h1);
+
+        let mapped = route(&index, &artifact, &h2).unwrap_err();
+        assert_eq!(mapped["route"], "ArtifactIdGiven");
+        assert_eq!(mapped["current"][0]["asset_id"], "stair_straight");
+        assert_eq!(mapped["next_tool"], "get_knowledge_asset");
+
+        let unknown = route(&index, &format!("knowledge:{h2}"), &h2).unwrap_err();
+        assert_eq!(unknown["route"], "ArtifactIdGiven");
+        assert_eq!(unknown["current"], json!([]));
+        assert_eq!(unknown["next_tool"], "list_knowledge_assets");
+
+        assert_eq!(
+            route(&index, "nope", &h1).unwrap_err()["route"],
+            "UnknownAssetId"
+        );
+        assert_eq!(
+            route(&index, "retired", &h1).unwrap_err()["route"],
+            "Withdrawn"
+        );
+
+        // Two releases declaring one artifact id at one revision are ambiguous.
+        index.assets.push(entry("stair_copy", &artifact, &h1));
+        let ambiguous = route(&index, &artifact, &h1).unwrap_err();
+        assert_eq!(ambiguous["route"], "ArtifactIdGiven");
+        assert_eq!(ambiguous["current"].as_array().unwrap().len(), 2);
+    }
     fn passage(revision: &str) -> AdmittedAsset {
         AdmittedAsset {
             revision: revision.into(),
             scope_sha256: None,
+            resolved_from: None,
             asset: Asset {
                 schema: SCHEMA.into(),
                 id: "test.dynamic.passage".into(),

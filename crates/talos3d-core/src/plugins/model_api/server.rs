@@ -3256,6 +3256,11 @@ pub(super) fn knowledge_gap_fallback(
 }
 
 #[cfg(feature = "model-api")]
+/// An exact-revision retrieval refusal, keeping its repair route as error data.
+fn retrieval_error(error: crate::plugins::knowledge_cloud::RetrievalError) -> McpError {
+    McpError::invalid_params(error.message, error.data)
+}
+
 fn json_tool_result<T: Serialize>(value: T) -> Result<CallToolResult, McpError> {
     let content = Content::json(value)?;
     Ok(CallToolResult::success(vec![content]))
@@ -10171,7 +10176,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "get_knowledge_asset",
-        description = "Read the exact signed released knowledge asset by asset_id and content_hash. Returns typed data, applicability, limitations and evidence. Does not install or instantiate it; a release is not a verified project outcome. installed=true means this exact revision is already served: rediscover it with next_tool instead of reinstalling."
+        description = "Read the exact signed released knowledge asset by asset_id (the corpus asset id: the `id` of a list_knowledge_assets entry or the `asset_id` of a corpus_release marker) and content_hash. A `knowledge:<hex>` artifact id is resolved when it names exactly one current release; otherwise the error routes to the right id. Returns typed data, applicability, limitations and evidence. Does not install or instantiate it; a release is not a verified project outcome. installed=true means this exact revision is already served: rediscover it with next_tool instead of reinstalling."
     )]
     pub(super) async fn get_knowledge_asset_tool(
         &self,
@@ -10186,7 +10191,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
             scope.as_ref(),
         )
         .await
-        .map_err(|e| McpError::invalid_params(e, None))?;
+        .map_err(retrieval_error)?;
         let value = self
             .round_trip(|response| ModelApiRequest::InspectKnowledgeAsset {
                 admitted: Box::new(asset),
@@ -10215,7 +10220,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
                 scope.as_ref(),
             )
             .await
-            .map_err(|e| McpError::invalid_params(e, None))?,
+            .map_err(retrieval_error)?,
         );
         let missing = super::missing_knowledge_tools(
             crate::plugins::knowledge_cloud::required_tools(&admitted),
@@ -10602,7 +10607,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
                     scope.as_ref(),
                 )
                 .await
-                .map_err(|e| McpError::invalid_params(e, None))?;
+                .map_err(retrieval_error)?;
                 let value = self
                     .round_trip(|response| ModelApiRequest::LookupAdmittedPassage {
                         admitted: Box::new(admitted),

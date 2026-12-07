@@ -190,7 +190,8 @@ pub fn update(world: &mut World) {
                 .map(Outcome::Index),
             Request::Browse(request) => knowledge_cloud::retrieve(&connection, &store, &request)
                 .await
-                .map(Outcome::Asset),
+                .map(Outcome::Asset)
+                .map_err(String::from),
         }
     };
     #[cfg(not(target_arch = "wasm32"))]

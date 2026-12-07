@@ -1016,11 +1016,7 @@ mod tests {
         }
     }
     fn admitted(asset: Asset, revision: &str) -> AdmittedAsset {
-        AdmittedAsset {
-            asset,
-            revision: revision.into(),
-            scope_sha256: None,
-        }
+        AdmittedAsset::unscoped(asset, revision.into())
     }
     fn withdrawn(world: &mut World, id: &str) {
         let index = Index {

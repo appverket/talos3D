@@ -2476,6 +2476,15 @@ listed id served from the corpus to its revision under
 `installed: true` for an already-installed revision and names the read tool to
 use instead of `install_knowledge_asset`.
 
+`asset_id` is the corpus asset id (the `id` of a `list_knowledge_assets` entry),
+not the `knowledge:<hex>` artifact id listed beside it. An artifact id that names
+exactly one current release at the requested `content_hash` is resolved, and the
+response reports `resolved_from`. Any other mismatch is an `invalid_params`
+error whose data carries a `route`: `ArtifactIdGiven` (with the matching
+releases in `current`, or `list_knowledge_assets` / `search_corpus_knowledge`
+to map the id), `RevisionNotCurrent` (with the current revision),
+`UnknownAssetId` or `Withdrawn`.
+
 `search_corpus_knowledge` finds released `corpus_passage.v1` passages by their
 corpus asset id, their runtime passage id, citation, source version and stemmed
 text terms. Such hits report `delivery: shared_corpus` with `corpus_release`
