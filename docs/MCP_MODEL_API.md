@@ -2483,7 +2483,9 @@ response reports `resolved_from`. Any other mismatch is an `invalid_params`
 error whose data carries a `route`: `ArtifactIdGiven` (with the matching
 releases in `current`, or `list_knowledge_assets` / `search_corpus_knowledge`
 to map the id), `RevisionNotCurrent` (with the current revision),
-`UnknownAssetId` or `Withdrawn`.
+`UnknownAssetId` or `Withdrawn`. The message text alone names the exact
+`get_knowledge_asset` call to retry (or the mapping tool), because some clients
+show only the message.
 
 `search_corpus_knowledge` finds released `corpus_passage.v1` passages by their
 corpus asset id, their runtime passage id, citation, source version and stemmed

@@ -654,11 +654,22 @@ pub(crate) fn resolve_request<'a>(
         .iter()
         .map(|e| json!({"asset_id":e.asset["id"],"artifact_id":e.asset["artifact_id"],"content_hash":e.content_hash}))
         .collect();
+    // Clients may show only the message, so it carries the exact next call.
+    let retry = named
+        .iter()
+        .map(|e| {
+            format!(
+                "get_knowledge_asset(asset_id={}, content_hash=\"{}\")",
+                e.asset["id"], e.content_hash
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" or ");
     if artifact_form {
         let message = if current.is_empty() {
             format!("`{given}` is an artifact id, not a corpus asset id, and no current release declares it. asset_id takes {EXPECTED_ASSET_ID}. Map an artifact id to its asset id with list_knowledge_assets (each entry lists `id` beside `artifact_id`); for a reference passage use search_corpus_knowledge, which returns pinned lookup arguments.")
         } else {
-            format!("`{given}` is an artifact id, not a corpus asset id. It names the release(s) in `current`; call get_knowledge_asset again with that asset_id and content_hash.")
+            format!("`{given}` is an artifact id, not a corpus asset id, and it names a current release at a different revision than requested (or several releases). asset_id takes the corpus asset id. Call {retry}.")
         };
         return Err(RetrievalError::routed(
             message,
@@ -671,7 +682,7 @@ pub(crate) fn resolve_request<'a>(
     }
     if !current.is_empty() {
         return Err(RetrievalError::routed(
-            format!("Asset `{given}` is released, but not at content_hash `{}`. Use the current revision in `current`.", request.content_hash),
+            format!("Asset `{given}` is released, but not at content_hash `{}`. Call {retry} for the current revision.", request.content_hash),
             json!({"route":"RevisionNotCurrent","asset_id":given,
                 "requested_content_hash":request.content_hash,"current":current,
                 "next_tool":"get_knowledge_asset"}),
