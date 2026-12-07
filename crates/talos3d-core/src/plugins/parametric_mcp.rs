@@ -57,6 +57,7 @@ pub struct ParametricTypeInfo {
     /// The shared-corpus release this entry is served from; null when it is
     /// compiled into the app or authored in the project.
     #[serde(default)]
+    #[cfg(feature = "model-api")]
     pub corpus_release: Option<crate::plugins::knowledge_cloud::CorpusRelease>,
 }
 
@@ -96,6 +97,7 @@ pub(crate) fn type_info(
 ) -> ParametricTypeInfo {
     let executable = definition.representation.is_some();
     ParametricTypeInfo {
+        #[cfg(feature = "model-api")]
         corpus_release: None,
         id: definition.id.clone(),
         label: definition.label.clone(),
@@ -252,6 +254,7 @@ pub fn world_list_types(world: &mut World) -> Vec<ParametricTypeInfo> {
     let Some(reg) = world.get_resource::<ParametricRegistry>() else {
         return Vec::new();
     };
+    #[cfg_attr(not(feature = "model-api"), allow(unused_mut))]
     let mut types: Vec<_> = reg
         .list_public()
         .into_iter()
@@ -260,6 +263,7 @@ pub fn world_list_types(world: &mut World) -> Vec<ParametricTypeInfo> {
                 .map(|definition| type_info(definition, reg.placement_contract(&id)))
         })
         .collect();
+    #[cfg(feature = "model-api")]
     crate::plugins::knowledge_cloud::stamp_corpus_releases(world, &mut types);
     types
 }
