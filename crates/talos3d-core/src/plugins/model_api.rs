@@ -14620,6 +14620,7 @@ pub fn handle_get_capability_snapshot_for_task(
         // Released reference records live only in the cloud skill index; the
         // serving tool adds them (see `get_capability_snapshot_tool`).
         agent_skill_reference_record_count: 0,
+        agent_skill_shared_count: 0,
         no_curated_path_count,
     };
 
@@ -19443,7 +19444,9 @@ pub(crate) fn handle_search_local_corpus_passages(world: &World, query: &str) ->
                     .unwrap_or_default(),
             )
             .to_lowercase();
-            let Some(rank) = lexical_relevance(&query, &terms, &searchable) else {
+            // A reference passage is short: one of two terms is a useful partial
+            // hit (reported in matched_terms), not a coverage miss.
+            let Some(rank) = lexical_relevance(&query, &terms, &searchable, 1) else {
                 continue;
             };
             let mut hit = serde_json::json!({"passage_ref":id,"citation":entry.provenance.source,

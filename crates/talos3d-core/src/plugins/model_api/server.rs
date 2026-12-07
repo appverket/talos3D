@@ -4798,6 +4798,15 @@ impl CapabilitySnapshotInfo {
         ids.truncate(limit);
         self.summary.agent_skill_count = procedures.len();
         self.summary.agent_skill_reference_record_count = references.len();
+        self.summary.agent_skill_shared_count = skills
+            .iter()
+            .filter(|skill| {
+                skill
+                    .source_path
+                    .as_deref()
+                    .is_some_and(|path| path.starts_with("cloud:"))
+            })
+            .count();
         self.computed.agent_skill_ids = ids;
         self.estimated_json_bytes = serde_json::to_vec(&*self).map_or(0, |bytes| bytes.len());
     }
@@ -4857,11 +4866,16 @@ pub struct CapabilitySnapshotSummary {
     /// Operating-procedure skills listed by `list_agent_skills`.
     #[serde(default)]
     pub agent_skill_count: usize,
-    /// Released reference-passage skill records, hidden from `list_agent_skills`
-    /// unless `include_references=true`. With `agent_skill_count` this is the
-    /// released skill total that `get_agent_corpus_status` reports.
+    /// Reference-passage skill records, hidden from `list_agent_skills` unless
+    /// `include_references=true`. With `agent_skill_count` this is every skill
+    /// that listing serves, compiled and shared.
     #[serde(default)]
     pub agent_skill_reference_record_count: usize,
+    /// Of those skills, the ones served from the shared corpus; equals
+    /// `released_skill_count` in `get_agent_corpus_status` when every released
+    /// skill is served.
+    #[serde(default)]
+    pub agent_skill_shared_count: usize,
     pub no_curated_path_count: usize,
 }
 

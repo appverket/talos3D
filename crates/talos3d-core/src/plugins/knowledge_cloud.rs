@@ -1825,7 +1825,14 @@ mod tests {
         assert!(snapshot.summary.material_count >= 1);
 
         // Released passages: by corpus asset id, runtime id and natural terms.
-        for query in [passage_id.as_str(), legacy, "stair tread", "riser"] {
+        // "riser height": one of two terms is a partial hit, not a coverage miss.
+        for query in [
+            passage_id.as_str(),
+            legacy,
+            "stair tread",
+            "riser",
+            "riser height",
+        ] {
             let found = api::handle_search_local_corpus_passages(&world, query);
             let hit = found["passages"]
                 .as_array()

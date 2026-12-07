@@ -2482,5 +2482,15 @@ text terms. Such hits report `delivery: shared_corpus` with `corpus_release`
 and pinned `lookup_source_passage` arguments (`passage_ref` = asset id,
 `content_hash`).
 
+Each hit reports `matched_terms` of `query_terms`; a partial hit is retrieval,
+not proof that the passage answers the whole question.
+
+The snapshot counts skills as `list_agent_skills` serves them:
+`agent_skill_count` procedures plus `agent_skill_reference_record_count`
+reference records, compiled and shared; `agent_skill_shared_count` is the part
+served from the shared corpus (`released_skill_count` in
+`get_agent_corpus_status`). `material_count` counts render materials;
+`material_spec_count` counts architectural material specifications.
+
 A future approve-before-adding step plugs in through
 `curator_library::ReleasedLibraryAdmissionPolicy`; only `AutoAdmit` exists.

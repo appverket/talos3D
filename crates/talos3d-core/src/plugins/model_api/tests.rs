@@ -205,6 +205,43 @@ fn list_element_classes_exposes_per_state_obligation_ladder() {
 }
 
 #[cfg(feature = "model-api")]
+/// The snapshot counts skills exactly as `list_agent_skills` serves them:
+/// procedures, reference records and the shared-corpus subset.
+#[test]
+fn capability_snapshot_counts_served_skills_by_kind_and_source() {
+    let skill = |id: &str, cloud: bool, reference: bool| {
+        serde_json::from_value::<crate::plugins::agent_skills::AgentSkillSummary>(serde_json::json!({
+            "id": id, "title": id, "summary": "s", "task_tags": [],
+            "must_read_at_bootstrap": false,
+            "referenced_tool_ids": if reference { serde_json::json!([]) } else { serde_json::json!(["create_box"]) },
+            "required_tool_ids": if reference { serde_json::json!(["lookup_source_passage"]) } else { serde_json::json!([]) },
+            "forbidden_tool_ids": [], "validation_tool_ids": [], "success_criteria": [],
+            "stop_conditions": [], "trust_level": "reviewed",
+            "source_path": cloud.then(|| format!("cloud:{}", "a".repeat(64))),
+        }))
+        .unwrap()
+    };
+    let skills = [
+        skill("procedure.shared", true, false),
+        skill("procedure.compiled", false, false),
+        skill("reference.shared", true, true),
+    ];
+    assert!(skills[2].is_reference_pointer() && !skills[0].is_reference_pointer());
+    let mut snapshot = CapabilitySnapshotInfo::empty(false);
+    snapshot.count_agent_skills(&skills);
+    assert_eq!(snapshot.summary.agent_skill_count, 2);
+    assert_eq!(snapshot.summary.agent_skill_reference_record_count, 1);
+    assert_eq!(snapshot.summary.agent_skill_shared_count, 2);
+    assert_eq!(
+        snapshot.computed.agent_skill_ids,
+        vec![
+            "procedure.compiled".to_string(),
+            "procedure.shared".to_string()
+        ]
+    );
+}
+
+#[cfg(feature = "model-api")]
 #[test]
 fn capability_snapshot_reports_registry_counts_and_no_curated_paths() {
     use crate::capability_registry::{

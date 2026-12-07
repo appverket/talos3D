@@ -90,14 +90,21 @@ pub(crate) fn lexical_relevance(
     query: &str,
     terms: &std::collections::BTreeSet<String>,
     text: &str,
+    multi_term_floor: usize,
 ) -> Option<(bool, usize)> {
     let exact = text.contains(query);
     let matched = terms.intersection(&query_terms(text)).count();
     // Partial-reference discovery must tolerate extra question modifiers.
     // Require half the terms up to four strong matches, and at least
-    // two for multi-term queries. Retrieval is not coverage approval.
-    let relevant =
-        !terms.is_empty() && matched >= terms.len().div_ceil(2).min(4).max(terms.len().min(2));
+    // `multi_term_floor` for multi-term queries. Retrieval is not coverage
+    // approval; callers report `matched` so a partial hit reads as one.
+    let relevant = !terms.is_empty()
+        && matched
+            >= terms
+                .len()
+                .div_ceil(2)
+                .min(4)
+                .max(terms.len().min(multi_term_floor));
     (exact || relevant).then_some((exact, matched))
 }
 
@@ -123,7 +130,7 @@ impl SkillIndex {
                 skill.task_tags.join(" ")
             )
             .to_lowercase();
-            if let Some(rank) = lexical_relevance(&query, &terms, &text) {
+            if let Some(rank) = lexical_relevance(&query, &terms, &text, 2) {
                 let mut summary = skill.clone();
                 summary.source_path = Some(format!("cloud:{}", entry.content_hash));
                 hits.push((rank, summary));
