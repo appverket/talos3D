@@ -511,6 +511,10 @@ pub struct MaterialInfo {
     /// Base64-encoded image data (no data-URI prefix) or `null`.
     pub occlusion_texture: Option<String>,
     pub occlusion_texture_mime: Option<String>,
+    /// The shared-corpus release this entry is served from; null when it is
+    /// compiled into the app or authored in the project.
+    #[serde(default)]
+    pub corpus_release: Option<crate::plugins::knowledge_cloud::CorpusRelease>,
 }
 
 impl MaterialInfo {
@@ -580,6 +584,7 @@ impl MaterialInfo {
         .filter_map(|(name, value)| value.as_ref().map(|_| name.to_owned()))
         .collect();
         Self {
+            corpus_release: None,
             texture_payloads_included: include_payloads,
             texture_slots,
             id: def.id.clone(),

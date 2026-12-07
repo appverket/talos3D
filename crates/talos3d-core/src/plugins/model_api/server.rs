@@ -328,24 +328,45 @@ impl ModelApiServer {
         if from_cache {
             status["served_from_local_cache"] = json!(true);
         }
-        let mut by_id = local
-            .into_iter()
-            .map(|s| (s.id.clone(), s))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        by_id.retain(|id, _| !store.skill_fallback_blocked(id.as_str()));
-        if let Ok(mut index) = index {
-            index.skills.retain(|entry| {
-                !store.revision_withdrawn(&format!("skill:{}", entry.skill.id), &entry.content_hash)
-            });
-            for id in &index.withdrawn_skill_ids {
-                by_id.remove(id);
-            }
-            for skill in index.filter(&filter) {
-                by_id.insert(skill.id.clone(), skill);
-            }
-        }
-        (by_id.into_values().collect(), status)
+        (merge_skill_list(local, index, &store, &filter), status)
     }
+
+    /// Skills an agent can list, from the verified local cache only (no network).
+    async fn cached_skill_list(&self) -> Vec<crate::plugins::agent_skills::AgentSkillSummary> {
+        let filter = crate::plugins::agent_skills::AgentSkillSearch::default();
+        let local = self.request_list_agent_skills(filter.clone()).await;
+        let (_, store) = self.curation_context().await;
+        let (index, _) = self.skill_index_or_cached(Err("cache only".into())).await;
+        merge_skill_list(local, index, &store, &filter)
+    }
+}
+
+/// Local skills overlaid by the released cloud index: withdrawn revisions and
+/// ids are removed, and a released copy replaces a local one with its id.
+#[cfg(feature = "model-api")]
+fn merge_skill_list(
+    local: Vec<crate::plugins::agent_skills::AgentSkillSummary>,
+    index: Result<crate::plugins::agent_skill_cloud::SkillIndex, String>,
+    store: &crate::plugins::curation::CurationReleaseStore,
+    filter: &crate::plugins::agent_skills::AgentSkillSearch,
+) -> Vec<crate::plugins::agent_skills::AgentSkillSummary> {
+    let mut by_id = local
+        .into_iter()
+        .map(|s| (s.id.clone(), s))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    by_id.retain(|id, _| !store.skill_fallback_blocked(id.as_str()));
+    if let Ok(mut index) = index {
+        index.skills.retain(|entry| {
+            !store.revision_withdrawn(&format!("skill:{}", entry.skill.id), &entry.content_hash)
+        });
+        for id in &index.withdrawn_skill_ids {
+            by_id.remove(id);
+        }
+        for skill in index.filter(filter) {
+            by_id.insert(skill.id.clone(), skill);
+        }
+    }
+    by_id.into_values().collect()
 }
 
 /// Process-wide frozen tool catalog: the sanitized router plus one frozen,
@@ -4758,6 +4779,29 @@ impl OptionalGuidanceRef {
 }
 
 impl CapabilitySnapshotInfo {
+    /// Replace the skill counts with those of `skills` (the served listing):
+    /// procedures in `agent_skill_*`, reference records counted apart.
+    pub(super) fn count_agent_skills(
+        &mut self,
+        skills: &[crate::plugins::agent_skills::AgentSkillSummary],
+    ) {
+        let (references, procedures): (Vec<_>, Vec<_>) = skills
+            .iter()
+            .partition(|skill| skill.is_reference_pointer());
+        let limit = if self.expanded {
+            usize::MAX
+        } else {
+            self.computed.agent_skill_ids.len().max(12)
+        };
+        let mut ids: Vec<String> = procedures.iter().map(|skill| skill.id.clone()).collect();
+        ids.sort();
+        ids.truncate(limit);
+        self.summary.agent_skill_count = procedures.len();
+        self.summary.agent_skill_reference_record_count = references.len();
+        self.computed.agent_skill_ids = ids;
+        self.estimated_json_bytes = serde_json::to_vec(&*self).map_or(0, |bytes| bytes.len());
+    }
+
     pub(super) fn empty(expanded: bool) -> Self {
         Self {
             snapshot_version: 1,
@@ -4804,9 +4848,20 @@ pub struct CapabilitySnapshotSummary {
     pub corpus_gap_count: usize,
     pub source_count: usize,
     pub curated_manifest_count: usize,
+    /// Architectural material specifications (`material_spec_ids`); render
+    /// materials are counted separately in `material_count`.
     pub material_spec_count: usize,
+    /// Render materials served by `list_materials`, compiled and corpus-installed.
+    #[serde(default)]
+    pub material_count: usize,
+    /// Operating-procedure skills listed by `list_agent_skills`.
     #[serde(default)]
     pub agent_skill_count: usize,
+    /// Released reference-passage skill records, hidden from `list_agent_skills`
+    /// unless `include_references=true`. With `agent_skill_count` this is the
+    /// released skill total that `get_agent_corpus_status` reports.
+    #[serde(default)]
+    pub agent_skill_reference_record_count: usize,
     pub no_curated_path_count: usize,
 }
 
@@ -4826,7 +4881,16 @@ pub struct CapabilitySnapshotComputed {
     pub curated_manifest_ids: Vec<String>,
     pub material_spec_ids: Vec<String>,
     #[serde(default)]
+    pub material_ids: Vec<String>,
+    #[serde(default)]
     pub agent_skill_ids: Vec<String>,
+    /// For each id list above (keyed by its field name), the listed ids served
+    /// from the shared corpus, each with its installed revision (content hash)
+    /// for `get_knowledge_asset`. A listed id absent here is compiled into the
+    /// app or authored in the project.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub corpus_revisions:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     pub maturity_flags: Vec<String>,
 }
 
@@ -4889,6 +4953,10 @@ pub struct ElementClassInfo {
     /// to know the per-level requirements without source access.
     #[serde(default)]
     pub obligations_by_state: Vec<ClassStateObligationsInfo>,
+    /// The shared-corpus release this entry is served from; null when it is
+    /// compiled into the app or authored in the project.
+    #[serde(default)]
+    pub corpus_release: Option<crate::plugins::knowledge_cloud::CorpusRelease>,
 }
 
 /// The obligations and promotion-critical claim paths an element class requires
@@ -4940,6 +5008,10 @@ pub struct RecipeFamilyInfo {
     /// MCP tool to call to materialise this family, when executable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_path: Option<String>,
+    /// The shared-corpus release this entry is served from; null when it is
+    /// compiled into the app or authored in the project.
+    #[serde(default)]
+    pub corpus_release: Option<crate::plugins::knowledge_cloud::CorpusRelease>,
 }
 
 #[cfg_attr(feature = "model-api", derive(JsonSchema))]
@@ -4970,6 +5042,10 @@ pub struct RecipeRankingInfo {
     pub omitted_detail: Option<OmittedRecipeDetail>,
     /// One-line hint for how to instantiate or materialise this path.
     pub how_to_instantiate: String,
+    /// The shared-corpus release this entry is served from; null when it is
+    /// compiled into the app or authored in the project.
+    #[serde(default)]
+    pub corpus_release: Option<crate::plugins::knowledge_cloud::CorpusRelease>,
 }
 
 /// A tool call that returns detail a bounded response left out.
@@ -5145,6 +5221,10 @@ pub struct GenerationPriorInfo {
     pub license: String,
     /// Version label from the descriptor's `source_provenance`.
     pub source_version: String,
+    /// The shared-corpus release this entry is served from; null when it is
+    /// compiled into the app or authored in the project.
+    #[serde(default)]
+    pub corpus_release: Option<crate::plugins::knowledge_cloud::CorpusRelease>,
 }
 
 // --- PP78 response types ---
@@ -5803,6 +5883,10 @@ pub struct CuratedAssetPathInfo {
     /// Empty in a compact section (see `compact_sections`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub how_to_use: String,
+    /// The shared-corpus release this entry is served from; null when it is
+    /// compiled into the app or authored in the project.
+    #[serde(default)]
+    pub corpus_release: Option<crate::plugins::knowledge_cloud::CorpusRelease>,
 }
 
 #[cfg_attr(feature = "model-api", derive(JsonSchema))]
@@ -5821,6 +5905,10 @@ pub struct DefinitionPathInfo {
     /// Present when this Definition came from a curator release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curator_release: Option<crate::plugins::modeling::definition::CuratorReleaseInfo>,
+    /// The shared-corpus release this entry is served from; null when it is
+    /// compiled into the app or authored in the project.
+    #[serde(default)]
+    pub corpus_release: Option<crate::plugins::knowledge_cloud::CorpusRelease>,
 }
 
 #[cfg(feature = "model-api")]
@@ -8021,7 +8109,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
         description = "Inventory the project material registry: per material the id, name, PBR \
             properties, UV tiling and which texture slots are bound. It is metadata only and \
             carries no inline texture payloads or encoded image data. Call get_material for one \
-            material's full details, including its texture references."
+            material's full details, including its texture references. corpus_release names the shared-corpus asset and revision an entry is served from; null means compiled into the app or authored in the project."
     )]
     pub(super) async fn list_materials_tool(&self) -> Result<CallToolResult, McpError> {
         let materials = self
@@ -9782,7 +9870,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
     #[tool(
         name = "list_element_classes",
         description = "List all registered element classes (e.g. wall_assembly, foundation_system). \
-            Each entry includes the id, label, description, and semantic roles."
+            Each entry includes the id, label, description, and semantic roles. corpus_release names the shared-corpus asset and revision an entry is served from; null means compiled into the app or authored in the project."
     )]
     pub(super) async fn list_element_classes_tool(&self) -> Result<CallToolResult, McpError> {
         let classes = self.request_list_element_classes().await;
@@ -9797,7 +9885,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
             run-contract pointers. must_read_* lists only resources this session has NOT read yet; \
             resources already delivered (inline in get_agent_guidance_packet or through their retrieval \
             tool) are reported under already_read_* and need not be fetched again. A changed revision \
-            moves one back to must_read. Pass expanded=true for diagnostics."
+            moves one back to must_read. Pass expanded=true for diagnostics. computed.corpus_revisions maps each listed id served from the shared corpus to its installed revision."
     )]
     pub(super) async fn get_capability_snapshot_tool(
         &self,
@@ -9842,6 +9930,9 @@ reports the active frame. Returns the updated editing context. Call exit_group w
             profile_allows(profile, tool)
                 && (!knowledge_review || super::guidance_session::knowledge_scope_tool(scope, tool))
         });
+        // Count skills as `list_agent_skills` serves them, so the snapshot
+        // agrees with that listing and with the released skill total.
+        snapshot.count_agent_skills(&self.cached_skill_list().await);
         json_tool_result(snapshot)
     }
 
@@ -9850,7 +9941,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
         description = "List registered recipe families. Pass element_class to filter to a specific \
             class (e.g. 'wall_assembly'), or family_id to read one family. Each entry includes the id, \
             label, parameters, and supported refinement levels. Set include_session_drafts=true to \
-            append installed session drafts."
+            append installed session drafts. corpus_release names the shared-corpus asset and revision an entry is served from; null means compiled into the app or authored in the project."
     )]
     pub(super) async fn list_recipe_families_tool(
         &self,
@@ -9873,7 +9964,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
             Context schema: { target_state: string, jurisdiction?: string, region?: string, \
             locale?: string, include_session_drafts?: bool }. Region-scoped learned recipes \
             are returned only when the requested jurisdiction/region/locale matches; generic \
-            recipes remain visible."
+            recipes remain visible. corpus_release names the shared-corpus asset and revision an entry is served from; null means compiled into the app or authored in the project."
     )]
     pub(super) async fn select_recipe_tool(
         &self,
@@ -10066,7 +10157,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "get_knowledge_asset",
-        description = "Read the exact signed released knowledge asset by asset_id and content_hash. Returns typed data, applicability, limitations and evidence. Does not install or instantiate it; a release is not a verified project outcome."
+        description = "Read the exact signed released knowledge asset by asset_id and content_hash. Returns typed data, applicability, limitations and evidence. Does not install or instantiate it; a release is not a verified project outcome. installed=true means this exact revision is already served: rediscover it with next_tool instead of reinstalling."
     )]
     pub(super) async fn get_knowledge_asset_tool(
         &self,
@@ -10138,7 +10229,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
             so discovery stays progressive instead of flooding the agent with every jurisdiction pack. \
             Responses are bounded: only the top-ranked recipes inline their parameter schema, the \
             rest carry omitted_detail.retrieve; a section owned by another path kind is listed \
-            compactly under compact_sections with the call that returns its full entries."
+            compactly under compact_sections with the call that returns its full entries. corpus_release names the shared-corpus asset and revision an entry is served from; null means compiled into the app or authored in the project."
     )]
     pub(super) async fn discover_curated_paths_tool(
         &self,
@@ -10331,7 +10422,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
         description = "List all registered generation priors. Each entry includes id, label, \
             description, scope (as a JSON object with a 'kind' discriminant), license, and \
             source_version. Pass an optional scope_filter object with 'element_class' or \
-            'claim_path' keys to narrow the results; omit it to return all priors."
+            'claim_path' keys to narrow the results; omit it to return all priors. corpus_release names the shared-corpus asset and revision an entry is served from; null means compiled into the app or authored in the project."
     )]
     pub(super) async fn list_generation_priors_tool(
         &self,
@@ -11027,7 +11118,7 @@ reports the active frame. Returns the updated editing context. Call exit_group w
 
     #[tool(
         name = "search_corpus_knowledge",
-        description = "Search bundled/project and reviewed cloud reference passages by topic (scope=all by default). scope=shared explicitly asks for shared reference coverage only. Returns scope, provenance and lookup_source_passage arguments; cloud results pin an immutable revision. Grounding knowledge is not an executable recipe or structural certification. An empty verified result records a scoped local corpus gap; export requires host permission. Cloud unavailability means coverage is unknown, not absent. Local passages stay local and resolve without a content_hash."
+        description = "Search bundled/project and reviewed cloud reference passages by topic (scope=all by default). scope=shared explicitly asks for shared reference coverage only. Returns scope, provenance and lookup_source_passage arguments; cloud results pin an immutable revision. Grounding knowledge is not an executable recipe or structural certification. An empty verified result records a scoped local corpus gap; export requires host permission. Cloud unavailability means coverage is unknown, not absent. Released corpus passages are also found by their corpus asset id and report delivery=shared_corpus with corpus_release (asset id and revision) and pinned lookup arguments; other local passages resolve without a content_hash."
     )]
     pub(super) async fn search_corpus_knowledge_tool(
         &self,

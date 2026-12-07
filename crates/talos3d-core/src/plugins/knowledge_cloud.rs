@@ -64,6 +64,100 @@ struct InstalledAsset {
     /// Exact payload of a registry-kind asset, so withdrawal and replacement
     /// remove precisely what this revision contributed.
     owned_payload: Option<Value>,
+    /// False for a copy admitted under an evaluation scope (not a release).
+    released: bool,
+}
+
+/// The shared-corpus asset a registry entry the app serves was installed from.
+///
+/// Derived from the installed-asset ledger at read time, so it is the same for
+/// every registry kind and never persisted into project bytes. A served entry
+/// without one is compiled into the app or authored in the project.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "model-api", derive(schemars::JsonSchema))]
+pub struct CorpusRelease {
+    /// `shared_corpus` for a released revision, `evaluation_scope` for a copy
+    /// admitted only for candidate evaluation.
+    pub served_from: String,
+    /// Read the exact asset with `get_knowledge_asset(asset_id, content_hash)`.
+    #[serde(flatten)]
+    pub revision: crate::plugins::refinement::KnowledgeRevisionRef,
+}
+
+impl InstalledAsset {
+    fn release(&self, asset_id: &str) -> CorpusRelease {
+        CorpusRelease {
+            served_from: if self.released {
+                "shared_corpus"
+            } else {
+                "evaluation_scope"
+            }
+            .into(),
+            revision: crate::plugins::refinement::KnowledgeRevisionRef {
+                asset_id: asset_id.to_owned(),
+                asset_kind: self.kind.clone(),
+                content_hash: self.revision.clone(),
+            },
+        }
+    }
+}
+
+/// The corpus release `kind`/`runtime_id` is served from, if any.
+#[must_use]
+pub fn corpus_release(world: &World, kind: &str, runtime_id: &str) -> Option<CorpusRelease> {
+    let (asset_id, asset) = world
+        .get_resource::<InstalledAssets>()?
+        .by_runtime(kind, runtime_id)?;
+    Some(asset.release(asset_id))
+}
+
+/// The corpus release that executes recipe family `family_id`. The installed
+/// artifact runs in preference to a native descriptor with the same family.
+#[must_use]
+pub fn recipe_corpus_release(world: &World, family_id: &str) -> Option<CorpusRelease> {
+    let artifact = world
+        .get_resource::<crate::curation::RecipeArtifactRegistry>()?
+        .get_by_family(&crate::capability_registry::RecipeFamilyId(
+            family_id.to_owned(),
+        ))?;
+    corpus_release(world, "recipe.v1", &artifact.meta.id.0)
+}
+
+/// The installed revision of knowledge asset `asset_id`, if installed.
+#[must_use]
+pub fn installed_asset_revision<'a>(world: &'a World, asset_id: &str) -> Option<&'a str> {
+    world
+        .get_resource::<InstalledAssets>()?
+        .0
+        .get(asset_id)
+        .map(|asset| asset.revision.as_str())
+}
+
+/// Every installed corpus asset of `kind`, as `(runtime_id, release)`.
+pub fn corpus_releases_of(world: &World, kind: &str) -> Vec<(String, CorpusRelease)> {
+    world
+        .get_resource::<InstalledAssets>()
+        .into_iter()
+        .flat_map(|assets| assets.0.iter())
+        .filter(|(_, asset)| asset.kind == kind)
+        .map(|(id, asset)| (asset.runtime_id.clone(), asset.release(id)))
+        .collect()
+}
+
+/// A served registry entry that reports its corpus release.
+pub trait CorpusServed {
+    /// Entry identity and the slot its release is written to.
+    fn corpus_slot(&mut self) -> (&str, &mut Option<CorpusRelease>);
+    /// The release behind `runtime_id`.
+    fn lookup(world: &World, runtime_id: &str) -> Option<CorpusRelease>;
+}
+
+/// Fill every entry's corpus release from the installed-asset ledger.
+pub fn stamp_corpus_releases<T: CorpusServed>(world: &World, entries: &mut [T]) {
+    for entry in entries {
+        let (id, slot) = entry.corpus_slot();
+        *slot = T::lookup(world, id);
+    }
 }
 
 impl InstalledAssets {
@@ -496,19 +590,51 @@ pub async fn retrieve_scoped(
 pub fn required_tools(admitted: &AdmittedAsset) -> &[String] {
     &admitted.asset.required_tool_ids
 }
-pub fn inspect(admitted: &AdmittedAsset) -> Value {
-    json!({"asset":admitted.asset,"content_hash":admitted.revision,"delivery":"verified_dynamic_corpus","released":admitted.scope_sha256.is_none(),"next_tool":"install_knowledge_asset"})
+pub fn inspect(world: &World, admitted: &AdmittedAsset) -> Value {
+    let released = admitted.scope_sha256.is_none();
+    let installed = installed_asset_revision(world, &admitted.asset.id);
+    let current = installed == Some(admitted.revision.as_str());
+    let mut value = json!({"asset":admitted.asset,"content_hash":admitted.revision,
+        "delivery":"verified_dynamic_corpus","released":released,
+        "installed":current,"installed_revision":installed});
+    if current {
+        value["next_tool"] = json!(rediscovery_tool(&admitted.asset.kind));
+        value["next_step"] = json!("This exact revision is already installed and served; rediscover it through next_tool. Do not install it again.");
+    } else {
+        value["next_tool"] = json!("install_knowledge_asset");
+    }
+    if released {
+        value["release_note"] = json!("released=true is the release decision: this revision is live for every user. Limitations, rights and evidence are the submitter's statements from submission time; wording there about review before release describes the submission, not the current release state.");
+    }
+    value
+}
+
+/// The read tool that serves entries of an installed asset kind.
+fn rediscovery_tool(kind: &str) -> &'static str {
+    match kind {
+        "recipe.v1" => "select_recipe",
+        "element_class.v1" => "list_element_classes",
+        "generation_prior.v1" => "list_generation_priors",
+        "material.v1" => "list_materials",
+        "parametric_type.v1" => "parametric.list_types",
+        "definition_library.v1" => "definition_library_list",
+        "catalog.v1" => "list_catalog_providers",
+        "corpus_passage.v1" => "lookup_source_passage",
+        "constraint_rule.v1" => "get_capability_snapshot",
+        _ => "discover_curated_paths",
+    }
 }
 /// Record the exact admitted read response without installing the asset.
 pub fn inspect_observed(world: &mut World, admitted: AdmittedAsset) -> Value {
     world.init_resource::<evaluation::Observations>();
-    let value = inspect(&admitted);
+    let value = inspect(world, &admitted);
+    let installed = value["installed"] == true;
     evaluation::record(
         world,
         json!({"operation":"get_knowledge_asset","asset_id":admitted.asset.id,
         "asset_kind":admitted.asset.kind,"content_hash":admitted.revision,
         "response_sha256":hex::encode(Sha256::digest(serde_json::to_vec(&value).unwrap())),
-        "released":admitted.scope_sha256.is_none(),"installed":false}),
+        "released":admitted.scope_sha256.is_none(),"installed":installed}),
     );
     value
 }
@@ -1179,6 +1305,7 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
             runtime_id: runtime_id.clone(),
             catalog_contract,
             owned_payload,
+            released: admitted.scope_sha256.is_none(),
         },
     );
     Ok(
@@ -1588,6 +1715,173 @@ mod tests {
             },
         }
     }
+    /// An MCP-only agent can tell which served registry entries are the
+    /// shared-corpus copy, with the exact revision, across tools and kinds; and
+    /// released passages are found by search and pinned to their revision.
+    #[test]
+    fn served_entries_report_their_corpus_release_and_search_finds_released_passages() {
+        use crate::capability_registry::{
+            CapabilityRegistry, ElementClassDescriptor, ElementClassId,
+        };
+        use crate::plugins::model_api as api;
+        let mut world = World::new();
+        world.init_resource::<evaluation::Observations>();
+        world.init_resource::<CapabilityRegistry>();
+        world.init_resource::<crate::plugins::materials::MaterialRegistry>();
+        world.init_resource::<crate::plugins::materials::TextureRegistry>();
+        world
+            .resource_mut::<CapabilityRegistry>()
+            .register_element_class(ElementClassDescriptor {
+                id: ElementClassId("compiled.class".into()),
+                label: "Compiled".into(),
+                description: String::new(),
+                semantic_roles: vec![],
+                class_min_obligations: Default::default(),
+                class_min_promotion_critical_paths: Default::default(),
+                parameter_schema: json!({}),
+            });
+        let mut put = |kind: &str, id: &str, payload: Value, revision: &str| {
+            let mut admitted = passage(revision);
+            admitted.asset.kind = kind.into();
+            admitted.asset.id = id.into();
+            admitted.asset.path_kind = talos3d_knowledge_protocol::portable_path_kind(kind)
+                .unwrap()
+                .into();
+            admitted.asset.payload = payload;
+            install(&mut world, admitted.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            admitted
+        };
+        put(
+            "element_class.v1",
+            "corpus.class",
+            json!({"id":"corpus.class","label":"Corpus",
+            "description":"d","semantic_roles":[],"class_min_obligations":{},
+            "class_min_promotion_critical_paths":{},"parameter_schema":{"type":"object"}}),
+            "class-r1",
+        );
+        put(
+            "material.v1",
+            "corpus.material",
+            serde_json::to_value(crate::plugins::materials::MaterialDef {
+                id: "corpus.material".into(),
+                name: "Corpus".into(),
+                ..crate::plugins::materials::MaterialDef::default()
+            })
+            .unwrap(),
+            "material-r1",
+        );
+        put(
+            "constraint_rule.v1",
+            "corpus.rule",
+            json!({"id":"corpus.rule","label":"Rule",
+            "element_class":"corpus.class","parameter_path":"/height",
+            "requirement":{"comparator":"gte","value":2.0},"unit":"m","from_state":"Schematic",
+            "severity":"Warning","message":"Too low","rationale":"synthetic","citation":"synthetic/1"}),
+            "rule-r1",
+        );
+        let legacy = "SYN_8:22_riser_max";
+        let passage_id =
+            talos3d_knowledge_protocol::identity::qualified_asset_id("corpus_passage.v1", legacy);
+        let released_passage = put(
+            "corpus_passage.v1",
+            &passage_id,
+            json!({"passage_ref":legacy,
+            "text":"The rise of stair treads in dwellings shall be at most 200 mm.",
+            "citation":"Synthetic code 8:22","license":"cc0"}),
+            "passage-r1",
+        );
+
+        let shared = |release: &Option<CorpusRelease>| {
+            release
+                .as_ref()
+                .map(|r| (r.served_from.clone(), r.revision.content_hash.clone()))
+        };
+        let classes = api::handle_list_element_classes(&world);
+        let class = |id: &str| classes.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(
+            shared(&class("corpus.class").corpus_release),
+            Some(("shared_corpus".into(), "class-r1".into()))
+        );
+        assert_eq!(class("compiled.class").corpus_release, None);
+        let materials = api::handle_list_materials(&world);
+        let material = materials
+            .iter()
+            .find(|m| m.id == "corpus.material")
+            .unwrap();
+        assert_eq!(
+            material.corpus_release.as_ref().unwrap().revision.asset_id,
+            "corpus.material"
+        );
+        let snapshot = api::handle_get_capability_snapshot(&world, true);
+        let revisions = &snapshot.computed.corpus_revisions;
+        assert_eq!(revisions["constraint_ids"]["corpus.rule"], "rule-r1");
+        assert_eq!(revisions["element_class_ids"]["corpus.class"], "class-r1");
+        assert!(!revisions["element_class_ids"].contains_key("compiled.class"));
+        assert_eq!(revisions["material_ids"]["corpus.material"], "material-r1");
+        assert_eq!(
+            snapshot.summary.material_count,
+            snapshot.computed.material_ids.len()
+        );
+        assert!(snapshot.summary.material_count >= 1);
+
+        // Released passages: by corpus asset id, runtime id and natural terms.
+        for query in [passage_id.as_str(), legacy, "stair tread", "riser"] {
+            let found = api::handle_search_local_corpus_passages(&world, query);
+            let hit = found["passages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["passage_ref"] == legacy)
+                .unwrap_or_else(|| panic!("{query}: {found}"));
+            assert_eq!(hit["delivery"], "shared_corpus", "{query}");
+            assert_eq!(hit["corpus_release"]["content_hash"], "passage-r1");
+            assert_eq!(
+                hit["arguments"],
+                json!({"passage_ref":passage_id,"content_hash":"passage-r1"})
+            );
+        }
+        assert!(
+            api::handle_search_local_corpus_passages(&world, "invoice")["passages"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        // An installed revision is not offered for installation again.
+        let read = inspect(&world, &released_passage);
+        assert_eq!(
+            (read["installed"].clone(), read["next_tool"].clone()),
+            (json!(true), json!("lookup_source_passage"))
+        );
+        assert!(read["release_note"].is_string());
+        let mut newer = released_passage.clone();
+        newer.revision = "passage-r2".into();
+        let read = inspect(&world, &newer);
+        assert_eq!(
+            (
+                read["installed"].clone(),
+                read["next_tool"].clone(),
+                read["installed_revision"].clone()
+            ),
+            (
+                json!(false),
+                json!("install_knowledge_asset"),
+                json!("passage-r1")
+            )
+        );
+
+        // A copy admitted for candidate evaluation is not a shared release.
+        let mut scoped = passage("scoped-r1");
+        scoped.scope_sha256 = Some("e".repeat(64));
+        install(&mut world, scoped).unwrap();
+        assert_eq!(
+            corpus_release(&world, "corpus_passage.v1", "test.dynamic.passage")
+                .unwrap()
+                .served_from,
+            "evaluation_scope"
+        );
+    }
+
     /// A passage whose legacy id the asset id grammar cannot hold is carried
     /// under a kind-qualified asset id and still resolves by its legacy id.
     #[test]
@@ -2429,7 +2723,7 @@ mod tests {
         });
         let discovered = reconcile(&mut world, &index);
         let inspected = inspect_observed(&mut world, admitted.clone());
-        assert_eq!(inspected, inspect(&admitted));
+        assert_eq!(inspected, inspect(&world, &admitted));
         assert!(world.get_resource::<InstalledAssets>().is_none());
         let log = evaluation::snapshot(&world);
         assert_eq!(log["records"].as_array().unwrap().len(), 3);

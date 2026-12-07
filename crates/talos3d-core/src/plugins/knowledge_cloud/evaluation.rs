@@ -375,6 +375,7 @@ mod tests {
                 runtime_id: "test".into(),
                 catalog_contract: None,
                 owned_payload: None,
+                released: true,
             },
         );
         asset_execution(

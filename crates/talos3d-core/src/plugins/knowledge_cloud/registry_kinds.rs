@@ -773,8 +773,9 @@ impl RegistryKind for CuratedManifestKind {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        check_candidate, installed_revision, legacy_get, legacy_list, payload_schema, reconcile,
-        AdmittedAsset, Asset, CandidateCheck, Index, LegacyRequest, SCHEMA,
+        check_candidate, corpus_release, installed_revision, legacy_get, legacy_list,
+        payload_schema, reconcile, AdmittedAsset, Asset, CandidateCheck, Index, LegacyRequest,
+        SCHEMA,
     };
     use super::*;
     use crate::capability_registry::{
@@ -1053,6 +1054,7 @@ mod tests {
             // The compiled entry is a portable migration candidate.
             (f.register)(&mut world, f.compiled.clone());
             assert_eq!((f.observe)(&world).as_deref(), Some("compiled"));
+            assert!(corpus_release(&world, f.kind, f.id).is_none(), "{}", f.kind);
             let item = listed(&world, f.kind, f.id)
                 .unwrap_or_else(|| panic!("{} not in legacy inventory", f.kind));
             assert_eq!(item["portable"], true, "{}", f.kind);
@@ -1089,6 +1091,17 @@ mod tests {
                 "{}",
                 f.kind
             );
+            // Every served entry of every kind reports the release it comes from.
+            let release = corpus_release(&world, f.kind, f.id).expect("corpus release");
+            assert_eq!(
+                (
+                    release.served_from.as_str(),
+                    release.revision.content_hash.as_str()
+                ),
+                ("shared_corpus", "rev-1"),
+                "{}",
+                f.kind
+            );
             assert!(listed(&world, f.kind, f.id).is_none(), "{}", f.kind);
 
             // An invalid replacement preserves the previous revision.
@@ -1101,6 +1114,7 @@ mod tests {
             withdrawn(&mut world, f.id);
             assert_eq!((f.observe)(&world), None, "{}", f.kind);
             assert!(installed_revision(&world, f.kind, f.id).is_none());
+            assert!(corpus_release(&world, f.kind, f.id).is_none(), "{}", f.kind);
         }
     }
 

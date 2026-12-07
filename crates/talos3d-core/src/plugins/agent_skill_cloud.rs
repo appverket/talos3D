@@ -47,7 +47,7 @@ pub struct SkillIndex {
 }
 // Request-time lexical retrieval, not a claim that a reference answers the
 // whole question. Supplements can use different wording from the first repair.
-fn query_terms(text: &str) -> std::collections::BTreeSet<String> {
+pub(crate) fn query_terms(text: &str) -> std::collections::BTreeSet<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|word| {
             !word.is_empty()
@@ -83,6 +83,24 @@ fn query_terms(text: &str) -> std::collections::BTreeSet<String> {
         })
         .collect()
 }
+/// Relevance of lowercase `text` to lowercase `query` (with its
+/// [`query_terms`]): `(whole query contained, terms matched)`, or `None` when
+/// not relevant. Shared by skill and passage retrieval.
+pub(crate) fn lexical_relevance(
+    query: &str,
+    terms: &std::collections::BTreeSet<String>,
+    text: &str,
+) -> Option<(bool, usize)> {
+    let exact = text.contains(query);
+    let matched = terms.intersection(&query_terms(text)).count();
+    // Partial-reference discovery must tolerate extra question modifiers.
+    // Require half the terms up to four strong matches, and at least
+    // two for multi-term queries. Retrieval is not coverage approval.
+    let relevant =
+        !terms.is_empty() && matched >= terms.len().div_ceil(2).min(4).max(terms.len().min(2));
+    (exact || relevant).then_some((exact, matched))
+}
+
 impl SkillIndex {
     pub fn filter(&self, search: &AgentSkillSearch) -> Vec<AgentSkillSummary> {
         let query = search.query.as_deref().unwrap_or_default().to_lowercase();
@@ -105,18 +123,10 @@ impl SkillIndex {
                 skill.task_tags.join(" ")
             )
             .to_lowercase();
-            let exact = text.contains(&query);
-            let words = query_terms(&text);
-            let matched = terms.intersection(&words).count();
-            // Partial-reference discovery must tolerate extra question modifiers.
-            // Require half the terms up to four strong matches, and at least
-            // two for multi-term queries. Retrieval is not coverage approval.
-            let relevant = !terms.is_empty()
-                && matched >= terms.len().div_ceil(2).min(4).max(terms.len().min(2));
-            if exact || relevant {
+            if let Some(rank) = lexical_relevance(&query, &terms, &text) {
                 let mut summary = skill.clone();
                 summary.source_path = Some(format!("cloud:{}", entry.content_hash));
-                hits.push(((exact, matched), summary));
+                hits.push((rank, summary));
             }
         }
         hits.sort_by(|a, b| b.0.cmp(&a.0));

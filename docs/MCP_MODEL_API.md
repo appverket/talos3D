@@ -2458,5 +2458,29 @@ manifest tombstone of its exact revision leaves the library. Re-delivery of the
 same revision changes nothing. Provenance persists beside the verified corpus
 cache on desktop and in browser storage on the web.
 
+## Which registry entries come from the shared corpus
+
+Every registry entry installed from a released corpus asset reports where it
+comes from, so an MCP-only agent can verify that the served entry is the
+shared-corpus copy. `list_element_classes`, `list_materials`,
+`list_generation_priors`, `list_recipe_families`, `select_recipe`,
+`parametric.list_types` and every `discover_curated_paths` path kind carry
+`corpus_release` on each entry: `served_from` (`shared_corpus`, or
+`evaluation_scope` for a copy admitted only for candidate evaluation),
+`asset_id`, `asset_kind` and the installed `content_hash`. `null` means the
+entry is compiled into the app or authored in the project. A recipe reports the
+corpus artifact that executes its family. `get_capability_snapshot` maps each
+listed id served from the corpus to its revision under
+`computed.corpus_revisions`, keyed by the id field (for example
+`constraint_ids`). Pass both values to `get_knowledge_asset`; it reports
+`installed: true` for an already-installed revision and names the read tool to
+use instead of `install_knowledge_asset`.
+
+`search_corpus_knowledge` finds released `corpus_passage.v1` passages by their
+corpus asset id, their runtime passage id, citation, source version and stemmed
+text terms. Such hits report `delivery: shared_corpus` with `corpus_release`
+and pinned `lookup_source_passage` arguments (`passage_ref` = asset id,
+`content_hash`).
+
 A future approve-before-adding step plugs in through
 `curator_library::ReleasedLibraryAdmissionPolicy`; only `AutoAdmit` exists.

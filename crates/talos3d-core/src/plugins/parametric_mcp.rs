@@ -54,6 +54,10 @@ pub struct ParametricTypeInfo {
     pub how_to_use: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_contract: Option<ParametricPlacementContract>,
+    /// The shared-corpus release this entry is served from; null when it is
+    /// compiled into the app or authored in the project.
+    #[serde(default)]
+    pub corpus_release: Option<crate::plugins::knowledge_cloud::CorpusRelease>,
 }
 
 /// Read a single registered definition as portable data without creating a model
@@ -92,6 +96,7 @@ pub(crate) fn type_info(
 ) -> ParametricTypeInfo {
     let executable = definition.representation.is_some();
     ParametricTypeInfo {
+        corpus_release: None,
         id: definition.id.clone(),
         label: definition.label.clone(),
         executable,
@@ -247,13 +252,16 @@ pub fn world_list_types(world: &mut World) -> Vec<ParametricTypeInfo> {
     let Some(reg) = world.get_resource::<ParametricRegistry>() else {
         return Vec::new();
     };
-    reg.list_public()
+    let mut types: Vec<_> = reg
+        .list_public()
         .into_iter()
         .filter_map(|(id, _)| {
             reg.get(&id)
                 .map(|definition| type_info(definition, reg.placement_contract(&id)))
         })
-        .collect()
+        .collect();
+    crate::plugins::knowledge_cloud::stamp_corpus_releases(world, &mut types);
+    types
 }
 
 pub fn world_create(

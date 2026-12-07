@@ -1529,14 +1529,50 @@ fn handle_clip_plane_toggle(
 
 // --- Material Handlers ---
 
+/// Response entries report the corpus release their registry entry comes from.
 #[cfg(feature = "model-api")]
-fn handle_list_materials(world: &World) -> Vec<MaterialInfo> {
+mod corpus_served {
+    use super::*;
+    use crate::plugins::knowledge_cloud::{
+        corpus_release, recipe_corpus_release, CorpusRelease, CorpusServed,
+    };
+    macro_rules! corpus_served {
+        ($($ty:ty => $id:ident, $lookup:expr);* $(;)?) => {$(
+            impl CorpusServed for $ty {
+                fn corpus_slot(&mut self) -> (&str, &mut Option<CorpusRelease>) {
+                    (&self.$id, &mut self.corpus_release)
+                }
+                fn lookup(world: &World, id: &str) -> Option<CorpusRelease> {
+                    ($lookup)(world, id)
+                }
+            }
+        )*};
+    }
+    fn of(kind: &'static str) -> impl Fn(&World, &str) -> Option<CorpusRelease> {
+        move |world, id| corpus_release(world, kind, id)
+    }
+    corpus_served! {
+        MaterialInfo => id, of("material.v1");
+        ElementClassInfo => id, of("element_class.v1");
+        GenerationPriorInfo => id, of("generation_prior.v1");
+        CuratedAssetPathInfo => asset_id, of("curated_manifest.v1");
+        DefinitionPathInfo => library_id, of("definition_library.v1");
+        crate::plugins::parametric_mcp::ParametricTypeInfo => id, of("parametric_type.v1");
+        RecipeFamilyInfo => id, recipe_corpus_release;
+        RecipeRankingInfo => id, recipe_corpus_release;
+    }
+}
+
+#[cfg(feature = "model-api")]
+pub(crate) fn handle_list_materials(world: &World) -> Vec<MaterialInfo> {
     let texture_registry = world.resource::<TextureRegistry>();
-    world
+    let mut materials = world
         .resource::<MaterialRegistry>()
         .all()
         .map(|def| MaterialInfo::summary(def, texture_registry))
-        .collect()
+        .collect::<Vec<_>>();
+    crate::plugins::knowledge_cloud::stamp_corpus_releases(world, &mut materials);
+    materials
 }
 
 #[cfg(feature = "model-api")]
@@ -1546,6 +1582,13 @@ fn handle_get_material(world: &World, id: &str) -> Result<MaterialInfo, String> 
         .resource::<MaterialRegistry>()
         .get(id)
         .map(|def| MaterialInfo::from_def(def, texture_registry))
+        .map(|mut info| {
+            crate::plugins::knowledge_cloud::stamp_corpus_releases(
+                world,
+                std::slice::from_mut(&mut info),
+            );
+            info
+        })
         .ok_or_else(|| format!("Material '{id}' not found"))
 }
 
@@ -14081,8 +14124,16 @@ fn handle_explain_finding(_world: &World, finding_id: String) -> ApiResult<serde
 // Descriptor discovery handlers (PP71)
 // ---------------------------------------------------------------------------
 
+/// [`handle_list_element_classes_unstamped`] with every entry's corpus release filled in.
 #[cfg(feature = "model-api")]
 pub fn handle_list_element_classes(world: &World) -> Vec<ElementClassInfo> {
+    let mut classes = handle_list_element_classes_unstamped(world);
+    crate::plugins::knowledge_cloud::stamp_corpus_releases(world, &mut classes);
+    classes
+}
+
+#[cfg(feature = "model-api")]
+fn handle_list_element_classes_unstamped(world: &World) -> Vec<ElementClassInfo> {
     use crate::capability_registry::CapabilityRegistry;
     use crate::plugins::refinement::RefinementState;
     let Some(registry) = world.get_resource::<CapabilityRegistry>() else {
@@ -14132,6 +14183,7 @@ pub fn handle_list_element_classes(world: &World) -> Vec<ElementClassInfo> {
                 });
             }
             ElementClassInfo {
+                corpus_release: None,
                 id: d.id.0.clone(),
                 label: d.label.clone(),
                 description: d.description.clone(),
@@ -14334,6 +14386,10 @@ pub fn handle_get_capability_snapshot_for_task(
                 .map(|spec| spec.meta.id.as_str().to_string())
                 .collect::<Vec<_>>()
         })
+        .unwrap_or_default();
+    let material_ids = world
+        .get_resource::<crate::plugins::materials::MaterialRegistry>()
+        .map(|registry| registry.all().map(|def| def.id.clone()).collect::<Vec<_>>())
         .unwrap_or_default();
     let agent_skill_ids = world
         .get_resource::<AgentSkillRegistry>()
@@ -14559,7 +14615,11 @@ pub fn handle_get_capability_snapshot_for_task(
         source_count: source_ids.len(),
         curated_manifest_count: curated_manifest_ids.len(),
         material_spec_count: material_spec_ids.len(),
+        material_count: material_ids.len(),
         agent_skill_count: agent_skill_ids.len(),
+        // Released reference records live only in the cloud skill index; the
+        // serving tool adds them (see `get_capability_snapshot_tool`).
+        agent_skill_reference_record_count: 0,
         no_curated_path_count,
     };
 
@@ -14576,7 +14636,9 @@ pub fn handle_get_capability_snapshot_for_task(
         source_ids: take_ids(source_ids),
         curated_manifest_ids: take_ids(curated_manifest_ids),
         material_spec_ids: take_ids(material_spec_ids),
+        material_ids: take_ids(material_ids),
         agent_skill_ids: take_ids(agent_skill_ids),
+        corpus_revisions: Default::default(),
         maturity_flags: vec![
             "computed:registry_counts".into(),
             "computed:no_curated_path_summaries".into(),
@@ -14585,6 +14647,8 @@ pub fn handle_get_capability_snapshot_for_task(
         ],
     };
 
+    let mut computed = computed;
+    computed.corpus_revisions = snapshot_corpus_revisions(world, &computed);
     let mut snapshot = CapabilitySnapshotInfo {
         snapshot_version: 1,
         expanded,
@@ -14622,16 +14686,83 @@ pub fn handle_get_capability_snapshot_for_task(
         if snapshot.estimated_json_bytes != previous_estimate {
             continue;
         }
-        if snapshot.expanded
-            || snapshot.estimated_json_bytes <= snapshot.size_budget_bytes
-            || snapshot.no_curated_paths.is_empty()
-        {
+        if snapshot.expanded || snapshot.estimated_json_bytes <= snapshot.size_budget_bytes {
             break;
+        }
+        if snapshot.no_curated_paths.is_empty() {
+            // Provenance is still one expanded call away; say so once.
+            if snapshot.computed.corpus_revisions.is_empty() {
+                break;
+            }
+            snapshot.computed.corpus_revisions.clear();
+            snapshot
+                .computed
+                .maturity_flags
+                .push("truncated:corpus_revisions(read expanded=true)".into());
+            snapshot.estimated_json_bytes = 0;
+            continue;
         }
         snapshot.no_curated_paths.pop();
         snapshot.estimated_json_bytes = 0;
     }
     snapshot
+}
+
+/// Corpus revisions behind the ids a snapshot lists, keyed by id field.
+#[cfg(feature = "model-api")]
+fn snapshot_corpus_revisions(
+    world: &World,
+    computed: &CapabilitySnapshotComputed,
+) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> {
+    use crate::plugins::knowledge_cloud::{corpus_release, recipe_corpus_release, CorpusRelease};
+    let of = |kind: &'static str| move |world: &World, id: &str| corpus_release(world, kind, id);
+    let groups: [(
+        &str,
+        &[String],
+        &dyn Fn(&World, &str) -> Option<CorpusRelease>,
+    ); 7] = [
+        (
+            "element_class_ids",
+            &computed.element_class_ids,
+            &of("element_class.v1"),
+        ),
+        (
+            "recipe_family_ids",
+            &computed.recipe_family_ids,
+            &recipe_corpus_release,
+        ),
+        (
+            "parametric_type_ids",
+            &computed.parametric_type_ids,
+            &of("parametric_type.v1"),
+        ),
+        (
+            "catalog_provider_ids",
+            &computed.catalog_provider_ids,
+            &of("catalog.v1"),
+        ),
+        (
+            "generation_prior_ids",
+            &computed.generation_prior_ids,
+            &of("generation_prior.v1"),
+        ),
+        (
+            "constraint_ids",
+            &computed.constraint_ids,
+            &of("constraint_rule.v1"),
+        ),
+        ("material_ids", &computed.material_ids, &of("material.v1")),
+    ];
+    groups
+        .into_iter()
+        .filter_map(|(field, ids, lookup)| {
+            let served: std::collections::BTreeMap<_, _> = ids
+                .iter()
+                .filter_map(|id| Some((id.clone(), lookup(world, id)?.revision.content_hash)))
+                .collect();
+            (!served.is_empty()).then(|| (field.to_string(), served))
+        })
+        .collect()
 }
 
 /// Canonical `next_tools` steering list for the capability snapshot. The
@@ -14755,8 +14886,24 @@ pub fn handle_list_recipe_families(
     handle_list_recipe_families_with_options(world, element_class, false)
 }
 
+/// [`handle_list_recipe_families_with_options_unstamped`] with every entry's corpus release filled in.
 #[cfg(feature = "model-api")]
 pub fn handle_list_recipe_families_with_options(
+    world: &World,
+    element_class: Option<String>,
+    include_session_drafts: bool,
+) -> Vec<RecipeFamilyInfo> {
+    let mut families = handle_list_recipe_families_with_options_unstamped(
+        world,
+        element_class,
+        include_session_drafts,
+    );
+    crate::plugins::knowledge_cloud::stamp_corpus_releases(world, &mut families);
+    families
+}
+
+#[cfg(feature = "model-api")]
+fn handle_list_recipe_families_with_options_unstamped(
     world: &World,
     element_class: Option<String>,
     include_session_drafts: bool,
@@ -14791,6 +14938,7 @@ pub fn handle_list_recipe_families_with_options(
             descriptors
                 .into_iter()
                 .map(|d| RecipeFamilyInfo {
+                    corpus_release: None,
                     id: d.id.0.clone(),
                     target_class: d.target_class.0.clone(),
                     label: d.label.clone(),
@@ -14849,6 +14997,7 @@ pub fn handle_list_recipe_families_with_options(
                 None => params_from_schema(&artifact.parameter_schema, None),
             };
             families.push(RecipeFamilyInfo {
+                corpus_release: None,
                 id: family_id,
                 target_class: artifact.target_class.clone(),
                 label: artifact
@@ -14891,6 +15040,7 @@ pub fn handle_list_recipe_families_with_options(
             families.extend(drafts.into_iter().map(|draft| {
                 let executable = recipe_draft_has_materialization_path(&draft);
                 RecipeFamilyInfo {
+                    corpus_release: None,
                     id: draft.id,
                     target_class: draft.target_class,
                     label: draft.label,
@@ -15194,8 +15344,20 @@ fn recipe_query_relevance_boost(id: &str, label: &str, query_terms: &[String]) -
     (matches * 0.15).min(0.75)
 }
 
+/// [`handle_select_recipe_unstamped`] with every entry's corpus release filled in.
 #[cfg(feature = "model-api")]
 pub fn handle_select_recipe(
+    world: &World,
+    element_class: String,
+    context: serde_json::Value,
+) -> ApiResult<Vec<RecipeRankingInfo>> {
+    let mut rankings = handle_select_recipe_unstamped(world, element_class, context)?;
+    crate::plugins::knowledge_cloud::stamp_corpus_releases(world, &mut rankings);
+    Ok(rankings)
+}
+
+#[cfg(feature = "model-api")]
+fn handle_select_recipe_unstamped(
     world: &World,
     element_class: String,
     context: serde_json::Value,
@@ -15298,6 +15460,7 @@ pub fn handle_select_recipe(
                     let hint_target_state =
                         instantiate_hint_target_state(target_state, &d.supported_refinement_levels);
                     Some(RecipeRankingInfo {
+                        corpus_release: None,
                         omitted_detail: None,
                         how_to_instantiate: instantiate_hint(
                             &d.id.0,
@@ -15367,7 +15530,7 @@ pub fn handle_select_recipe(
                         if !exact_target_state {
                             weight *= 0.45;
                         }
-                        RecipeRankingInfo {
+                        RecipeRankingInfo { corpus_release: None,
                             omitted_detail: None,
                             how_to_instantiate,
                             id: draft.id,
@@ -15481,6 +15644,7 @@ pub fn handle_select_recipe(
                 );
 
                 viable.push(RecipeRankingInfo {
+                    corpus_release: None,
                     omitted_detail: None,
                     how_to_instantiate: instantiate_hint(
                         &family_id,
@@ -15570,8 +15734,23 @@ fn parametric_class_token_match(class: &str, id: &str, label: &str) -> bool {
         .any(|tok| id_l.contains(&tok) || label_l.contains(&tok))
 }
 
+/// [`handle_discover_curated_paths_unstamped`] with every entry's corpus release filled in.
 #[cfg(feature = "model-api")]
 pub fn handle_discover_curated_paths(
+    world: &World,
+    request: CuratedPathDiscoveryRequest,
+) -> ApiResult<CuratedPathDiscoveryInfo> {
+    let mut info = handle_discover_curated_paths_unstamped(world, request)?;
+    crate::plugins::knowledge_cloud::stamp_corpus_releases(world, &mut info.recipe_rankings);
+    crate::plugins::knowledge_cloud::stamp_corpus_releases(world, &mut info.parametric_types);
+    crate::plugins::knowledge_cloud::stamp_corpus_releases(world, &mut info.definition_assets);
+    crate::plugins::knowledge_cloud::stamp_corpus_releases(world, &mut info.curated_assets);
+    crate::plugins::knowledge_cloud::stamp_corpus_releases(world, &mut info.generation_priors);
+    Ok(info)
+}
+
+#[cfg(feature = "model-api")]
+fn handle_discover_curated_paths_unstamped(
     world: &World,
     request: CuratedPathDiscoveryRequest,
 ) -> ApiResult<CuratedPathDiscoveryInfo> {
@@ -15818,7 +15997,7 @@ pub fn handle_discover_curated_paths(
                                     }
                                 ),
                             };
-                            assets.push(DefinitionPathInfo {
+                            assets.push(DefinitionPathInfo { corpus_release: None,
                                 library_id: library.id.to_string(),
                                 library_name: library.name.clone(),
                                 definition_id: definition.id.to_string(),
@@ -15852,6 +16031,7 @@ pub fn handle_discover_curated_paths(
                         .generation_prior_descriptors(class_id.as_ref())
                         .into_iter()
                         .map(|prior| GenerationPriorInfo {
+                            corpus_release: None,
                             id: prior.id.0.clone(),
                             label: prior.label.clone(),
                             description: prior.description.clone(),
@@ -16155,7 +16335,7 @@ fn discover_matching_curated_assets<'a>(
                 )
             })
         })
-        .map(|manifest| CuratedAssetPathInfo {
+        .map(|manifest| CuratedAssetPathInfo { corpus_release: None,
             asset_id: manifest.meta.id.as_str().to_string(),
             manifest_kind: manifest.manifest_kind.as_str().to_string(),
             jurisdiction: manifest
@@ -19105,8 +19285,19 @@ pub fn handle_catalog_query(
 ///
 /// `scope_filter` may carry keys `element_class` (string) and/or `claim_path`
 /// (string). If absent or empty, all priors are returned.
+/// [`handle_list_generation_priors_unstamped`] with every entry's corpus release filled in.
 #[cfg(feature = "model-api")]
 pub fn handle_list_generation_priors(
+    world: &World,
+    scope_filter: Option<serde_json::Value>,
+) -> Vec<GenerationPriorInfo> {
+    let mut priors = handle_list_generation_priors_unstamped(world, scope_filter);
+    crate::plugins::knowledge_cloud::stamp_corpus_releases(world, &mut priors);
+    priors
+}
+
+#[cfg(feature = "model-api")]
+fn handle_list_generation_priors_unstamped(
     world: &World,
     scope_filter: Option<serde_json::Value>,
 ) -> Vec<GenerationPriorInfo> {
@@ -19127,6 +19318,7 @@ pub fn handle_list_generation_priors(
         .generation_prior_descriptors(element_class_filter.as_ref())
         .into_iter()
         .map(|d| GenerationPriorInfo {
+            corpus_release: None,
             id: d.id.0.clone(),
             label: d.label.clone(),
             description: d.description.clone(),
@@ -19206,45 +19398,74 @@ pub fn handle_request_corpus_expansion(
 /// Search existing bundled/project grounding without uploading its contents.
 /// Work is linear in reference text only when explicitly queried, never per frame.
 #[cfg(feature = "model-api")]
-fn handle_search_local_corpus_passages(world: &World, query: &str) -> serde_json::Value {
+pub(crate) fn handle_search_local_corpus_passages(world: &World, query: &str) -> serde_json::Value {
+    use crate::plugins::agent_skill_cloud::{lexical_relevance, query_terms};
     let query = query.trim().to_lowercase();
-    let terms: Vec<_> = query
+    let raw_terms: Vec<_> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|t| !t.is_empty())
         .collect();
-    if terms.is_empty() {
+    if raw_terms.is_empty() {
         return serde_json::json!({"passages":[],"guidance_cards":[],"truncated":false});
     }
-    let guidance_cards = search_guidance_cards(world, &terms);
+    let guidance_cards = search_guidance_cards(world, &raw_terms);
+    let terms = query_terms(&query);
+    // Released passages are found by their corpus asset id as well as their
+    // runtime id, and pinned to the installed revision.
+    let releases: std::collections::BTreeMap<_, _> =
+        crate::plugins::knowledge_cloud::corpus_releases_of(world, "corpus_passage.v1")
+            .into_iter()
+            .collect();
     let mut hits = Vec::new();
     if let Some(registry) =
         world.get_resource::<crate::plugins::corpus_gap::CorpusPassageRegistry>()
     {
         for (id, entry) in registry.iter() {
-            let pack = entry
-                .persisted
-                .as_ref()
+            let persisted = entry.persisted.as_ref();
+            let pack = persisted
                 .and_then(|p| p.meta.as_ref())
                 .and_then(|meta| meta.pack_membership.as_ref())
                 .map(|p| p.pack_id.0.as_str())
                 .unwrap_or_default();
-            let searchable =
-                format!("{id} {pack} {} {}", entry.text, entry.provenance.source).to_lowercase();
-            let words: std::collections::BTreeSet<_> = searchable
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|t| !t.is_empty())
-                .collect();
-            if terms.iter().all(|term| words.contains(term)) {
-                hits.push(serde_json::json!({"passage_ref":id,"citation":entry.provenance.source,
-                    "scope":crate::plugins::knowledge_assets::scope_as_str(entry.scope),
-                    "trust":format!("{:?}",entry.trust).to_ascii_lowercase(),"delivery":"local_registry",
-                    "executable":false,"next_tool":"lookup_source_passage","arguments":{"passage_ref":id}}));
+            let release = releases
+                .get(id)
+                .filter(|_| entry.scope == crate::curation::Scope::Shipped);
+            let searchable = format!(
+                "{id} {} {pack} {} {} {} {}",
+                release.map_or("", |r| r.revision.asset_id.as_str()),
+                entry.text,
+                entry.provenance.source,
+                persisted
+                    .and_then(|p| p.source_version.as_deref())
+                    .unwrap_or_default(),
+                persisted
+                    .and_then(|p| p.jurisdiction.as_deref())
+                    .unwrap_or_default(),
+            )
+            .to_lowercase();
+            let Some(rank) = lexical_relevance(&query, &terms, &searchable) else {
+                continue;
+            };
+            let mut hit = serde_json::json!({"passage_ref":id,"citation":entry.provenance.source,
+                "scope":crate::plugins::knowledge_assets::scope_as_str(entry.scope),
+                "trust":format!("{:?}",entry.trust).to_ascii_lowercase(),"delivery":"local_registry",
+                "matched_terms":rank.1,"query_terms":terms.len(),
+                "executable":false,"next_tool":"lookup_source_passage","arguments":{"passage_ref":id}});
+            if let Some(release) = release {
+                hit["delivery"] = "shared_corpus".into();
+                hit["corpus_release"] = serde_json::to_value(release).unwrap_or_default();
+                hit["arguments"] = serde_json::json!({"passage_ref":release.revision.asset_id,
+                    "content_hash":release.revision.content_hash});
             }
+            hits.push((rank, hit));
         }
     }
-    hits.sort_by(|a, b| a["passage_ref"].as_str().cmp(&b["passage_ref"].as_str()));
+    hits.sort_by(|(a, x), (b, y)| {
+        b.cmp(a)
+            .then_with(|| x["passage_ref"].as_str().cmp(&y["passage_ref"].as_str()))
+    });
     let truncated = hits.len() > 32;
-    hits.truncate(32);
+    let hits: Vec<_> = hits.into_iter().take(32).map(|(_, hit)| hit).collect();
     serde_json::json!({"passages":hits,"guidance_cards":guidance_cards,"truncated":truncated})
 }
 
