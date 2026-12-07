@@ -57,6 +57,7 @@ impl ModelApiAuthentication {
         }
     }
 
+    #[cfg(feature = "model-api-dev-hooks")]
     pub(super) fn from_configured_token(pairing_code: String) -> Result<Self, String> {
         if pairing_code.len() < 32 {
             return Err("TALOS3D_MODEL_API_TOKEN must contain at least 32 characters".to_string());

@@ -70,6 +70,9 @@ jobs:
       - run: cargo check --locked -p talos3d-core-app --features model-api
       - run: cargo check --locked -p talos3d-core-app --no-default-features --features native
       - run: cargo test --locked --workspace --features talos3d-core-app/model-api,talos3d-terrain/model-api
+      # Commercial builds carry model-api without the developer hooks; prove the
+      # hooks are compiled out and the boundary tests run in that configuration.
+      - run: cargo test --locked -p talos3d-core --lib --features model-api commercial_runtime
 
   fmt:
     name: Format

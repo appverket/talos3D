@@ -10,6 +10,10 @@ description = "Authored 3D model, editor runtime and capability contracts for Ta
 [features]
 default = []
 model-api = ["dep:serde_ignored", "dep:parry3d", "dep:rmcp", "dep:rmcp-macros", "dep:tokio", "dep:schemars", "dep:axum", "dep:tokio-util", "dep:serde_yaml", "dep:talos3d-knowledge-protocol"]
+# Developer-only wiring around the model API: an unauthenticated stdio MCP
+# transport, an environment-preset pairing code, MCP client-config writers and
+# the evaluation-admission environment. Commercial builds must not enable it.
+model-api-dev-hooks = ["model-api"]
 perf-stats = []
 webgpu = ["bevy/webgpu"]
 webgl2 = ["bevy/webgl2"]

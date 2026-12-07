@@ -11,7 +11,7 @@ description = "Public Talos3D Core desktop application."
 [features]
 default = ["native", "terrain"]
 native = ["bevy/x11"]
-model-api = ["talos3d-core/model-api", "talos3d-terrain?/model-api"]
+model-api = ["talos3d-core/model-api-dev-hooks", "talos3d-terrain?/model-api"]
 perf-stats = ["talos3d-core/perf-stats"]
 terrain = ["dep:talos3d-terrain"]
 

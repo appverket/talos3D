@@ -133,8 +133,12 @@ use rmcp::{
     },
     schemars::JsonSchema,
     service::RequestContext,
-    tool, tool_router, transport, ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
+    tool, tool_router, ErrorData as McpError, RoleServer, ServerHandler,
 };
+
+// The unauthenticated stdio transport exists only in developer builds.
+#[cfg(feature = "model-api-dev-hooks")]
+use rmcp::{transport, ServiceExt};
 
 #[cfg(all(feature = "model-api", not(target_arch = "wasm32")))]
 use rmcp::transport::streamable_http_server::{

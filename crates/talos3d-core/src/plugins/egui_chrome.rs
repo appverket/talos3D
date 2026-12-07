@@ -3577,7 +3577,9 @@ fn draw_agent_connection_window(
             if *paired {
                 ui.label("This app session is already paired. Multiple local clients can reconnect using its existing credential.");
                 ui.monospace(http_url);
-                if std::env::var_os("TALOS3D_MCP_HEADERS_HELPER").is_some() {
+                if cfg!(feature = "model-api-dev-hooks")
+                    && std::env::var_os("TALOS3D_MCP_HEADERS_HELPER").is_some()
+                {
                     ui.label("Your development launcher manages the connection. Use the workspace MCP tools or the configured credential helper; no new pairing code is needed.");
                     ui.weak("Restarting through the launcher pairs again automatically. The curator configuration is separate from model-agent connections.");
                 } else {

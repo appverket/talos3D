@@ -447,8 +447,27 @@ an available port when that default is already in use.
 
 When enabled, Talos3D exposes MCP endpoints in two forms:
 
-- stdio transport for local process-based integrations
-- streamable HTTP at `http://127.0.0.1:<port>/mcp`
+- stdio transport for local process-based integrations (developer builds only,
+  see below)
+- streamable HTTP at `http://127.0.0.1:<port>/mcp` (all builds)
+
+#### Commercial builds and developer hooks
+
+The Cargo feature `model-api` is what commercial desktop builds ship: loopback
+HTTP, one-time pairing, bearer authentication on every route except
+`POST /mcp/pair`, Host/Origin checks. The Cargo feature `model-api-dev-hooks`
+adds developer-only wiring and must never be enabled by a commercial build:
+
+- the unauthenticated stdio transport;
+- `TALOS3D_MODEL_API_TOKEN`, which presets the pairing code (commercial builds
+  always generate a random code that only the in-app prompt shows);
+- the `.mcp.json` client-config writers (`TALOS3D_MCP_CONFIG_PATHS`,
+  `TALOS3D_WRITE_MCP_CONFIG`, `TALOS3D_MCP_HEADERS_HELPER`);
+- `TALOS3D_EVALUATION_KNOWLEDGE_CONNECTION` scoped evaluation admission.
+
+These are compiled out, not disabled at run time, so no environment variable
+can turn them on in a commercial binary. The rest of this document describes
+the developer-build behavior unless it says otherwise.
 
 On startup the app writes local, untracked `.mcp.json` files for the detected
 Talos3D core checkout and outer multi-repo workspace, when those roots are

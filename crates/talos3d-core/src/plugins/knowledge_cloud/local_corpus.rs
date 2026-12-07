@@ -125,7 +125,9 @@ fn disabled_reason(connection: Option<&AgentCorpusConnection>) -> Option<&'stati
     if std::env::var("TALOS3D_CORPUS_CACHE").as_deref() == Ok("0") {
         return Some("disabled by TALOS3D_CORPUS_CACHE=0");
     }
-    if std::env::var_os("TALOS3D_EVALUATION_KNOWLEDGE_CONNECTION").is_some() {
+    if super::evaluation::EVALUATION_ENVIRONMENT_ENABLED
+        && std::env::var_os("TALOS3D_EVALUATION_KNOWLEDGE_CONNECTION").is_some()
+    {
         return Some("evaluation instance uses scoped admission, never the shared cache");
     }
     match connection {

@@ -306,7 +306,9 @@ API surface, including model mutation and filesystem-oriented project tools.
 
 ## Stdio transport
 
-The stdio MCP transport does not use the HTTP pairing flow. It inherits trust
+The stdio MCP transport exists only in builds with the `model-api-dev-hooks`
+Cargo feature; commercial builds expose HTTP only. It does not use the HTTP
+pairing flow. It inherits trust
 from the parent process or harness that launches and owns the channel. Agent
 Welcome reports this as `inherited_parent_process_channel` and does not claim a
 delegated identity. A deployment that exposes stdio across a less trusted
@@ -398,8 +400,11 @@ is:
 3. Return `Cache-Control: no-store` and `Pragma: no-cache` on pairing responses.
 4. Rate-limit failed pairing attempts per process and emit a redacted security
    event without logging candidate codes.
-5. Restrict or clearly gate `TALOS3D_MODEL_API_TOKEN` to test/development use and
-   require an entropy-bearing format when enabled outside tests.
+5. ~~Restrict or clearly gate `TALOS3D_MODEL_API_TOKEN` to test/development
+   use.~~ Done: it, the stdio transport, the client-config writers and the
+   evaluation environment exist only under the `model-api-dev-hooks` Cargo
+   feature, which commercial builds do not enable. Still open: require an
+   entropy-bearing format when it is enabled outside tests.
 6. Consider an OS-native IPC transport or a proof-of-possession pairing exchange
    to reduce clipboard and first-redeemer risk.
 7. Bind issued credentials to explicit local scopes only when profiles become

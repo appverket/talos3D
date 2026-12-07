@@ -76,9 +76,16 @@ fn parse(raw: &str, instance: &str) -> Result<Connection, String> {
         scope: c.evaluation_scope,
     })
 }
+/// Whether this build honors `TALOS3D_EVALUATION_KNOWLEDGE_CONNECTION`.
+pub(crate) const EVALUATION_ENVIRONMENT_ENABLED: bool = cfg!(feature = "model-api-dev-hooks");
 /// Invalid opt-in stops MCP startup, never falls back to ordinary admission.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn from_environment(instance: &str) -> Result<Option<Connection>, String> {
+    // Acceptance wiring: commercial builds never read it, so the environment
+    // cannot redirect ordinary admission to a scoped evaluation service.
+    if !EVALUATION_ENVIRONMENT_ENABLED {
+        return Ok(None);
+    }
     let Some(raw) = std::env::var_os("TALOS3D_EVALUATION_KNOWLEDGE_CONNECTION") else {
         return Ok(None);
     };

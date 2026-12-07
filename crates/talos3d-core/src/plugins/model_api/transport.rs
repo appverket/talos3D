@@ -12,36 +12,39 @@ const MODEL_API_PORT_ENV: &str = "TALOS3D_MODEL_API_PORT";
 const MODEL_API_REGISTRY_DIR_ENV: &str = "TALOS3D_INSTANCE_REGISTRY_DIR";
 #[cfg(feature = "model-api")]
 const MODEL_API_DEFAULT_REGISTRY_DIR: &str = "/tmp/talos3d-instances";
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 const MODEL_API_MCP_CONFIG_PATHS_ENV: &str = "TALOS3D_MCP_CONFIG_PATHS";
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 const MODEL_API_WRITE_MCP_CONFIG_ENV: &str = "TALOS3D_WRITE_MCP_CONFIG";
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 const MODEL_API_MCP_HEADERS_HELPER_ENV: &str = "TALOS3D_MCP_HEADERS_HELPER";
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 const MODEL_API_MCP_SERVER_NAME: &str = "talos3d";
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 const MODEL_API_TOKEN_ENV: &str = "TALOS3D_MODEL_API_TOKEN";
 
 #[cfg(feature = "model-api")]
 #[derive(Resource, Debug)]
 pub(super) struct ModelApiDiscoveryCleanup {
     registry_path: PathBuf,
+    #[cfg(feature = "model-api-dev-hooks")]
     mcp_config_paths: Vec<PathBuf>,
+    #[cfg(feature = "model-api-dev-hooks")]
     http_url: String,
 }
 
 #[cfg(feature = "model-api")]
 impl ModelApiDiscoveryCleanup {
     pub(super) fn new(runtime_info: &ModelApiRuntimeInfo) -> Self {
-        let mcp_config_paths = if should_write_mcp_config() {
-            mcp_config_paths()
-        } else {
-            Vec::new()
-        };
         Self {
             registry_path: PathBuf::from(&runtime_info.registry_path),
-            mcp_config_paths,
+            #[cfg(feature = "model-api-dev-hooks")]
+            mcp_config_paths: if should_write_mcp_config() {
+                mcp_config_paths()
+            } else {
+                Vec::new()
+            },
+            #[cfg(feature = "model-api-dev-hooks")]
             http_url: runtime_info.http_url.clone(),
         }
     }
@@ -58,6 +61,7 @@ impl Drop for ModelApiDiscoveryCleanup {
                 );
             }
         }
+        #[cfg(feature = "model-api-dev-hooks")]
         for path in &self.mcp_config_paths {
             if let Err(error) = remove_matching_mcp_client_config(path, &self.http_url) {
                 eprintln!(
@@ -69,17 +73,10 @@ impl Drop for ModelApiDiscoveryCleanup {
     }
 }
 
-#[cfg(feature = "model-api")]
-pub(super) fn spawn_model_api_server(
-    sender: ModelApiRequestSender,
-    runtime_info: ModelApiRuntimeInfo,
-    authentication: ModelApiAuthentication,
-    candidate_authentication: ModelApiAuthentication,
-    http_listener: StdTcpListener,
-) {
-    let http_sender = sender.clone();
-
-    // Stdio transport (existing)
+/// Unauthenticated stdio MCP transport for developer launches (the client that
+/// spawned the process owns it). Never compiled into commercial builds.
+#[cfg(feature = "model-api-dev-hooks")]
+fn spawn_stdio_transport(sender: ModelApiRequestSender) {
     let spawn_result = thread::Builder::new()
         .name("talos3d-model-api".to_string())
         .spawn(move || {
@@ -116,6 +113,21 @@ pub(super) fn spawn_model_api_server(
     if let Err(error) = spawn_result {
         eprintln!("failed to spawn model API server thread: {error}");
     }
+}
+
+#[cfg(feature = "model-api")]
+pub(super) fn spawn_model_api_server(
+    sender: ModelApiRequestSender,
+    runtime_info: ModelApiRuntimeInfo,
+    authentication: ModelApiAuthentication,
+    candidate_authentication: ModelApiAuthentication,
+    http_listener: StdTcpListener,
+) {
+    // The stdio transport inherits the launching process's trust and has no
+    // credential, so it exists only in developer builds.
+    #[cfg(feature = "model-api-dev-hooks")]
+    spawn_stdio_transport(sender.clone());
+    let http_sender = sender;
 
     // HTTP transport for streamable MCP clients
     let spawn_result = thread::Builder::new()
@@ -456,15 +468,30 @@ pub(super) fn resolve_model_api_runtime(
         started_at_unix_ms,
         requested_port,
     };
-    let authentication = env::var(MODEL_API_TOKEN_ENV)
+    let authentication = model_api_authentication()?;
+    #[cfg(feature = "model-api-dev-hooks")]
+    write_local_mcp_client_configs(&runtime_info);
+
+    Ok((runtime_info, authentication, listener))
+}
+
+/// Commercial builds always use a fresh random pairing code that only the
+/// in-app onboarding prompt shows; no environment variable can preset it.
+#[cfg(all(feature = "model-api", not(feature = "model-api-dev-hooks")))]
+fn model_api_authentication() -> Result<ModelApiAuthentication, String> {
+    Ok(ModelApiAuthentication::generate())
+}
+
+/// Developer launchers may preset the pairing code (`TALOS3D_MODEL_API_TOKEN`)
+/// so they can pair a disposable instance without the visible prompt.
+#[cfg(feature = "model-api-dev-hooks")]
+fn model_api_authentication() -> Result<ModelApiAuthentication, String> {
+    Ok(env::var(MODEL_API_TOKEN_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .map(ModelApiAuthentication::from_configured_token)
         .transpose()?
-        .unwrap_or_else(ModelApiAuthentication::generate);
-    write_local_mcp_client_configs(&runtime_info);
-
-    Ok((runtime_info, authentication, listener))
+        .unwrap_or_else(ModelApiAuthentication::generate))
 }
 
 #[cfg(feature = "model-api")]
@@ -557,7 +584,7 @@ fn write_instance_registry_manifest(
     Ok(registry_path)
 }
 
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 fn write_local_mcp_client_configs(runtime_info: &ModelApiRuntimeInfo) {
     if !should_write_mcp_config() {
         return;
@@ -573,14 +600,14 @@ fn write_local_mcp_client_configs(runtime_info: &ModelApiRuntimeInfo) {
     }
 }
 
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 fn should_write_mcp_config() -> bool {
     !env::var(MODEL_API_WRITE_MCP_CONFIG_ENV)
         .ok()
         .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "0" | "false" | "no"))
 }
 
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 fn mcp_config_paths() -> Vec<PathBuf> {
     if let Ok(value) = env::var(MODEL_API_MCP_CONFIG_PATHS_ENV) {
         let paths: Vec<PathBuf> = env::split_paths(&value).collect();
@@ -596,7 +623,7 @@ fn mcp_config_paths() -> Vec<PathBuf> {
     default_mcp_config_paths_from(&current_dir)
 }
 
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 fn default_mcp_config_paths_from(current_dir: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -611,21 +638,21 @@ fn default_mcp_config_paths_from(current_dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 fn is_talos3d_core_root(dir: &Path) -> bool {
     dir.join("docs/MCP_MODEL_API.md").is_file()
         && dir.join("app/Cargo.toml").is_file()
         && dir.join("crates/talos3d-core").is_dir()
 }
 
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 fn is_talos3d_workspace_root(dir: &Path) -> bool {
     dir.join("AGENTS.md").is_file()
         && dir.join("talos3d-core/docs/MCP_MODEL_API.md").is_file()
         && dir.join("talos3d-core/app/Cargo.toml").is_file()
 }
 
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 fn write_mcp_client_config(path: &Path, http_url: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -645,7 +672,7 @@ fn write_mcp_client_config(path: &Path, http_url: &str) -> Result<(), String> {
     fs::write(path, [bytes.as_slice(), b"\n"].concat()).map_err(|error| error.to_string())
 }
 
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 fn remove_matching_mcp_client_config(path: &Path, http_url: &str) -> Result<(), String> {
     let contents = match fs::read_to_string(path) {
         Ok(contents) => contents,
@@ -675,7 +702,7 @@ fn remove_matching_mcp_client_config(path: &Path, http_url: &str) -> Result<(), 
     fs::write(path, [bytes.as_slice(), b"\n"].concat()).map_err(|error| error.to_string())
 }
 
-#[cfg(feature = "model-api")]
+#[cfg(feature = "model-api-dev-hooks")]
 fn merged_mcp_client_config(
     existing: Option<&str>,
     http_url: &str,
@@ -823,6 +850,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "model-api-dev-hooks")]
     #[test]
     fn configured_credential_requires_strong_header_safe_value() {
         assert!(ModelApiAuthentication::from_configured_token("too-short".to_string()).is_err());
@@ -896,6 +924,7 @@ mod tests {
         assert!(!allowed(&headers));
     }
 
+    #[cfg(feature = "model-api-dev-hooks")]
     #[test]
     fn mcp_client_config_merge_preserves_existing_servers() {
         let existing = r#"{
@@ -914,6 +943,7 @@ mod tests {
         assert_eq!(config["mcpServers"]["other"]["command"], "other-mcp");
     }
 
+    #[cfg(feature = "model-api-dev-hooks")]
     #[test]
     fn mcp_client_config_merge_refreshes_url_and_keeps_client_fields() {
         let existing = r#"{
@@ -945,6 +975,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "model-api-dev-hooks")]
     #[test]
     fn default_mcp_config_paths_include_core_and_outer_workspace_roots() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
@@ -966,6 +997,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "model-api-dev-hooks")]
     #[test]
     fn cleanup_removes_only_matching_runtime_discovery_records() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
@@ -1004,5 +1036,54 @@ mod tests {
             newer["mcpServers"]["talos3d"]["url"],
             "http://127.0.0.1:24999/mcp"
         );
+    }
+
+    /// Developer-only environment wiring must be compiled out of commercial
+    /// builds, not merely unset. Set every hook and prove it has no effect.
+    #[cfg(not(feature = "model-api-dev-hooks"))]
+    #[test]
+    fn commercial_runtime_ignores_every_developer_environment_hook() {
+        static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let config = temp.path().join("client.mcp.json");
+        let preset = "preset-pairing-code-0123456789abcdef0123";
+        let vars = [
+            ("TALOS3D_MODEL_API_TOKEN", preset.to_string()),
+            ("TALOS3D_MCP_CONFIG_PATHS", config.display().to_string()),
+            ("TALOS3D_MCP_HEADERS_HELPER", "/bin/false".to_string()),
+            ("TALOS3D_MODEL_API_PORT", "0".to_string()),
+            (
+                "TALOS3D_INSTANCE_REGISTRY_DIR",
+                temp.path().display().to_string(),
+            ),
+        ];
+        for (key, value) in &vars {
+            env::set_var(key, value);
+        }
+        let resolved = resolve_model_api_runtime();
+        for (key, _) in &vars {
+            env::remove_var(key);
+        }
+        let (runtime, authentication, listener) = resolved.expect("runtime should resolve");
+
+        assert!(
+            authentication.redeem_pairing_code(preset).is_none(),
+            "an environment variable must not preset the pairing code"
+        );
+        assert!(!config.exists(), "no MCP client config may be written");
+        assert!(
+            listener
+                .local_addr()
+                .expect("bound address")
+                .ip()
+                .is_loopback(),
+            "the listener must be loopback-only"
+        );
+        assert_eq!(runtime.http_host, "127.0.0.1");
+        assert!(authentication
+            .pairing_code_for_onboarding()
+            .starts_with("talos3d_"));
+        assert!(!authentication.is_paired());
     }
 }
