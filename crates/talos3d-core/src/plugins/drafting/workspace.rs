@@ -398,10 +398,10 @@ pub(crate) fn apply_active_draft_camera(world: &mut World) {
     align_camera_to_draft_plane(orbit, transform, projection, &snapshot.node.plane);
 }
 
-/// Entering Drafting before any Draft exists snaps once to the default plan
-/// view instead of keeping the 3D angle. Only entry does this: with no Draft
-/// selected nothing constrains the camera afterwards, so `set_camera` and
-/// orbit gestures stay free until a Draft is created or selected.
+/// Entering Drafting before any Draft exists snaps to the default plan view
+/// instead of keeping the 3D angle. `enforce_active_draft_camera_alignment`
+/// then holds that top-down orientation until a Draft is selected; pan and
+/// orthographic zoom stay free.
 fn snap_to_default_plan_without_draft(world: &mut World) {
     if super::draft::active_draft_snapshot(world).is_some() {
         return;
@@ -481,6 +481,9 @@ pub(crate) fn sync_active_draft_plane_on_change(
 /// Reassert exact Draft-plane camera orientation after the ordinary camera
 /// controller has processed input. This prevents orbit gestures or view preset
 /// commands from breaking Drafting while preserving the shared pan/zoom path.
+/// With no Draft selected, Drafting is the top-down Floor Plan view, so the
+/// default plan plane is held the same way: pan and zoom stay free, but a
+/// camera change can no longer swing the view back to the resting 3D angle.
 pub(crate) fn enforce_active_draft_camera_alignment(
     workspace: Res<DraftingWorkspaceState>,
     drafts: Query<(&ElementId, &super::draft::DraftNode)>,
@@ -489,16 +492,16 @@ pub(crate) fn enforce_active_draft_camera_alignment(
     if !workspace.is_active() {
         return;
     }
-    let Some(active_id) = workspace.active_draft_id() else {
-        return;
-    };
-    let Some((_, draft)) = drafts.iter().find(|(id, _)| **id == active_id) else {
-        return;
-    };
+    let plane = workspace
+        .active_draft_id()
+        .and_then(|active_id| drafts.iter().find(|(id, _)| **id == active_id))
+        .map_or_else(super::draft::default_plan_plane, |(_, draft)| {
+            draft.plane.clone()
+        });
     let Some((orbit, transform, projection)) = cameras.iter_mut().next() else {
         return;
     };
-    align_camera_to_draft_plane(orbit, transform, projection, &draft.plane);
+    align_camera_to_draft_plane(orbit, transform, projection, &plane);
 }
 
 /// Reasserts invariants if another presentation control is changed while the
@@ -739,6 +742,43 @@ mod tests {
         let mut query = app.world_mut().query::<&OrbitCamera>();
         let orbit = query.single(app.world()).expect("orbit");
         assert!((orbit.yaw - 0.8).abs() < 1e-6 && (orbit.pitch + 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn floor_plan_without_draft_stays_top_down_after_camera_changes() {
+        let mut app = test_app();
+        app.add_systems(Update, enforce_active_draft_camera_alignment);
+        {
+            let mut query = app.world_mut().query::<&mut OrbitCamera>();
+            let mut orbit = query.single_mut(app.world_mut()).expect("orbit camera");
+            orbit.yaw = 0.8;
+            orbit.pitch = -0.5;
+        }
+        execute_toggle_drafting_workspace(app.world_mut(), &json!({"enabled": true})).unwrap();
+        // A pan or zoom recomputes the transform from the orbit state, which
+        // still carries the resting 3D yaw/pitch.
+        {
+            let mut query = app
+                .world_mut()
+                .query::<(&mut OrbitCamera, &mut Transform, &mut Projection)>();
+            let (mut orbit, mut transform, mut projection) =
+                query.single_mut(app.world_mut()).expect("camera");
+            orbit.focus = Vec3::new(3.0, 0.0, -2.0);
+            orbit.orthographic_scale *= 1.5;
+            crate::plugins::camera::apply_orbit_state(&orbit, &mut transform, &mut projection);
+        }
+        app.update();
+        let mut query = app.world_mut().query::<(&Transform, &OrbitCamera)>();
+        let (camera, orbit) = query.single(app.world()).expect("camera");
+        let plan = super::super::draft::default_plan_plane();
+        assert!(
+            (camera.rotation * Vec3::NEG_Z).dot(plan.normal) > 0.9999,
+            "Floor Plan stays top-down after a pan or zoom"
+        );
+        assert!(
+            (camera.translation.xz() - orbit.focus.xz()).length() < 1e-4,
+            "the pan is kept"
+        );
     }
 
     #[test]
