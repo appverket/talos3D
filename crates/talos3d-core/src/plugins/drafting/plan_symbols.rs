@@ -101,6 +101,8 @@ struct SymbolAsset {
 struct SymbolInstance {
     owner: ElementId,
     key: AssetKey,
+    /// Height of the occurrence's bottom above its origin.
+    base: f32,
     /// Mirror about the footprint centre, in the plan frame.
     local: Mat4,
     placement: Transform,
@@ -189,10 +191,11 @@ fn plan_frame(transform: &GlobalTransform) -> Transform {
     }
 }
 
-/// Where a symbol's gizmos go: the plan frame, lifted, then `local`.
-fn placement(frame: &Transform, local: Mat4) -> Transform {
+/// Where a symbol's gizmos go: the plan frame at the occurrence's base
+/// (`base` above its origin), lifted, then `local`.
+fn placement(frame: &Transform, base: f32, local: Mat4) -> Transform {
     let mut lifted = *frame;
-    lifted.translation.y += SYMBOL_LIFT_M;
+    lifted.translation.y += base + SYMBOL_LIFT_M;
     Transform::from_matrix(lifted.to_matrix() * local)
 }
 
@@ -279,8 +282,10 @@ fn occurrence_set_changed(world: &mut World, state: &PlanSymbolPresentation) -> 
             .any(|entity| world.get::<OccurrenceIdentity>(*entity).is_none())
 }
 
-fn in_range(frame: &Transform, range: (f32, f32)) -> bool {
-    let y = frame.translation.y;
+/// Whether an occurrence whose base is `base` above its origin stands on
+/// the shown level.
+fn in_range(frame: &Transform, base: f32, range: (f32, f32)) -> bool {
+    let y = frame.translation.y + base;
     y >= range.0 && y <= range.1
 }
 
@@ -344,6 +349,7 @@ fn symbol_variables(
 
 struct Wanted {
     owner: ElementId,
+    base: f32,
     key: AssetKey,
     local: Mat4,
     frame: Transform,
@@ -370,28 +376,27 @@ fn full_sync(world: &mut World, state: &mut PlanSymbolPresentation, range: (f32,
         world.query::<(Entity, &ElementId, &OccurrenceIdentity, &GlobalTransform)>();
     if let Some(defs) = world.try_definitions() {
         for (entity, owner, identity, transform) in occurrences.iter(world) {
-            let frame = plan_frame(transform);
-            if !in_range(&frame, range) {
-                continue;
-            }
             let Some(symbol) = symbol_definition(&defs, &identity.definition_id) else {
                 continue;
             };
             let Some(plan) = symbol.body.plan.as_ref() else {
                 continue;
             };
+            let frame = plan_frame(transform);
+            let bounds = footprint(
+                world,
+                meshes_of.get(owner).map_or(&[], Vec::as_slice),
+                &frame,
+            );
             let needs_bounds = !plan.is_static() || identity.plan_flip.is_flipped();
-            let bounds = needs_bounds
-                .then(|| {
-                    footprint(
-                        world,
-                        meshes_of.get(owner).map_or(&[], Vec::as_slice),
-                        &frame,
-                    )
-                })
-                .flatten();
             if needs_bounds && bounds.is_none() {
                 // Not bounded yet: keep the 3D body until it is.
+                continue;
+            }
+            // An object stands on the level its bottom is on, wherever its
+            // origin is (a door's origin may sit above the cut).
+            let base = bounds.map_or(0.0, |(min, _)| min.y);
+            if !in_range(&frame, base, range) {
                 continue;
             }
             let variables = if plan.is_static() {
@@ -421,6 +426,7 @@ fn full_sync(world: &mut World, state: &mut PlanSymbolPresentation, range: (f32,
                 entity,
                 Wanted {
                     owner: *owner,
+                    base,
                     key,
                     local: flip_matrix(identity.plan_flip, center),
                     frame,
@@ -487,9 +493,10 @@ fn full_sync(world: &mut World, state: &mut PlanSymbolPresentation, range: (f32,
         }
     }
     for (entity, want) in wanted {
-        let at = placement(&want.frame, want.local);
+        let at = placement(&want.frame, want.base, want.local);
         if let Some(instance) = state.instances.get_mut(&entity) {
             instance.local = want.local;
+            instance.base = want.base;
             if instance.placement != at {
                 instance.placement = at;
                 set_transforms(world, &instance.gizmos, at);
@@ -525,6 +532,7 @@ fn full_sync(world: &mut World, state: &mut PlanSymbolPresentation, range: (f32,
             SymbolInstance {
                 owner: want.owner,
                 key: want.key,
+                base: want.base,
                 local: want.local,
                 placement: at,
                 gizmos,
@@ -586,21 +594,20 @@ fn update_moved(world: &mut World, state: &mut PlanSymbolPresentation, range: (f
     for (entity, frame, definition) in moved {
         match state.instances.get_mut(&entity) {
             // Moving off the shown level changes membership.
-            Some(_) if !in_range(&frame, range) => resync = true,
+            Some(instance) if !in_range(&frame, instance.base, range) => resync = true,
             Some(instance) => {
-                let at = placement(&frame, instance.local);
+                let at = placement(&frame, instance.base, instance.local);
                 if instance.placement != at {
                     instance.placement = at;
                     set_transforms(world, &instance.gizmos, at);
                     state.stats.transform_updates += 1;
                 }
             }
-            // A symbol-bearing occurrence moved onto the shown level.
+            // A symbol-bearing occurrence moved; it may now be on the level.
             None => {
-                resync |= in_range(&frame, range)
-                    && world
-                        .try_definitions()
-                        .is_some_and(|defs| symbol_definition(&defs, &definition).is_some());
+                resync |= world
+                    .try_definitions()
+                    .is_some_and(|defs| symbol_definition(&defs, &definition).is_some());
             }
         }
     }
