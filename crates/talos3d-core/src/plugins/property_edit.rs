@@ -254,8 +254,7 @@ pub(crate) fn execute_show_properties(
         let entity = crate::plugins::commands::find_entity_by_element_id(world, ElementId(id))
             .ok_or_else(|| format!("No object with element id {id}"))?;
         if world.get::<Selected>(entity).is_none() {
-            crate::plugins::command_registry::clear_object_selection(world);
-            world.entity_mut(entity).insert(Selected);
+            crate::plugins::selection::replace_selection(world, [entity]);
         }
     }
     world.resource_mut::<PropertyInspectorState>().visible = true;

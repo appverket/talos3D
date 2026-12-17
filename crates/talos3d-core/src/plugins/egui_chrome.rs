@@ -5191,23 +5191,15 @@ fn draw_viewport_context_menu(
                 // with what the keyboard actually does.
                 macro_rules! item {
                     ($label:expr, $id:expr) => {{
-                        item!($label, $id, serde_json::json!({}));
+                        item!(enabled: true, $label, $id, serde_json::json!({}));
                     }};
                     ($label:expr, $id:expr, $params:expr) => {{
-                        let shortcut = command_shortcut_for_platform(registry, $id);
-                        if menu_row_button_with_shortcut(
-                            ui,
-                            true,
-                            $label,
-                            shortcut.as_deref(),
-                        )
-                        .clicked()
-                        {
-                            queue_command_invocation_resource(pending, $id.to_string(), $params);
-                            menu.open = false;
-                        }
+                        item!(enabled: true, $label, $id, $params);
                     }};
                     (enabled: $enabled:expr, $label:expr, $id:expr) => {{
+                        item!(enabled: $enabled, $label, $id, serde_json::json!({}));
+                    }};
+                    (enabled: $enabled:expr, $label:expr, $id:expr, $params:expr) => {{
                         let shortcut = command_shortcut_for_platform(registry, $id);
                         if menu_row_button_with_shortcut(
                             ui,
@@ -5217,11 +5209,7 @@ fn draw_viewport_context_menu(
                         )
                         .clicked()
                         {
-                            queue_command_invocation_resource(
-                                pending,
-                                $id.to_string(),
-                                serde_json::json!({}),
-                            );
+                            queue_command_invocation_resource(pending, $id.to_string(), $params);
                             menu.open = false;
                         }
                     }};
@@ -5245,23 +5233,7 @@ fn draw_viewport_context_menu(
                     if !contributed.is_empty() {
                         ui.separator();
                         for descriptor in contributed {
-                            let shortcut =
-                                command_shortcut_for_platform(registry, &descriptor.id);
-                            if menu_row_button_with_shortcut(
-                                ui,
-                                true,
-                                &descriptor.label,
-                                shortcut.as_deref(),
-                            )
-                            .clicked()
-                            {
-                                queue_command_invocation_resource(
-                                    pending,
-                                    descriptor.id.clone(),
-                                    serde_json::json!({}),
-                                );
-                                menu.open = false;
-                            }
+                            item!(descriptor.label.as_str(), descriptor.id.as_str());
                         }
                     }
                     ui.separator();

@@ -1319,13 +1319,7 @@ fn execute_deselect(world: &mut World, _: &Value) -> Result<CommandResult, Strin
 }
 
 pub(crate) fn clear_object_selection(world: &mut World) {
-    let entities: Vec<Entity> = world
-        .query_filtered::<Entity, With<Selected>>()
-        .iter(world)
-        .collect();
-    for entity in entities {
-        world.entity_mut(entity).remove::<Selected>();
-    }
+    crate::plugins::selection::replace_selection(world, []);
     world.insert_resource(PivotPoint::default());
 }
 
