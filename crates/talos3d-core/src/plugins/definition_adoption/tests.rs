@@ -382,6 +382,7 @@ fn adopting_an_object_brings_its_plan_symbol_without_a_cycle() {
 /// A released symbol library reaches the Floor Plan stencil with no rebuild,
 /// and a release whose symbol pair is incomplete is refused whole.
 #[test]
+#[cfg(feature = "model-api")]
 fn released_symbol_library_reaches_the_stencil_and_pairs_must_be_complete() {
     use crate::plugins::knowledge_cloud as cloud;
     use crate::plugins::modeling::plan_symbol::PlanRepresentation;
