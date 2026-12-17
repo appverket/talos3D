@@ -1511,13 +1511,18 @@ fn draw_mesh_contours(
     }
 }
 
-fn outline_mesh_from_surface_mesh(mesh: &Mesh) -> Option<Mesh> {
+/// View-independent feature edges (creases and open boundaries) of a surface
+/// mesh, in mesh-local space. Shared by the shaded Outline overlay and the
+/// Drafting GPU edge backend so both draw the same linework.
+pub(crate) fn surface_mesh_feature_edges(mesh: &Mesh) -> Option<Vec<([f32; 3], [f32; 3])>> {
     let positions = mesh_positions(mesh)?;
     let indices = mesh_triangle_indices(mesh, positions.len())?;
     let segments = collect_feature_edge_segments(&positions, &indices);
-    if segments.is_empty() {
-        return None;
-    }
+    (!segments.is_empty()).then_some(segments)
+}
+
+fn outline_mesh_from_surface_mesh(mesh: &Mesh) -> Option<Mesh> {
+    let segments = surface_mesh_feature_edges(mesh)?;
 
     let mut line_positions = Vec::with_capacity(segments.len() * 2);
     for (start, end) in segments {

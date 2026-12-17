@@ -38,8 +38,11 @@ use crate::{
 };
 
 use super::{
-    build_drawing_scene, drawing_normalized_to_world, sheet_view_from_active_camera, DrawingScene,
-    DrawingSceneLineSpan, DEFAULT_MARGIN_MM, DEFAULT_SCALE_DENOMINATOR,
+    capture::{build_drawing_scene_with, ModelEdgeProjection},
+    drawing_normalized_to_world,
+    live_edges::{sync_live_model_edges, DrawingSceneLiveEdges},
+    sheet_view_from_active_camera, DrawingScene, DrawingSceneLineSpan, DEFAULT_MARGIN_MM,
+    DEFAULT_SCALE_DENOMINATOR,
 };
 
 /// Full-scene rebuilds are coalesced during continuous camera/model gestures.
@@ -66,6 +69,10 @@ const INVALIDATE_MESH_ASSET: u32 = 1 << 17;
 const INVALIDATE_DRAFT: u32 = 1 << 18;
 const INVALIDATE_VIEWPORT: u32 = 1 << 19;
 const INVALIDATE_CONTRIBUTION: u32 = 1 << 20;
+/// Pure view framing. Orthographic Drafting keeps the view direction fixed to
+/// the Draft plane, so these never change which model edges are visible.
+const FRAMING_ONLY: u32 =
+    INVALIDATE_CAMERA_TRANSFORM | INVALIDATE_CAMERA_PROJECTION | INVALIDATE_VIEWPORT;
 
 /// Dedicated live line group. Bevy collects calls into one GPU submission and
 /// the negative depth bias keeps exact black drafting linework above surfaces.
@@ -118,6 +125,9 @@ pub struct DrawingSceneLiveCache {
     world_lines: Option<DrawingSceneWorldLineBatch>,
     text_entities: Vec<Entity>,
     dirty: bool,
+    /// Set when an invalidation touched model inputs (anything except pure
+    /// camera/viewport framing). Consumed by the GPU edge backend.
+    model_inputs_dirty: bool,
     last_invalidation_mask: u32,
     observed_workspace: Option<(bool, Option<ElementId>)>,
     observed_viewport_inset: Option<Vec4>,
@@ -135,6 +145,7 @@ impl Default for DrawingSceneLiveCache {
             world_lines: None,
             text_entities: Vec::new(),
             dirty: true,
+            model_inputs_dirty: true,
             last_invalidation_mask: 0,
             observed_workspace: None,
             observed_viewport_inset: None,
@@ -208,8 +219,16 @@ impl DrawingSceneLiveCache {
 
     fn invalidate(&mut self, reasons: u32) {
         self.dirty = true;
+        if reasons & !FRAMING_ONLY != 0 {
+            self.model_inputs_dirty = true;
+        }
         self.last_invalidation_mask = reasons;
         self.stats.invalidation_count = self.stats.invalidation_count.saturating_add(1);
+    }
+
+    /// Whether model inputs changed since the last call; resets the flag.
+    pub(crate) fn take_model_inputs_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.model_inputs_dirty)
     }
 
     fn clear(&mut self) {
@@ -267,6 +286,7 @@ pub struct DrawingSceneLivePlugin;
 impl Plugin for DrawingSceneLivePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DrawingSceneLiveCache>()
+            .init_resource::<DrawingSceneLiveEdges>()
             .init_gizmo_group::<DrawingSceneGizmos>()
             .add_systems(
                 Startup,
@@ -279,6 +299,8 @@ impl Plugin for DrawingSceneLivePlugin {
                 PostUpdate,
                 (
                     invalidate_live_drawing_scene,
+                    forward_model_invalidation_to_edges,
+                    sync_live_model_edges,
                     rebuild_live_drawing_scene,
                     draw_live_drawing_scene,
                 )
@@ -531,6 +553,15 @@ fn invalidate_live_drawing_scene(
     }
 }
 
+fn forward_model_invalidation_to_edges(
+    mut cache: ResMut<DrawingSceneLiveCache>,
+    mut edges: ResMut<DrawingSceneLiveEdges>,
+) {
+    if cache.take_model_inputs_dirty() {
+        edges.mark_dirty();
+    }
+}
+
 fn rebuild_live_drawing_scene(world: &mut World) {
     let active = world
         .get_resource::<DraftingWorkspaceState>()
@@ -557,7 +588,7 @@ fn rebuild_live_drawing_scene(world: &mut World) {
         .as_ref()
         .map_or(DEFAULT_MARGIN_MM, |layout| layout.margin_mm);
     let scene = sheet_view_from_active_camera(world, scale, margin)
-        .and_then(|view| build_drawing_scene(world, &view));
+        .and_then(|view| build_drawing_scene_with(world, &view, ModelEdgeProjection::GpuPresented));
     let world_lines = scene.as_ref().and_then(scene_world_line_batch);
     let text_count = sync_live_text_entities(world, scene.as_ref());
     let elapsed = started.elapsed();
@@ -818,6 +849,28 @@ mod tests {
             SheetStroke, SheetView,
         },
     };
+
+    #[test]
+    fn framing_only_invalidation_never_reaches_model_edges() {
+        let mut cache = DrawingSceneLiveCache::default();
+        assert!(cache.take_model_inputs_dirty(), "first entry builds edges");
+        for framing in [
+            INVALIDATE_CAMERA_TRANSFORM,
+            INVALIDATE_CAMERA_PROJECTION,
+            INVALIDATE_VIEWPORT,
+            FRAMING_ONLY,
+        ] {
+            cache.invalidate(framing);
+            assert!(cache.is_dirty());
+            assert!(
+                !cache.take_model_inputs_dirty(),
+                "pan/zoom must not resynchronise GPU model edges"
+            );
+        }
+        cache.invalidate(INVALIDATE_CAMERA_TRANSFORM | INVALIDATE_MESH_TRANSFORM);
+        assert!(cache.take_model_inputs_dirty());
+        assert!(!cache.take_model_inputs_dirty());
+    }
 
     #[test]
     fn idle_cache_does_not_rebuild_until_invalidated() {

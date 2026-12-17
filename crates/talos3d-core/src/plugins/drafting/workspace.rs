@@ -169,6 +169,20 @@ fn workspace_result(world: &World, active: bool) -> CommandResult {
             "text_count": stats.last_text_count
         })
     });
+    let model_edges = world
+        .get_resource::<crate::plugins::drafting_sheet::DrawingSceneLiveEdges>()
+        .map(|edges| {
+            let stats = edges.stats();
+            json!({
+                "backend": "gpu_depth_tested",
+                "sync_count": stats.sync_count,
+                "last_sync_micros": stats.last_sync_micros,
+                "overlay_count": stats.overlay_count,
+                "cached_asset_count": stats.cached_asset_count,
+                "assets_built_total": stats.assets_built_total,
+                "scoped_out_count": stats.scoped_out_count
+            })
+        });
     let surface_evidence = drafting_surface_evidence(world);
     CommandResult {
         output: Some(json!({
@@ -182,7 +196,8 @@ fn workspace_result(world: &World, active: bool) -> CommandResult {
             },
             "active_draft": super::draft::inspect_active_draft(world),
             "authoring": inspect_authoring_contract(world),
-            "drawing_scene": drawing_scene
+            "drawing_scene": drawing_scene,
+            "model_edges": model_edges
         })),
         ..CommandResult::default()
     }
