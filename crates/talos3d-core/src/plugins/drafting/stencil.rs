@@ -293,13 +293,20 @@ pub(crate) fn execute_place_stencil_item(
         .and_then(|value| serde_json::from_value::<[f32; 2]>(value.clone()).ok())
         .filter(|[x, z]| x.is_finite() && z.is_finite())
         .ok_or("at must be the plan position [x, z] in metres")?;
-    let yaw_deg = params.get("yaw_deg").and_then(Value::as_f64).unwrap_or(0.0);
+    let yaw_deg = params.get("yaw_deg").and_then(Value::as_f64).unwrap_or(0.0) as f32;
     let point = stencil_placement_point(world, x, z);
+    // `at` is a world plan position; creation composes the current authoring
+    // frame (an entered group or the active Draft's plane), so hand it the
+    // placement expressed in that frame.
+    let frame = crate::plugins::commands::current_authoring_frame(world);
+    let to_local = frame.rotation.inverse();
+    let offset = to_local * (point - frame.translation);
+    let rotation = to_local * Quat::from_rotation_y(yaw_deg.to_radians());
     let mut instantiate = json!({
         "definition_id": definition_id,
         "host_mode": "unhosted",
-        "offset": [point.x, point.y, point.z],
-        "yaw_deg": yaw_deg,
+        "offset": [offset.x, offset.y, offset.z],
+        "rotation": [rotation.x, rotation.y, rotation.z, rotation.w],
     });
     if let Some(library_id) = params.get("library_id").filter(|value| !value.is_null()) {
         instantiate["library_id"] = library_id.clone();

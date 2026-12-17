@@ -979,6 +979,15 @@ fn enqueue_create_entity_in_frame(world: &mut World, snapshot: BoxedEntity, loca
 /// default plan Draft is the identity frame either way.
 ///
 /// At root outside Drafting the frame is identity and composition is a no-op.
+/// The frame new local-frame creations are composed into right now.
+pub(crate) fn current_authoring_frame(world: &World) -> GroupFrame {
+    let edit_context = world
+        .get_resource::<GroupEditContext>()
+        .cloned()
+        .unwrap_or_default();
+    active_authoring_frame(world, &edit_context)
+}
+
 fn active_authoring_frame(world: &World, edit_context: &GroupEditContext) -> GroupFrame {
     let group_frame = edit_context.active_frame(world);
     if !group_frame.is_identity() {
