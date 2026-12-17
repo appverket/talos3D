@@ -412,6 +412,7 @@ pub fn extract_section_fills(world: &World, mesh_assets: &Assets<Mesh>) -> Vec<S
 
     for (entity_ref, mesh_handle, mesh_transform, visibility) in mesh_query.iter(world) {
         if entity_ref.contains::<PreviewOnly>()
+            || entity_ref.contains::<crate::plugins::drafting::PlanSymbolSubstitute>()
             || visibility.is_some_and(|v| *v == Visibility::Hidden)
         {
             continue;

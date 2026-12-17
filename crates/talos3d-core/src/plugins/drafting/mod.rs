@@ -39,6 +39,7 @@ pub mod guidance;
 pub mod kind;
 pub mod model_tool;
 pub mod plan_cut;
+pub mod plan_symbols;
 pub mod plugin;
 pub mod policy;
 pub mod primitive;
@@ -69,6 +70,9 @@ pub use kind::{DimensionKind, DimensionKindTag};
 pub use plan_cut::{
     PlanCutState, PlanLevel, PlanLevelProvider, PlanViewRange, DEFAULT_PLAN_CUT_HEIGHT_M,
     PLAN_VIEW_DEPTH_BELOW_FLOOR_M,
+};
+pub use plan_symbols::{
+    plan_symbol_substituted_owners, PlanSymbolPresentation, PlanSymbolStats, PlanSymbolSubstitute,
 };
 pub use plugin::{
     visible_annotations, DraftingPlugin, DRAFTING_ANNOTATIONS_KEY, DRAFTING_CAPABILITY_ID,
