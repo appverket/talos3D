@@ -651,7 +651,9 @@ fn handle_selection_click(world: &mut World) {
 /// One camera ray and the same hit/target resolution as a left click, run once
 /// per right-click; no per-frame picking is added.
 pub(crate) fn select_for_context_menu(world: &mut World, position: Vec2) {
-    if !world.resource::<InputOwnership>().is_idle()
+    // By the time this runs the open menu has captured UI input; only a
+    // running modal operator or face editing keeps the selection as it is.
+    if world.resource::<InputOwnership>().is_modal()
         || world.resource::<FaceEditContext>().is_active()
     {
         return;
@@ -3362,6 +3364,8 @@ mod tests {
         let world = app.world_mut();
         let house = find_entity_by_element_id_readonly(world, ElementId(30)).unwrap();
         let other = world.spawn((ElementId(90), Selected)).id();
+        // The open menu has already captured input when the pick runs.
+        *world.resource_mut::<InputOwnership>() = InputOwnership::UiCapture;
 
         // Empty space keeps the current selection for the general menu.
         select_for_context_menu(world, Vec2::new(5.0, 5.0));
