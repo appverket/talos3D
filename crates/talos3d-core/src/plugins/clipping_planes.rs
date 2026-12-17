@@ -76,11 +76,25 @@ impl ClipPlaneNode {
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct PresentationClipPlane;
 
+/// Marker: a clip plane that only bounds what is shown (for example a plan's
+/// view depth). It hides geometry like any clip plane, but it is not a cut,
+/// so section caps, cut lines and section hatching ignore it.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct UncappedClipPlane;
+
 /// Marker: this mesh entity is currently hidden because it lies on the clipped
 /// side of at least one active [`ClipPlaneNode`].
 #[derive(Component, Debug, Clone)]
 pub struct ClippedByPlane {
     previous: Visibility,
+}
+
+impl ClippedByPlane {
+    /// The visibility the entity had before a clip plane hid it.
+    #[must_use]
+    pub fn previous(&self) -> Visibility {
+        self.previous
+    }
 }
 
 #[derive(Resource, Default)]

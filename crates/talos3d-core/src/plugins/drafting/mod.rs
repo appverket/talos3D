@@ -66,7 +66,10 @@ pub use export_dxf::{export_dxf, DxfUnit};
 pub use export_svg::{render_dimensions_svg_document, render_dimensions_svg_fragment};
 pub use format::NumberFormat;
 pub use kind::{DimensionKind, DimensionKindTag};
-pub use plan_cut::{PlanCutDefaultProvider, PlanCutState, DEFAULT_PLAN_CUT_HEIGHT_M};
+pub use plan_cut::{
+    PlanCutState, PlanLevel, PlanLevelProvider, PlanViewRange, DEFAULT_PLAN_CUT_HEIGHT_M,
+    PLAN_VIEW_DEPTH_BELOW_FLOOR_M,
+};
 pub use plugin::{
     visible_annotations, DraftingPlugin, DRAFTING_ANNOTATIONS_KEY, DRAFTING_CAPABILITY_ID,
 };

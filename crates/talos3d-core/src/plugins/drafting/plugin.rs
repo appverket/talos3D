@@ -100,6 +100,33 @@ impl Plugin for DraftingPlugin {
             )
             .register_command(
                 CommandDescriptor {
+                    id: "drafting.set_plan_level".to_string(),
+                    label: "Show Plan Level".to_string(),
+                    description: "Show one plan level (storey) in Floor Plan mode: the view is bounded just below that level's floor and cut at its cut height (default 1.2 m) above it. drafting.inspect lists the levels under plan_cut.levels.".to_string(),
+                    category: CommandCategory::View,
+                    parameters: Some(serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "level": {
+                                "type": ["string", "null"],
+                                "description": "Level key from plan_cut.levels. null shows the lowest level."
+                            }
+                        },
+                        "additionalProperties": false
+                    })),
+                    default_shortcut: None,
+                    icon: None,
+                    hint: Some("Choose which storey the floor plan shows".to_string()),
+                    requires_selection: false,
+                    show_in_menu: false,
+                    version: 1,
+                    activates_tool: None,
+                    capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
+                },
+                super::plan_cut::execute_set_plan_level,
+            )
+            .register_command(
+                CommandDescriptor {
                     id: "drafting.set_plan_cut".to_string(),
                     label: "Set Floor Plan Cut".to_string(),
                     description: "Set the horizontal plan cut used while Floor Plan mode shows a plan view. Everything above the cut is hidden; cut geometry is drawn as section. The cut is session presentation state, never a model element.".to_string(),
@@ -109,7 +136,7 @@ impl Plugin for DraftingPlugin {
                         "properties": {
                             "elevation_m": {
                                 "type": ["number", "null"],
-                                "description": "World elevation (Y, metres) of the cut. null returns to the derived default (floor level plus 1.2 m)."
+                                "description": "World elevation (Y, metres) of the cut. null returns to the active level's default (its floor plus 1.2 m)."
                             },
                             "enabled": {
                                 "type": "boolean",
