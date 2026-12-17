@@ -1526,8 +1526,12 @@ pub struct DefinitionBody {
     /// "paired_definition": id}`. Strokes (metres, local `[x, z]` seen from
     /// above): `{"type":"polyline","points":[[x,z]...],"closed":bool}`,
     /// `{"type":"arc","center":[x,z],"radius":r,"start_deg":a,"sweep_deg":s}`,
-    /// `{"type":"circle","center":[x,z],"radius":r}`; each takes optional
-    /// `"weight"`: `fine` | `medium` | `heavy`.
+    /// `{"type":"circle","center":[x,z],"radius":r}`,
+    /// `{"type":"repeat","count":n,"step":[dx,dz],"strokes":[...]}`; each
+    /// drawn stroke takes optional `"weight"`: `fine` | `medium` | `heavy`.
+    /// Any number may be an expression string over the occurrence footprint
+    /// (`min_x max_x min_z max_z min_y max_y width depth height`), its
+    /// parameters, and `i` inside a repeat, e.g. `"if(swing_out, -width, width)"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "model-api", schemars(with = "Option<serde_json::Value>"))]
     pub plan: Option<super::plan_symbol::PlanRepresentation>,

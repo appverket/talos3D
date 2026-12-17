@@ -151,6 +151,13 @@ pub struct OccurrenceIdentity {
     /// Optional resolved hosting context used for hosted instantiation flows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosting: Option<HostedOccurrenceContext>,
+    /// Mirroring of this occurrence's plan symbol (presentation only; the 3D
+    /// body is unaffected).
+    #[serde(
+        default,
+        skip_serializing_if = "super::plan_symbol::PlanFlip::is_identity"
+    )]
+    pub plan_flip: super::plan_symbol::PlanFlip,
 }
 
 impl OccurrenceIdentity {
@@ -164,6 +171,7 @@ impl OccurrenceIdentity {
             material_override: None,
             domain_data: Value::Null,
             hosting: None,
+            plan_flip: Default::default(),
         }
     }
 }

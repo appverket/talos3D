@@ -21,10 +21,16 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use bevy::prelude::*;
+use bevy::{camera::primitives::Aabb, prelude::*};
 use serde::Serialize;
 
+use crate::authored_entity::BoxedEntity;
+use crate::capability_registry::CapabilityRegistry;
 use crate::plugins::{
+    command_registry::CommandResult,
+    commands::{
+        enqueue_apply_entity_changes, find_entity_by_element_id_readonly, ApplyEntityChangesCommand,
+    },
     definition_preview_scene::PreviewOnly,
     drafting_sheet::{
         ContributedLine, DrawingSceneContributor, DrawingSceneLiveEdges, SceneContribution,
@@ -32,12 +38,17 @@ use crate::plugins::{
     },
     identity::ElementId,
     modeling::{
+        definition::OverrideMap,
         definition::{Definition, DefinitionId, DefinitionLookup},
         definition_assets::DefinitionWorldExt,
-        occurrence::{GeneratedOccurrencePart, OccurrenceIdentity},
-        plan_symbol::{resolve_plan_symbol, PlanLineWeight, PlanStroke},
+        occurrence::{GeneratedOccurrencePart, OccurrenceIdentity, OccurrenceSnapshot},
+        plan_symbol::{
+            resolve_plan_symbol, PlanFlip, PlanLineWeight, PlanSegments, PlanStroke, PlanVariable,
+            PlanVariables,
+        },
     },
     registry_generation::RegistryGeneration,
+    selection::Selected,
 };
 
 use super::plan_cut::{plan_view_active, PlanCutState};
@@ -70,19 +81,30 @@ pub struct PlanSymbolStats {
     pub instance_count: usize,
     /// Meshes hidden behind symbols.
     pub substituted_mesh_count: usize,
+    /// Occurrences whose symbol failed to evaluate (they keep their 3D body).
+    pub evaluation_failures: usize,
     pub full_syncs: u64,
     pub transform_updates: u64,
     pub last_sync_micros: u64,
 }
 
+/// Cache key of one evaluated symbol: the symbol Definition and the
+/// variables it was evaluated with (empty for static linework).
+type AssetKey = (DefinitionId, Vec<(String, u64)>);
+
 struct SymbolAsset {
     linework: Vec<PlanStroke>,
+    segments: PlanSegments,
     layers: Vec<(PlanLineWeight, Handle<GizmoAsset>)>,
 }
 
 struct SymbolInstance {
     owner: ElementId,
-    symbol: DefinitionId,
+    key: AssetKey,
+    /// Height of the occurrence's bottom above its origin.
+    base: f32,
+    /// Mirror about the footprint centre, in the plan frame.
+    local: Mat4,
     placement: Transform,
     gizmos: Vec<Entity>,
 }
@@ -94,7 +116,7 @@ pub struct PlanSymbolPresentation {
     /// world-Y band of the shown level.
     observed_range: Option<(f32, f32)>,
     observed_generation: Option<RegistryGeneration>,
-    assets: HashMap<DefinitionId, SymbolAsset>,
+    assets: HashMap<AssetKey, SymbolAsset>,
     instances: HashMap<Entity, SymbolInstance>,
     owners: HashSet<ElementId>,
     substituted: HashSet<Entity>,
@@ -156,16 +178,39 @@ fn symbol_definition<'a>(
     None
 }
 
-/// Seen from above, keep only the yaw of an occurrence's placement.
-fn plan_placement(transform: &GlobalTransform) -> Transform {
+/// The plan frame of an occurrence: its position and, seen from above, only
+/// the yaw of its rotation.
+fn plan_frame(transform: &GlobalTransform) -> Transform {
     let (_, rotation, translation) = transform.to_scale_rotation_translation();
     let x = rotation * Vec3::X;
     let yaw = (-x.z).atan2(x.x);
     Transform {
-        translation: translation + Vec3::Y * SYMBOL_LIFT_M,
+        translation,
         rotation: Quat::from_rotation_y(yaw),
         scale: Vec3::ONE,
     }
+}
+
+/// Where a symbol's gizmos go: the plan frame at the occurrence's base
+/// (`base` above its origin), lifted, then `local`.
+fn placement(frame: &Transform, base: f32, local: Mat4) -> Transform {
+    let mut lifted = *frame;
+    lifted.translation.y += base + SYMBOL_LIFT_M;
+    Transform::from_matrix(lifted.to_matrix() * local)
+}
+
+/// Mirror about the footprint centre for the occurrence's plan flip.
+fn flip_matrix(flip: PlanFlip, center: Vec3) -> Mat4 {
+    if !flip.x && !flip.z {
+        return Mat4::IDENTITY;
+    }
+    let scale = Vec3::new(
+        if flip.x { -1.0 } else { 1.0 },
+        1.0,
+        if flip.z { -1.0 } else { 1.0 },
+    );
+    let pivot = Vec3::new(center.x, 0.0, center.z);
+    Mat4::from_translation(pivot) * Mat4::from_scale(scale) * Mat4::from_translation(-pivot)
 }
 
 fn shown_range(world: &World) -> Option<(f32, f32)> {
@@ -223,72 +268,202 @@ fn occurrence_set_changed(world: &mut World, state: &PlanSymbolPresentation) -> 
     let mut changed_identity =
         world.query_filtered::<(), Or<(Added<OccurrenceIdentity>, Changed<OccurrenceIdentity>)>>();
     let mut added_parts = world.query_filtered::<(), Added<GeneratedOccurrencePart>>();
+    // Footprint-sized symbols wait for Bevy to bound their meshes.
+    let mut bounds = world.query_filtered::<(), (
+        Or<(With<GeneratedOccurrencePart>, With<OccurrenceIdentity>)>,
+        Changed<Aabb>,
+    )>();
     changed_identity.iter(world).next().is_some()
         || added_parts.iter(world).next().is_some()
+        || bounds.iter(world).next().is_some()
         || state
             .instances
             .keys()
             .any(|entity| world.get::<OccurrenceIdentity>(*entity).is_none())
 }
 
-fn in_range(placement: &Transform, range: (f32, f32)) -> bool {
-    let y = placement.translation.y - SYMBOL_LIFT_M;
+/// Whether an occurrence whose base is `base` above its origin stands on
+/// the shown level.
+fn in_range(frame: &Transform, base: f32, range: (f32, f32)) -> bool {
+    let y = frame.translation.y + base;
     y >= range.0 && y <= range.1
 }
 
+/// The plan-frame box of an occurrence's meshes, once Bevy has bounded them.
+fn footprint(world: &World, meshes: &[Entity], frame: &Transform) -> Option<(Vec3, Vec3)> {
+    let to_plan = frame.to_matrix().inverse();
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for mesh in meshes {
+        let (Some(aabb), Some(transform)) = (
+            world.get::<Aabb>(*mesh),
+            world.get::<GlobalTransform>(*mesh),
+        ) else {
+            continue;
+        };
+        let to_frame = to_plan * transform.to_matrix();
+        let (center, half) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
+        for corner in 0..8 {
+            let sign = Vec3::new(
+                if corner & 1 == 0 { -1.0 } else { 1.0 },
+                if corner & 2 == 0 { -1.0 } else { 1.0 },
+                if corner & 4 == 0 { -1.0 } else { 1.0 },
+            );
+            let point = to_frame.transform_point3(center + half * sign);
+            min = min.min(point);
+            max = max.max(point);
+        }
+    }
+    min.cmple(max).all().then_some((min, max))
+}
+
+/// Variables a symbol is evaluated with for one occurrence: its footprint,
+/// the symbol's own parameter defaults, then the occurrence's resolved
+/// parameters.
+fn symbol_variables(
+    defs: &impl DefinitionLookup,
+    symbol: &DefinitionId,
+    identity: &OccurrenceIdentity,
+    bounds: Option<(Vec3, Vec3)>,
+) -> PlanVariables {
+    let parameters = |id: &DefinitionId, overrides: &OverrideMap| {
+        defs.resolve_params(id, overrides)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(name, param)| {
+                let value = match &param.value {
+                    serde_json::Value::Bool(flag) => PlanVariable::Flag(*flag),
+                    other => PlanVariable::Number(other.as_f64()?),
+                };
+                Some((name, value))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut values = bounds
+        .map(|(min, max)| PlanVariables::footprint(min, max))
+        .unwrap_or_default();
+    values.extend(parameters(symbol, &OverrideMap::default()));
+    values.extend(parameters(&identity.definition_id, &identity.overrides));
+    PlanVariables::new(values)
+}
+
+struct Wanted {
+    owner: ElementId,
+    base: f32,
+    key: AssetKey,
+    local: Mat4,
+    frame: Transform,
+}
+
 fn full_sync(world: &mut World, state: &mut PlanSymbolPresentation, range: (f32, f32)) {
-    // 1. Which occurrences show which symbol, and where.
-    let mut wanted: HashMap<Entity, (ElementId, DefinitionId, Transform)> = HashMap::new();
-    let mut linework: HashMap<DefinitionId, Vec<PlanStroke>> = HashMap::new();
+    // Meshes per owner, for footprints and substitution.
+    let mut mesh_query = world.query_filtered::<
+        (Entity, Option<&ElementId>, Option<&GeneratedOccurrencePart>),
+        With<Mesh3d>,
+    >();
+    let mut meshes_of: HashMap<ElementId, Vec<Entity>> = HashMap::new();
+    for (entity, id, part) in mesh_query.iter(world) {
+        if let Some(owner) = part.map(|part| part.owner).or(id.copied()) {
+            meshes_of.entry(owner).or_default().push(entity);
+        }
+    }
+
+    // 1. Which occurrences show which evaluated symbol, and where.
+    let mut wanted: HashMap<Entity, Wanted> = HashMap::new();
+    let mut evaluated: HashMap<AssetKey, (Vec<PlanStroke>, PlanSegments)> = HashMap::new();
+    let mut failures = 0;
     let mut occurrences =
         world.query::<(Entity, &ElementId, &OccurrenceIdentity, &GlobalTransform)>();
     if let Some(defs) = world.try_definitions() {
         for (entity, owner, identity, transform) in occurrences.iter(world) {
-            let placement = plan_placement(transform);
-            if !in_range(&placement, range) {
-                continue;
-            }
             let Some(symbol) = symbol_definition(&defs, &identity.definition_id) else {
                 continue;
             };
             let Some(plan) = symbol.body.plan.as_ref() else {
                 continue;
             };
-            linework
-                .entry(symbol.id.clone())
-                .or_insert_with(|| plan.linework.clone());
-            wanted.insert(entity, (*owner, symbol.id.clone(), placement));
+            let frame = plan_frame(transform);
+            let bounds = footprint(
+                world,
+                meshes_of.get(owner).map_or(&[], Vec::as_slice),
+                &frame,
+            );
+            let needs_bounds = !plan.is_static() || identity.plan_flip.is_flipped();
+            if needs_bounds && bounds.is_none() {
+                // Not bounded yet: keep the 3D body until it is.
+                continue;
+            }
+            // An object stands on the level its bottom is on, wherever its
+            // origin is (a door's origin may sit above the cut).
+            let base = bounds.map_or(0.0, |(min, _)| min.y);
+            if !in_range(&frame, base, range) {
+                continue;
+            }
+            let variables = if plan.is_static() {
+                PlanVariables::default()
+            } else {
+                symbol_variables(&defs, &symbol.id, identity, bounds)
+            };
+            let key: AssetKey = (symbol.id.clone(), variables.key());
+            if !evaluated.contains_key(&key)
+                && !state
+                    .assets
+                    .get(&key)
+                    .is_some_and(|asset| asset.linework == plan.linework)
+            {
+                match plan.evaluate(&variables) {
+                    Ok(segments) => {
+                        evaluated.insert(key.clone(), (plan.linework.clone(), segments));
+                    }
+                    Err(_) => {
+                        failures += 1;
+                        continue;
+                    }
+                }
+            }
+            let center = bounds.map_or(Vec3::ZERO, |(min, max)| (min + max) / 2.0);
+            wanted.insert(
+                entity,
+                Wanted {
+                    owner: *owner,
+                    base,
+                    key,
+                    local: flip_matrix(identity.plan_flip, center),
+                    frame,
+                },
+            );
         }
     }
 
-    // 2. Retained assets, rebuilt only when a symbol's linework changed.
-    state
+    // 2. Retained assets: build new evaluations, drop changed linework.
+    let stale: Vec<AssetKey> = state
         .assets
-        .retain(|id, asset| linework.get(id).is_some_and(|l| *l == asset.linework));
-    for (id, strokes) in &linework {
-        if state.assets.contains_key(id) {
-            continue;
+        .keys()
+        .filter(|key| evaluated.contains_key(*key))
+        .cloned()
+        .collect();
+    for key in stale {
+        if let Some(asset) = state.assets.remove(&key) {
+            release_asset(world, asset);
         }
-        let representation = crate::plugins::modeling::plan_symbol::PlanRepresentation {
-            linework: strokes.clone(),
-            paired_definition: None,
-        };
+    }
+    for (key, (linework, segments)) in evaluated {
         let mut gizmo_assets = world.resource_mut::<Assets<GizmoAsset>>();
-        let layers = representation
-            .local_segments()
-            .into_iter()
-            .map(|(weight, segments)| {
+        let layers = segments
+            .iter()
+            .map(|(weight, lines)| {
                 let mut asset = GizmoAsset::new();
-                for (a, b) in segments {
-                    asset.line(a, b, Color::BLACK);
+                for (a, b) in lines {
+                    asset.line(*a, *b, Color::BLACK);
                 }
-                (weight, gizmo_assets.add(asset))
+                (*weight, gizmo_assets.add(asset))
             })
             .collect();
         state.assets.insert(
-            id.clone(),
+            key,
             SymbolAsset {
-                linework: strokes.clone(),
+                linework,
+                segments,
                 layers,
             },
         );
@@ -297,14 +472,14 @@ fn full_sync(world: &mut World, state: &mut PlanSymbolPresentation, range: (f32,
     // 3. Instances: keep matching ones, respawn changed ones, drop the rest.
     let existing: Vec<Entity> = state.instances.keys().copied().collect();
     for entity in existing {
-        let keep = wanted.get(&entity).is_some_and(|(owner, symbol, _)| {
+        let keep = wanted.get(&entity).is_some_and(|want| {
             let instance = &state.instances[&entity];
-            instance.owner == *owner
-                && instance.symbol == *symbol
+            instance.owner == want.owner
+                && instance.key == want.key
                 && instance.gizmos.len()
                     == state
                         .assets
-                        .get(symbol)
+                        .get(&want.key)
                         .map_or(0, |asset| asset.layers.len())
                 && instance
                     .gizmos
@@ -317,15 +492,18 @@ fn full_sync(world: &mut World, state: &mut PlanSymbolPresentation, range: (f32,
             }
         }
     }
-    for (entity, (owner, symbol, placement)) in &wanted {
-        if let Some(instance) = state.instances.get_mut(entity) {
-            if instance.placement != *placement {
-                instance.placement = *placement;
-                set_transforms(world, &instance.gizmos, *placement);
+    for (entity, want) in wanted {
+        let at = placement(&want.frame, want.base, want.local);
+        if let Some(instance) = state.instances.get_mut(&entity) {
+            instance.local = want.local;
+            instance.base = want.base;
+            if instance.placement != at {
+                instance.placement = at;
+                set_transforms(world, &instance.gizmos, at);
             }
             continue;
         }
-        let Some(asset) = state.assets.get(symbol) else {
+        let Some(asset) = state.assets.get(&want.key) else {
             continue;
         };
         let gizmos = asset
@@ -344,47 +522,44 @@ fn full_sync(world: &mut World, state: &mut PlanSymbolPresentation, range: (f32,
                             },
                             depth_bias: SYMBOL_DEPTH_BIAS,
                         },
-                        *placement,
+                        at,
                     ))
                     .id()
             })
             .collect();
         state.instances.insert(
-            *entity,
+            entity,
             SymbolInstance {
-                owner: *owner,
-                symbol: symbol.clone(),
-                placement: *placement,
+                owner: want.owner,
+                key: want.key,
+                base: want.base,
+                local: want.local,
+                placement: at,
                 gizmos,
             },
         );
     }
     // Drop assets no instance uses any more.
-    let used: HashSet<&DefinitionId> = state.instances.values().map(|i| &i.symbol).collect();
-    let unused: Vec<DefinitionId> = state
+    let used: HashSet<&AssetKey> = state.instances.values().map(|i| &i.key).collect();
+    let unused: Vec<AssetKey> = state
         .assets
         .keys()
-        .filter(|id| !used.contains(id))
+        .filter(|key| !used.contains(key))
         .cloned()
         .collect();
-    for id in unused {
-        if let Some(asset) = state.assets.remove(&id) {
+    for key in unused {
+        if let Some(asset) = state.assets.remove(&key) {
             release_asset(world, asset);
         }
     }
 
     // 4. Hide the substituted occurrences' meshes.
     let owners: HashSet<ElementId> = state.instances.values().map(|i| i.owner).collect();
-    let mut meshes =
-        world.query_filtered::<(Entity, Option<&ElementId>, Option<&GeneratedOccurrencePart>), With<Mesh3d>>();
-    let substituted: HashSet<Entity> = meshes
-        .iter(world)
-        .filter(|(_, id, part)| {
-            part.map(|part| part.owner)
-                .or(id.copied())
-                .is_some_and(|owner| owners.contains(&owner))
-        })
-        .map(|(entity, _, _)| entity)
+    let substituted: HashSet<Entity> = owners
+        .iter()
+        .filter_map(|owner| meshes_of.get(owner))
+        .flatten()
+        .copied()
         .collect();
     apply_substitution(world, state, substituted);
     if owners != state.owners {
@@ -393,6 +568,7 @@ fn full_sync(world: &mut World, state: &mut PlanSymbolPresentation, range: (f32,
             edges.mark_dirty();
         }
     }
+    state.stats.evaluation_failures = failures;
     refresh_stats(state);
 }
 
@@ -406,7 +582,7 @@ fn update_moved(world: &mut World, state: &mut PlanSymbolPresentation, range: (f
         .map(|(entity, transform, identity)| {
             (
                 entity,
-                plan_placement(transform),
+                plan_frame(transform),
                 identity.definition_id.clone(),
             )
         })
@@ -415,23 +591,23 @@ fn update_moved(world: &mut World, state: &mut PlanSymbolPresentation, range: (f
         return;
     }
     let mut resync = false;
-    for (entity, placement, definition) in moved {
+    for (entity, frame, definition) in moved {
         match state.instances.get_mut(&entity) {
             // Moving off the shown level changes membership.
-            Some(_) if !in_range(&placement, range) => resync = true,
+            Some(instance) if !in_range(&frame, instance.base, range) => resync = true,
             Some(instance) => {
-                if instance.placement != placement {
-                    instance.placement = placement;
-                    set_transforms(world, &instance.gizmos, placement);
+                let at = placement(&frame, instance.base, instance.local);
+                if instance.placement != at {
+                    instance.placement = at;
+                    set_transforms(world, &instance.gizmos, at);
                     state.stats.transform_updates += 1;
                 }
             }
-            // A symbol-bearing occurrence moved onto the shown level.
+            // A symbol-bearing occurrence moved; it may now be on the level.
             None => {
-                resync |= in_range(&placement, range)
-                    && world
-                        .try_definitions()
-                        .is_some_and(|defs| symbol_definition(&defs, &definition).is_some());
+                resync |= world
+                    .try_definitions()
+                    .is_some_and(|defs| symbol_definition(&defs, &definition).is_some());
             }
         }
     }
@@ -508,6 +684,77 @@ fn refresh_stats(state: &mut PlanSymbolPresentation) {
     state.stats.substituted_mesh_count = state.substituted.len();
 }
 
+/// `drafting.flip_plan_symbol`: mirror the plan symbol of the given (or
+/// selected) occurrences about their footprint centre, as one undoable edit.
+pub(crate) fn execute_flip_plan_symbol(
+    world: &mut World,
+    params: &serde_json::Value,
+) -> Result<CommandResult, String> {
+    let axis = params
+        .get("axis")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("x");
+    if !matches!(axis, "x" | "z") {
+        return Err("axis must be \"x\" (hinge side) or \"z\" (swing side)".into());
+    }
+    let targets: Vec<ElementId> = match params.get("element_ids") {
+        Some(serde_json::Value::Array(ids)) => ids
+            .iter()
+            .map(|id| {
+                id.as_u64()
+                    .map(ElementId)
+                    .ok_or("element_ids must be integers")
+            })
+            .collect::<Result<_, _>>()?,
+        _ => world
+            .query_filtered::<&ElementId, (With<Selected>, With<OccurrenceIdentity>)>()
+            .iter(world)
+            .copied()
+            .collect(),
+    };
+    let registry = world.resource::<CapabilityRegistry>();
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    for id in &targets {
+        let snapshot = find_entity_by_element_id_readonly(world, *id)
+            .and_then(|entity| world.get_entity(entity).ok())
+            .and_then(|entity| registry.capture_snapshot(&entity, world))
+            .ok_or_else(|| format!("element {} not found", id.0))?;
+        let mut next = snapshot
+            .0
+            .as_any()
+            .downcast_ref::<OccurrenceSnapshot>()
+            .ok_or_else(|| format!("element {} is not an occurrence", id.0))?
+            .clone();
+        let flip = &mut next.identity.plan_flip;
+        if axis == "x" {
+            flip.x = !flip.x;
+        } else {
+            flip.z = !flip.z;
+        }
+        before.push(snapshot);
+        after.push(BoxedEntity(Box::new(next)));
+    }
+    if before.is_empty() {
+        return Err("select one or more occurrences, or pass element_ids".into());
+    }
+    enqueue_apply_entity_changes(
+        world,
+        ApplyEntityChangesCommand {
+            label: "Flip plan symbol",
+            before,
+            after,
+        },
+    );
+    Ok(CommandResult {
+        output: Some(serde_json::json!({
+            "flipped": targets.iter().map(|id| id.0).collect::<Vec<_>>(),
+            "axis": axis,
+        })),
+        ..CommandResult::default()
+    })
+}
+
 /// Exports draw the same symbols the plan view shows.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PlanSymbolContributor;
@@ -521,30 +768,24 @@ impl DrawingSceneContributor for PlanSymbolContributor {
         if scope.live {
             return;
         }
-        let (Some(state), Some(defs)) = (
-            world.get_resource::<PlanSymbolPresentation>(),
-            world.try_definitions(),
-        ) else {
+        let Some(state) = world.get_resource::<PlanSymbolPresentation>() else {
             return;
         };
         for instance in state.instances.values() {
             if !scope.includes(instance.owner) {
                 continue;
             }
-            let Some(plan) = defs
-                .get(&instance.symbol)
-                .and_then(|definition| definition.body.plan.as_ref())
-            else {
+            let Some(asset) = state.assets.get(&instance.key) else {
                 continue;
             };
             let matrix = instance.placement.to_matrix();
-            for (weight, segments) in plan.local_segments() {
+            for (weight, segments) in &asset.segments {
                 out.lines
-                    .extend(segments.into_iter().map(|(a, b)| ContributedLine {
+                    .extend(segments.iter().map(|(a, b)| ContributedLine {
                         owner: instance.owner,
-                        a: matrix.transform_point3(a),
-                        b: matrix.transform_point3(b),
-                        stroke: sheet_stroke(weight),
+                        a: matrix.transform_point3(*a),
+                        b: matrix.transform_point3(*b),
+                        stroke: sheet_stroke(*weight),
                     }));
             }
         }
@@ -609,7 +850,10 @@ mod tests {
     fn square() -> PlanRepresentation {
         PlanRepresentation {
             linework: vec![PlanStroke::Polyline {
-                points: vec![[0.0, 0.0], [0.6, 0.0], [0.6, 0.6], [0.0, 0.6]],
+                points: [[0.0, 0.0], [0.6, 0.0], [0.6, 0.6], [0.0, 0.6]]
+                    .into_iter()
+                    .map(|[x, z]| [x.into(), z.into()])
+                    .collect(),
                 closed: true,
                 weight: PlanLineWeight::Medium,
             }],
@@ -758,6 +1002,89 @@ mod tests {
         assert!(gizmo_transforms(&mut world).is_empty());
         assert!(world.get::<PlanSymbolSubstitute>(washer_mesh).is_none());
         assert!(world.resource::<Assets<GizmoAsset>>().is_empty());
+    }
+
+    #[test]
+    fn sized_symbols_wait_for_bounds_and_mirror_about_the_footprint() {
+        let mut world = world();
+        // A door symbol sized from the footprint: leaf from the hinge jamb.
+        let door: PlanRepresentation = serde_json::from_value(serde_json::json!({
+            "linework": [{"type": "polyline", "points": [["min_x", 0.0], ["min_x", "-width"]]}]
+        }))
+        .unwrap();
+        world.insert_definition(definition("door", DefinitionKind::Solid, Some(door)));
+        let at = Vec3::new(1.0, 0.5, 0.0);
+        let transform = Transform::from_translation(at);
+        let occurrence = world
+            .spawn((
+                ElementId(7),
+                OccurrenceIdentity::new(DefinitionId("door".into()), 1),
+                transform,
+                GlobalTransform::from(transform),
+            ))
+            .id();
+        let mesh = world
+            .spawn((
+                GeneratedOccurrencePart {
+                    owner: ElementId(7),
+                    slot_path: "body".into(),
+                    definition_id: DefinitionId("door".into()),
+                },
+                Mesh3d(Handle::default()),
+                GlobalTransform::from(transform),
+            ))
+            .id();
+        world
+            .resource_mut::<DraftingWorkspaceState>()
+            .activate_for_test();
+        step(&mut world);
+        assert!(gizmo_transforms(&mut world).is_empty(), "no bounds yet");
+
+        // Bevy bounds the mesh: a 0.9 m door leaf, 0.1 m thick.
+        world.entity_mut(mesh).insert(Aabb::from_min_max(
+            Vec3::new(-0.45, 0.0, -0.05),
+            Vec3::new(0.45, 2.1, 0.05),
+        ));
+        step(&mut world);
+        let segment = |world: &mut World| {
+            let state = world.resource::<PlanSymbolPresentation>();
+            let instance = &state.instances[&occurrence];
+            let (a, b) = state.assets[&instance.key].segments[0].1[0];
+            let m = instance.placement.to_matrix();
+            (m.transform_point3(a), m.transform_point3(b))
+        };
+        let (a, b) = segment(&mut world);
+        assert!((a - Vec3::new(0.55, 0.505, 0.0)).length() < 1e-4, "{a}");
+        assert!((b - Vec3::new(0.55, 0.505, -0.9)).length() < 1e-4, "{b}");
+
+        // Flip the hinge side: the leaf moves to the other jamb.
+        let mut identity = world.get::<OccurrenceIdentity>(occurrence).unwrap().clone();
+        identity.plan_flip.x = true;
+        world.entity_mut(occurrence).insert(identity);
+        step(&mut world);
+        let (a, b) = segment(&mut world);
+        assert!((a - Vec3::new(1.45, 0.505, 0.0)).length() < 1e-4, "{a}");
+        assert!((b - Vec3::new(1.45, 0.505, -0.9)).length() < 1e-4, "{b}");
+
+        // Dragging keeps the mirror and only moves the gizmo.
+        let syncs = world
+            .resource::<PlanSymbolPresentation>()
+            .stats()
+            .full_syncs;
+        let moved = Transform::from_xyz(2.0, 0.5, 0.0);
+        world
+            .entity_mut(occurrence)
+            .insert((moved, GlobalTransform::from(moved)));
+        step(&mut world);
+        assert_eq!(
+            world
+                .resource::<PlanSymbolPresentation>()
+                .stats()
+                .full_syncs,
+            syncs
+        );
+        let (a, _) = segment(&mut world);
+        assert!((a - Vec3::new(2.45, 0.505, 0.0)).length() < 1e-4, "{a}");
     }
 
     #[test]
