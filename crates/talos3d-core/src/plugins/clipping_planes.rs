@@ -69,6 +69,13 @@ impl ClipPlaneNode {
     }
 }
 
+/// Marker: a session-only clip plane owned by a presentation mode (for example
+/// the Floor Plan cut). It cuts the view exactly like an authored section, but
+/// it carries no `ElementId`, so it is never persisted, listed, selected or
+/// exported as a model element, and it draws no plane gizmo.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct PresentationClipPlane;
+
 /// Marker: this mesh entity is currently hidden because it lies on the clipped
 /// side of at least one active [`ClipPlaneNode`].
 #[derive(Component, Debug, Clone)]
@@ -270,7 +277,10 @@ fn apply_visibility_for_entity(
 }
 
 /// Draw a square outline and normal arrow for every active clip plane.
-fn draw_clip_plane_gizmos(clip_planes: Query<&ClipPlaneNode>, mut gizmos: Gizmos) {
+fn draw_clip_plane_gizmos(
+    clip_planes: Query<&ClipPlaneNode, Without<PresentationClipPlane>>,
+    mut gizmos: Gizmos,
+) {
     let color = Color::srgba(0.2, 0.6, 1.0, 0.8);
     for plane in clip_planes.iter().filter(|p| p.active) {
         draw_plane_gizmo(plane, &mut gizmos, color);
@@ -1052,5 +1062,26 @@ mod tests {
         assert_eq!(restored.1.name, "Section A-A");
         assert_eq!(restored.1.origin, Vec3::new(0.0, 2.0, 0.0));
         assert!(restored.1.active);
+    }
+
+    #[test]
+    fn presentation_planes_are_never_persisted_or_restored_away() {
+        let mut world = World::new();
+        world.insert_resource(DocumentProperties::default());
+        let cut = world
+            .spawn((PresentationClipPlane, ClipPlaneNode::at_y(1.2)))
+            .id();
+        sync_section_views(&mut world);
+        assert!(!world
+            .resource::<DocumentProperties>()
+            .domain_defaults
+            .contains_key(SECTION_VIEW_METADATA_KEY));
+        // Replaying document section views must not despawn the session cut.
+        world
+            .resource_mut::<DocumentProperties>()
+            .domain_defaults
+            .insert(SECTION_VIEW_METADATA_KEY.to_string(), serde_json::json!([]));
+        sync_section_views(&mut world);
+        assert!(world.get::<ClipPlaneNode>(cut).is_some());
     }
 }

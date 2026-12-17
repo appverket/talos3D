@@ -41,8 +41,12 @@ pub fn capture_view_glb(world: &mut World) -> Result<Vec<u8>, String> {
     {
         return Err("Finish the current edit before publishing a view".into());
     }
-    if !crate::plugins::vector_drawing::collect_active_clip_planes(world).is_empty() {
+    // Clipped meshes are hidden, so a published view would silently lose them.
+    if !crate::plugins::vector_drawing::collect_authored_clip_planes(world).is_empty() {
         return Err("Turn off section cuts before publishing this model".into());
+    }
+    if !crate::plugins::vector_drawing::collect_active_clip_planes(world).is_empty() {
+        return Err("Leave Floor Plan Mode before publishing this model".into());
     }
     let visible_owners = super::visible_authored_owners(world);
     let entries: Vec<_> = world

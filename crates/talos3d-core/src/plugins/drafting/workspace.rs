@@ -100,6 +100,23 @@ impl DraftingWorkspaceState {
     /// Select the durable Draft consumed by the one workspace controller.
     /// Returns whether the selection actually changed, preserving bounded
     /// Bevy invalidation on idempotent agent calls.
+    #[cfg(test)]
+    pub(crate) fn activate_for_test(&mut self) {
+        self.baseline = Some(DraftingWorkspaceBaseline {
+            render: RenderSettings::default(),
+            camera_controls: CameraControlsState::default(),
+            orbit: None,
+            annotation_visibility: DraftingVisibility::default(),
+            compass_enabled: None,
+            drawing_plane: None,
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deactivate_for_test(&mut self) {
+        self.baseline = None;
+    }
+
     pub fn select_draft(&mut self, draft_id: Option<ElementId>) -> bool {
         if self.active_draft_id == draft_id {
             return false;
@@ -136,6 +153,7 @@ pub fn execute_toggle_drafting_workspace(
         exit_drafting(world)?;
         set_feedback(world, "Drafting disabled");
     }
+    super::plan_cut::sync_plan_cut_plane(world);
     // The transition changed the paper-fill setting. Apply the resulting
     // surface overrides now so the report below (and any read right after this
     // command) describes the settled state, not the previous frame's.
@@ -180,7 +198,9 @@ fn workspace_result(world: &World, active: bool) -> CommandResult {
                 "overlay_count": stats.overlay_count,
                 "cached_asset_count": stats.cached_asset_count,
                 "assets_built_total": stats.assets_built_total,
-                "scoped_out_count": stats.scoped_out_count
+                "scoped_out_count": stats.scoped_out_count,
+                "clipped_overlay_count": stats.clipped_overlay_count,
+                "culled_count": stats.culled_count
             })
         });
     let surface_evidence = drafting_surface_evidence(world);
@@ -197,7 +217,8 @@ fn workspace_result(world: &World, active: bool) -> CommandResult {
             "active_draft": super::draft::inspect_active_draft(world),
             "authoring": inspect_authoring_contract(world),
             "drawing_scene": drawing_scene,
-            "model_edges": model_edges
+            "model_edges": model_edges,
+            "plan_cut": super::plan_cut::plan_cut_report(world)
         })),
         ..CommandResult::default()
     }

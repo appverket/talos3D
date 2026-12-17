@@ -15,11 +15,20 @@
 //! - subject selection reruns only on model/scope invalidation, never on
 //!   camera motion.
 //!
+//! Clip planes (authored sections and the Floor Plan cut) apply to edges as
+//! they do to surfaces. Each instance is classified once per plane-set or
+//! transform change against its edge bounds: wholly visible instances keep the
+//! shared asset, wholly clipped ones draw nothing, and only instances the cut
+//! crosses get their own clipped asset. Camera motion never reaches this.
+//!
 //! Draft scoping matches export: meshes outside the active Draft's members
 //! neither draw edges nor occlude, because they are moved onto a render layer
 //! no camera renders while Drafting is active.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use bevy::{
     asset::{AssetEvent, AssetId},
@@ -38,6 +47,7 @@ use crate::{
 };
 
 use super::capture::{active_draft_members, drawing_scene_subjects};
+use crate::plugins::vector_drawing::{collect_active_clip_planes, ClipPlane};
 
 /// Render layer no camera renders. Draft-scoped-out meshes live here while
 /// Drafting is active and get their original layers back afterwards.
@@ -53,10 +63,92 @@ const LIVE_EDGE_DEPTH_BIAS: f32 = -0.0015;
 #[derive(Component)]
 pub(crate) struct LiveModelEdges;
 
-#[derive(Debug, Clone, Copy)]
+/// A source mesh's feature edges, shared by every instance of that mesh.
+#[derive(Debug, Clone)]
+struct EdgeSet {
+    handle: Handle<GizmoAsset>,
+    segments: Arc<[(Vec3, Vec3)]>,
+    min: Vec3,
+    max: Vec3,
+}
+
+#[derive(Debug, Clone)]
 struct EdgeOverlay {
     child: Entity,
     mesh: AssetId<Mesh>,
+    transform: GlobalTransform,
+    /// Present only for an instance a clip plane crosses.
+    clipped: Option<Handle<GizmoAsset>>,
+}
+
+/// How an instance's edges relate to the active clip planes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipClass {
+    Visible,
+    Crossing,
+    Clipped,
+}
+
+/// Tolerance for coplanar edges, matching whole-mesh clip culling.
+const CLIP_EPSILON: f32 = 1e-5;
+
+/// A world plane (`normal` toward the visible side) expressed in an
+/// instance's local space as `(n, d)` with `n·p + d >= 0` visible. `n` is not
+/// renormalised: only the sign matters, so a scaled instance stays exact.
+fn local_plane(transform: &GlobalTransform, (origin, normal): ClipPlane) -> (Vec3, f32) {
+    let affine = transform.affine();
+    let matrix = bevy::math::Mat3::from(affine.matrix3);
+    let local_normal = matrix.transpose() * normal;
+    let offset = normal.dot(Vec3::from(affine.translation) - origin);
+    (local_normal, offset)
+}
+
+fn classify(edges: &EdgeSet, planes: &[(Vec3, f32)]) -> ClipClass {
+    let centre = (edges.min + edges.max) * 0.5;
+    let half = (edges.max - edges.min) * 0.5;
+    let mut crossing = false;
+    for (normal, offset) in planes {
+        let mid = normal.dot(centre) + offset;
+        let radius = normal.abs().dot(half);
+        let tolerance = CLIP_EPSILON * normal.length().max(1.0);
+        if mid + radius < -tolerance {
+            return ClipClass::Clipped;
+        }
+        crossing |= mid - radius < -tolerance;
+    }
+    if crossing {
+        ClipClass::Crossing
+    } else {
+        ClipClass::Visible
+    }
+}
+
+/// Clip local-space segments to the visible side of every plane.
+fn clip_segments(segments: &[(Vec3, Vec3)], planes: &[(Vec3, f32)]) -> Vec<(Vec3, Vec3)> {
+    segments
+        .iter()
+        .filter_map(|&(mut a, mut b)| {
+            for (normal, offset) in planes {
+                let da = normal.dot(a) + offset;
+                let db = normal.dot(b) + offset;
+                match (da < 0.0, db < 0.0) {
+                    (true, true) => return None,
+                    (true, false) => a = a + (b - a) * (da / (da - db)),
+                    (false, true) => b = a + (b - a) * (da / (da - db)),
+                    (false, false) => {}
+                }
+            }
+            (a.distance_squared(b) > 1e-12).then_some((a, b))
+        })
+        .collect()
+}
+
+fn gizmo_asset(segments: impl IntoIterator<Item = (Vec3, Vec3)>) -> GizmoAsset {
+    let mut asset = GizmoAsset::new();
+    for (a, b) in segments {
+        asset.line(a, b, Color::BLACK);
+    }
+    asset
 }
 
 /// Inspectable evidence that live edges are invalidation-bounded.
@@ -68,15 +160,20 @@ pub struct LiveModelEdgeStats {
     pub cached_asset_count: usize,
     pub assets_built_total: u64,
     pub scoped_out_count: usize,
+    /// Instances a clip plane crosses, drawn from their own clipped asset.
+    pub clipped_overlay_count: usize,
+    /// Instances wholly on the clipped side, drawing no edges.
+    pub culled_count: usize,
 }
 
 /// Transient GPU edge state. Never persisted.
 #[derive(Resource)]
 pub struct DrawingSceneLiveEdges {
     dirty: bool,
-    assets: HashMap<AssetId<Mesh>, Option<Handle<GizmoAsset>>>,
+    assets: HashMap<AssetId<Mesh>, Option<EdgeSet>>,
     overlays: HashMap<Entity, EdgeOverlay>,
     scoped_out: HashMap<Entity, Option<RenderLayers>>,
+    planes: Vec<ClipPlane>,
     stats: LiveModelEdgeStats,
 }
 
@@ -87,6 +184,7 @@ impl Default for DrawingSceneLiveEdges {
             assets: HashMap::new(),
             overlays: HashMap::new(),
             scoped_out: HashMap::new(),
+            planes: Vec::new(),
             stats: LiveModelEdgeStats::default(),
         }
     }
@@ -161,35 +259,70 @@ pub(crate) fn sync_live_model_edges(
 }
 
 fn sync_subjects(world: &mut World, state: &mut DrawingSceneLiveEdges) {
-    let desired: HashMap<Entity, Handle<Mesh>> = drawing_scene_subjects(world)
+    let desired: HashMap<Entity, (Handle<Mesh>, GlobalTransform)> = drawing_scene_subjects(world)
         .into_iter()
-        .map(|(_, subject)| (subject.entity, subject.mesh_handle))
+        .map(|(_, subject)| {
+            (
+                subject.entity,
+                (subject.mesh_handle, subject.mesh_transform),
+            )
+        })
         .collect();
+    let planes = collect_active_clip_planes(world);
+    let planes_changed = planes != state.planes;
+    state.planes = planes;
+    let clipping = !state.planes.is_empty();
 
-    // Remove overlays no longer wanted, or whose mesh identity changed.
+    // Remove overlays no longer wanted, whose mesh identity changed, or whose
+    // clip classification may have changed (new planes or a moved instance).
     let removals: Vec<Entity> = state
         .overlays
         .iter()
         .filter(|(entity, overlay)| {
-            desired
-                .get(*entity)
-                .is_none_or(|mesh| mesh.id() != overlay.mesh)
+            planes_changed
+                || desired.get(*entity).is_none_or(|(mesh, transform)| {
+                    mesh.id() != overlay.mesh || (clipping && *transform != overlay.transform)
+                })
                 || !state.assets.contains_key(&overlay.mesh)
         })
         .map(|(entity, _)| *entity)
         .collect();
     for entity in removals {
         if let Some(overlay) = state.overlays.remove(&entity) {
-            despawn_if_present(world, overlay.child);
+            release_overlay(world, overlay);
         }
     }
 
-    for (entity, mesh) in desired {
+    let mut culled = 0;
+    for (entity, (mesh, transform)) in desired {
         if state.overlays.contains_key(&entity) {
             continue;
         }
-        let Some(asset) = edge_asset(world, state, &mesh) else {
+        let Some(edges) = edge_asset(world, state, &mesh) else {
             continue;
+        };
+        let local_planes: Vec<(Vec3, f32)> = state
+            .planes
+            .iter()
+            .map(|plane| local_plane(&transform, *plane))
+            .collect();
+        let (asset, clipped) = match classify(&edges, &local_planes) {
+            ClipClass::Visible => (edges.handle, None),
+            ClipClass::Clipped => {
+                culled += 1;
+                continue;
+            }
+            ClipClass::Crossing => {
+                let segments = clip_segments(&edges.segments, &local_planes);
+                if segments.is_empty() {
+                    culled += 1;
+                    continue;
+                }
+                let handle = world
+                    .resource_mut::<Assets<GizmoAsset>>()
+                    .add(gizmo_asset(segments));
+                (handle.clone(), Some(handle))
+            }
         };
         let child = world
             .spawn((
@@ -211,9 +344,18 @@ fn sync_subjects(world: &mut World, state: &mut DrawingSceneLiveEdges) {
             EdgeOverlay {
                 child,
                 mesh: mesh.id(),
+                transform,
+                clipped,
             },
         );
     }
+    // Culled instances hold no overlay, so every sync re-counts all of them.
+    state.stats.culled_count = culled;
+    state.stats.clipped_overlay_count = state
+        .overlays
+        .values()
+        .filter(|overlay| overlay.clipped.is_some())
+        .count();
 }
 
 /// One shared edge asset per source mesh. A mesh with no feature edges is
@@ -222,24 +364,39 @@ fn edge_asset(
     world: &mut World,
     state: &mut DrawingSceneLiveEdges,
     mesh: &Handle<Mesh>,
-) -> Option<Handle<GizmoAsset>> {
+) -> Option<EdgeSet> {
     if let Some(cached) = state.assets.get(&mesh.id()) {
         return cached.clone();
     }
-    let segments = world
+    let segments: Option<Arc<[(Vec3, Vec3)]>> = world
         .get_resource::<Assets<Mesh>>()?
         .get(mesh)
-        .and_then(surface_mesh_feature_edges);
-    let handle = segments.map(|segments| {
-        let mut asset = GizmoAsset::new();
-        for (a, b) in segments {
-            asset.line(Vec3::from(a), Vec3::from(b), Color::BLACK);
-        }
+        .and_then(surface_mesh_feature_edges)
+        .filter(|segments| !segments.is_empty())
+        .map(|segments| {
+            segments
+                .into_iter()
+                .map(|(a, b)| (Vec3::from(a), Vec3::from(b)))
+                .collect()
+        });
+    let edges = segments.map(|segments| {
+        let (min, max) = segments.iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(min, max), (a, b)| (min.min(*a).min(*b), max.max(*a).max(*b)),
+        );
         state.stats.assets_built_total = state.stats.assets_built_total.saturating_add(1);
-        world.resource_mut::<Assets<GizmoAsset>>().add(asset)
+        let handle = world
+            .resource_mut::<Assets<GizmoAsset>>()
+            .add(gizmo_asset(segments.iter().copied()));
+        EdgeSet {
+            handle,
+            segments,
+            min,
+            max,
+        }
     });
-    state.assets.insert(mesh.id(), handle.clone());
-    handle
+    state.assets.insert(mesh.id(), edges.clone());
+    edges
 }
 
 /// Hide meshes outside the active Draft from every camera so they neither
@@ -289,19 +446,32 @@ fn sync_scope(world: &mut World, state: &mut DrawingSceneLiveEdges) {
     }
 }
 
+fn release_overlay(world: &mut World, overlay: EdgeOverlay) {
+    despawn_if_present(world, overlay.child);
+    if let (Some(handle), Some(mut assets)) = (
+        overlay.clipped,
+        world.get_resource_mut::<Assets<GizmoAsset>>(),
+    ) {
+        assets.remove(&handle);
+    }
+}
+
 fn teardown(world: &mut World, state: &mut DrawingSceneLiveEdges) {
-    for (_, overlay) in state.overlays.drain() {
-        despawn_if_present(world, overlay.child);
+    for (_, overlay) in state.overlays.drain().collect::<Vec<_>>() {
+        release_overlay(world, overlay);
     }
     for (entity, original) in state.scoped_out.drain().collect::<Vec<_>>() {
         restore_layers(world, entity, original);
     }
     if let Some(mut assets) = world.get_resource_mut::<Assets<GizmoAsset>>() {
-        for handle in state.assets.drain().filter_map(|(_, handle)| handle) {
-            assets.remove(&handle);
+        for edges in state.assets.drain().filter_map(|(_, edges)| edges) {
+            assets.remove(&edges.handle);
         }
     }
     state.assets.clear();
+    state.planes.clear();
+    state.stats.clipped_overlay_count = 0;
+    state.stats.culled_count = 0;
     state.stats.overlay_count = 0;
     state.stats.cached_asset_count = 0;
     state.stats.scoped_out_count = 0;
@@ -490,5 +660,96 @@ mod tests {
         assert_eq!(stats.sync_count, 2);
         assert_eq!(stats.assets_built_total, 1);
         assert_eq!(edge_children(&mut app).len(), 4);
+    }
+
+    fn spawn_cut(app: &mut App, y: f32) -> Entity {
+        app.world_mut()
+            .spawn(crate::plugins::clipping_planes::ClipPlaneNode {
+                name: "cut".into(),
+                origin: Vec3::new(0.0, y, 0.0),
+                normal: Vec3::NEG_Y,
+                active: true,
+            })
+            .id()
+    }
+
+    fn mark_dirty_and_update(app: &mut App) -> LiveModelEdgeStats {
+        app.world_mut()
+            .resource_mut::<DrawingSceneLiveEdges>()
+            .mark_dirty();
+        app.update();
+        app.world().resource::<DrawingSceneLiveEdges>().stats()
+    }
+
+    #[test]
+    fn clip_planes_classify_edges_and_clip_only_crossing_instances() {
+        let mut app = test_app();
+        set_drafting(&mut app, true);
+        // Above every cube: all visible, all sharing the one mesh asset.
+        let cut = spawn_cut(&mut app, 5.0);
+        let stats = mark_dirty_and_update(&mut app);
+        assert_eq!(stats.overlay_count, 4);
+        assert_eq!(stats.clipped_overlay_count, 0);
+        assert_eq!(stats.culled_count, 0);
+
+        // Through every cube (they span y -0.5..0.5): each crossing instance
+        // gets clipped edges, none of which rise above the cut.
+        app.world_mut()
+            .get_mut::<crate::plugins::clipping_planes::ClipPlaneNode>(cut)
+            .unwrap()
+            .origin
+            .y = 0.0;
+        let stats = mark_dirty_and_update(&mut app);
+        assert_eq!(stats.overlay_count, 4);
+        assert_eq!(stats.clipped_overlay_count, 4);
+        let state = app.world().resource::<DrawingSceneLiveEdges>();
+        let assets = app.world().resource::<Assets<GizmoAsset>>();
+        for overlay in state.overlays.values() {
+            let clipped = assets.get(overlay.clipped.as_ref().unwrap()).unwrap();
+            assert!(clipped.buffer().list_positions.iter().all(|p| p.y <= 1e-5));
+            assert!(!clipped.buffer().list_positions.is_empty());
+        }
+
+        // Below every cube: everything is culled and draws nothing.
+        app.world_mut()
+            .get_mut::<crate::plugins::clipping_planes::ClipPlaneNode>(cut)
+            .unwrap()
+            .origin
+            .y = -5.0;
+        let stats = mark_dirty_and_update(&mut app);
+        assert_eq!(stats.overlay_count, 0);
+        assert_eq!(stats.culled_count, 4);
+        assert!(edge_children(&mut app).is_empty());
+        assert_eq!(
+            app.world().resource::<Assets<GizmoAsset>>().iter().count(),
+            1,
+            "only the shared source asset remains; per-instance clips are released"
+        );
+        assert_eq!(
+            stats.assets_built_total, 1,
+            "plane changes never rebuild source edges"
+        );
+    }
+
+    #[test]
+    fn moving_a_crossing_instance_reclassifies_it() {
+        let mut app = test_app();
+        set_drafting(&mut app, true);
+        spawn_cut(&mut app, 0.0);
+        let stats = mark_dirty_and_update(&mut app);
+        assert_eq!(stats.clipped_overlay_count, 4);
+
+        let mut parts = app
+            .world_mut()
+            .query_filtered::<Entity, With<GeneratedOccurrencePart>>();
+        let moved = parts.iter(app.world()).next().unwrap();
+        *app.world_mut().get_mut::<GlobalTransform>(moved).unwrap() =
+            GlobalTransform::from_translation(Vec3::new(0.0, -3.0, 0.0));
+        let stats = mark_dirty_and_update(&mut app);
+        assert_eq!(stats.overlay_count, 4);
+        assert_eq!(
+            stats.clipped_overlay_count, 3,
+            "the lowered instance is wholly visible"
+        );
     }
 }

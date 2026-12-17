@@ -38,6 +38,7 @@ pub mod format;
 pub mod guidance;
 pub mod kind;
 pub mod model_tool;
+pub mod plan_cut;
 pub mod plugin;
 pub mod policy;
 pub mod primitive;
@@ -65,6 +66,7 @@ pub use export_dxf::{export_dxf, DxfUnit};
 pub use export_svg::{render_dimensions_svg_document, render_dimensions_svg_fragment};
 pub use format::NumberFormat;
 pub use kind::{DimensionKind, DimensionKindTag};
+pub use plan_cut::{PlanCutDefaultProvider, PlanCutState, DEFAULT_PLAN_CUT_HEIGHT_M};
 pub use plugin::{
     visible_annotations, DraftingPlugin, DRAFTING_ANNOTATIONS_KEY, DRAFTING_CAPABILITY_ID,
 };

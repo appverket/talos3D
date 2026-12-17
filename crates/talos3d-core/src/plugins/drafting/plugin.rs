@@ -58,6 +58,7 @@ impl Plugin for DraftingPlugin {
         app.init_resource::<DimensionStyleRegistry>()
             .init_resource::<DraftingVisibility>()
             .init_resource::<super::workspace::DraftingWorkspaceState>()
+            .init_resource::<super::plan_cut::PlanCutState>()
             .init_resource::<DraftingAnnotationSyncState>()
             .init_resource::<DraftSyncState>()
             .init_resource::<super::policy::DraftPolicyRegistry>()
@@ -96,6 +97,37 @@ impl Plugin for DraftingPlugin {
                     capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
                 },
                 super::workspace::execute_toggle_drafting_workspace,
+            )
+            .register_command(
+                CommandDescriptor {
+                    id: "drafting.set_plan_cut".to_string(),
+                    label: "Set Floor Plan Cut".to_string(),
+                    description: "Set the horizontal plan cut used while Floor Plan mode shows a plan view. Everything above the cut is hidden; cut geometry is drawn as section. The cut is session presentation state, never a model element.".to_string(),
+                    category: CommandCategory::View,
+                    parameters: Some(serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "elevation_m": {
+                                "type": ["number", "null"],
+                                "description": "World elevation (Y, metres) of the cut. null returns to the derived default (floor level plus 1.2 m)."
+                            },
+                            "enabled": {
+                                "type": "boolean",
+                                "description": "false shows the uncut model in Floor Plan mode."
+                            }
+                        },
+                        "additionalProperties": false
+                    })),
+                    default_shortcut: None,
+                    icon: None,
+                    hint: Some("Choose the plan cut height".to_string()),
+                    requires_selection: false,
+                    show_in_menu: false,
+                    version: 1,
+                    activates_tool: None,
+                    capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
+                },
+                super::plan_cut::execute_set_plan_cut,
             )
             .register_command(
                 CommandDescriptor {
@@ -355,6 +387,11 @@ impl Plugin for DraftingPlugin {
                 Update,
                 super::workspace::enforce_active_draft_camera_alignment
                     .after(crate::plugins::camera::CameraViewUpdateSet),
+            )
+            .add_systems(
+                Update,
+                super::plan_cut::sync_plan_cut_plane
+                    .after(super::workspace::sync_active_draft_plane_on_change),
             );
         app.add_systems(
             Update,
