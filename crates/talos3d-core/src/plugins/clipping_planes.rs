@@ -1072,11 +1072,10 @@ mod tests {
             .spawn((PresentationClipPlane, ClipPlaneNode::at_y(1.2)))
             .id();
         sync_section_views(&mut world);
-        assert!(world
+        assert!(!world
             .resource::<DocumentProperties>()
             .domain_defaults
-            .get(SECTION_VIEW_METADATA_KEY)
-            .is_none());
+            .contains_key(SECTION_VIEW_METADATA_KEY));
         // Replaying document section views must not despawn the session cut.
         world
             .resource_mut::<DocumentProperties>()

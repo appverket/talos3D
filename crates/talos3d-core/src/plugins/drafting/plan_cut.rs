@@ -89,9 +89,8 @@ fn plan_view_active(world: &World) -> bool {
     {
         return false;
     }
-    super::draft::active_draft_snapshot(world).map_or(true, |draft| {
-        draft.node.plane.normal.normalize_or_zero().y.abs() > 0.99
-    })
+    super::draft::active_draft_snapshot(world)
+        .is_none_or(|draft| draft.node.plane.normal.normalize_or_zero().y.abs() > 0.99)
 }
 
 fn derive_default_elevation(world: &World) -> Option<(f32, PlanCutSource)> {
