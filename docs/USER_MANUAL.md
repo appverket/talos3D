@@ -138,6 +138,28 @@ The status bar reports:
 - transform and face-edit state
 - validation or feedback messages
 
+## Properties
+
+The Properties inspector shows the selected object's properties and lets you
+edit them. It stays open and follows the selection; with nothing selected it
+says so. Close it with its close button and it stays closed until you open it
+again with **View > Panels > Properties** (Ctrl/Cmd+I) or **Properties…** in a
+context menu.
+
+Right-clicking an object in the viewport selects it, as a left click would,
+and opens its context menu. Every context menu for an object (viewport,
+Outliner, Definitions browser) has **Properties…**, which opens the inspector
+and brings it to the front. For a Definition, Properties… opens the Definition
+Editor.
+
+For an occurrence of a Definition, such as a door, the inspector's
+**Parameters** section lists the Definition's parameters (width, height, type,
+swing, …) with their current values. Type a new value and press Enter, pick
+from a list, or tick a box to change one. Each change is validated by the same
+edit plan that agents use through MCP, so hosted openings and dependent
+geometry update with it, and it is one undoable step. Read-only parameters
+are marked as such.
+
 ## Definitions And Materials
 
 The Definitions browser shows reusable authored families from two sources:

@@ -2146,16 +2146,19 @@ fn select_definition_in_browser(
     state.instantiate_label = definition_name.to_string();
 }
 
-fn draw_definition_action_menu(
+pub(crate) fn draw_definition_action_menu(
     ui: &mut egui::Ui,
     pending: &mut PendingCommandInvocations,
     definition_id: &str,
     selected_library_id: Option<&str>,
 ) {
-    if ui.button("Edit").clicked() {
+    // A Definition's property sheet is the Definition Editor (parameters,
+    // body, materials). Same entry name as every other context menu.
+    if ui.button("Properties\u{2026}").clicked() {
         queue_open_definition_draft_from_browser(pending, definition_id, selected_library_id);
         ui.close();
     }
+    ui.separator();
     if ui.button("Derive Draft").clicked() {
         queue_derive_definition_draft_from_browser(pending, definition_id, selected_library_id);
         ui.close();

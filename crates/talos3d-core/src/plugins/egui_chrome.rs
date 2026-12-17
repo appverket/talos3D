@@ -135,8 +135,8 @@ use crate::plugins::{
     palette::{draw_command_palette, PaletteState},
     persistence::{RecentFiles, RecoveryFiles},
     property_edit::{
-        parse_property_value, property_panel_selection_signature, shared_property_value,
-        PropertyEditState, PropertyPanelData, PropertyPanelState, SelectionSemanticKind,
+        parse_property_value, shared_property_value, PropertyEditState, PropertyPanelData,
+        PropertyPanelState, SelectionSemanticKind,
     },
     render_pipeline::{EdgeDisplayMode, RenderSettings, RenderTonemapping},
     selection::Selected,
@@ -480,6 +480,7 @@ const VIEW_MENU_GROUPS: &[MenuSubmenuSpec] = &[
         label: "Panels",
         layout: MenuGroupLayout::Auto,
         command_ids: &[
+            "view.toggle_properties",
             "view.toggle_layers",
             "view.toggle_outliner",
             "view.toggle_dependency_graph",
@@ -954,6 +955,7 @@ macro_rules! impl_chrome_window {
 }
 
 impl_chrome_window!(
+    crate::plugins::property_edit::PropertyInspectorState,
     RightSidebarState,
     RenderSettingsWindowState,
     ProjectSettingsWindowState,
@@ -1070,6 +1072,17 @@ fn register_chrome_window_commands(app: &mut App) {
             icon: Some("icon.assistant"),
         },
     );
+    register_chrome_window_command::<crate::plugins::property_edit::PropertyInspectorState>(
+        app,
+        ChromeWindowCommand {
+            id: "view.toggle_properties",
+            label: "Properties",
+            description: "Show or hide the property inspector, which follows the selection",
+            category: CommandCategory::View,
+            shortcut: Some("Ctrl/Cmd+I"),
+            icon: None,
+        },
+    );
     register_chrome_window_command::<RenderSettingsWindowState>(
         app,
         ChromeWindowCommand {
@@ -1125,9 +1138,24 @@ pub(crate) struct ViewportContextMenu {
     just_opened: bool,
     needs_predicates: bool,
     excluded_commands: HashSet<String>,
+    /// The object under the pointer when it is nested in the selected
+    /// aggregate, with its display label: offered as its own Properties entry.
+    pointed_object: Option<(u64, String)>,
 }
 
 fn resolve_context_menu_predicates(world: &mut World) {
+    let position = world.resource::<ViewportContextMenu>().position;
+    let pointed_object = crate::plugins::selection::select_for_context_menu(
+        world,
+        Vec2::new(position.x, position.y),
+    )
+    .and_then(|id| {
+        let entity = crate::plugins::commands::find_entity_by_element_id_readonly(world, id)?;
+        let label = crate::plugins::entity_labels::entity_label(world, entity)
+            .unwrap_or_else(|| format!("Object {}", id.0));
+        Some((id.0, label))
+    });
+    world.resource_mut::<ViewportContextMenu>().pointed_object = pointed_object;
     let predicates = world
         .resource::<ViewportContextCommandRegistry>()
         .predicates
@@ -2620,6 +2648,7 @@ struct ChromeData<'w, 's> {
     >,
     property_edit_state: ResMut<'w, PropertyEditState>,
     property_panel_state: ResMut<'w, PropertyPanelState>,
+    property_inspector: ResMut<'w, crate::plugins::property_edit::PropertyInspectorState>,
     property_panel_data: ResMut<'w, PropertyPanelData>,
     palette_state: ResMut<'w, PaletteState>,
     transform_state: Res<'w, TransformState>,
@@ -3148,6 +3177,7 @@ fn draw_egui_chrome(mut contexts: EguiContexts, mut data: ChromeData) {
                             cache,
                             panel,
                             crate::plugins::cursor::cursor_window_position(window),
+                            &mut data.pending_command_invocations,
                         );
                     }
                 }
@@ -3232,15 +3262,11 @@ fn publish_chrome_input_capture(
 fn draw_property_panel(ctx: &egui::Context, data: &mut ChromeData) {
     data.property_panel_state.interacting = false;
 
-    if data.property_panel_data.snapshots.is_empty()
-        && !matches!(
+    let has_subject = !data.property_panel_data.snapshots.is_empty()
+        || matches!(
             data.property_panel_data.semantic_kind,
             SelectionSemanticKind::GeneratedPart { .. }
-        )
-    {
-        data.property_panel_state.visible = false;
-        return;
-    }
+        );
 
     let blocked = data.palette_state.is_open()
         || !data.transform_state.is_idle()
@@ -3263,12 +3289,30 @@ fn draw_property_panel(ctx: &egui::Context, data: &mut ChromeData) {
         available.min.y + 8.0,
     );
 
-    let mut open = data.property_panel_state.visible;
-    let response = egui::Window::new(property_panel_title(
-        data.property_panel_data.entity_type,
-        data.property_panel_data.snapshots.len(),
-        data.property_panel_data.mixed_selection,
-    ))
+    let was_open = data.property_panel_state.visible;
+    let mut open = was_open;
+    let focus_requested = std::mem::take(&mut data.property_panel_state.focus_requested);
+    if focus_requested {
+        // "Properties…" from a context menu: expand a collapsed sheet.
+        let collapsing_id = egui::Id::new("property_panel").with("collapsing");
+        let mut collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ctx,
+            collapsing_id,
+            true,
+        );
+        collapsing.set_open(true);
+        collapsing.store(ctx);
+    }
+    let title = if has_subject {
+        property_panel_title(
+            data.property_panel_data.entity_type,
+            data.property_panel_data.snapshots.len(),
+            data.property_panel_data.mixed_selection,
+        )
+    } else {
+        "Properties".to_string()
+    };
+    let response = egui::Window::new(title)
     .id(egui::Id::new("property_panel"))
     .default_pos(default_pos)
     .default_width(PROPERTY_PANEL_WIDTH)
@@ -3276,6 +3320,12 @@ fn draw_property_panel(ctx: &egui::Context, data: &mut ChromeData) {
     .collapsible(true)
     .open(&mut open)
     .show(ctx, |ui| {
+        if !has_subject {
+            ui.label(
+                egui::RichText::new("Select an object to see and edit its properties.").weak(),
+            );
+            return;
+        }
         if data.property_panel_data.mixed_selection {
             ui.label(format!(
                 "Mixed selection ({} entities)",
@@ -3544,11 +3594,17 @@ fn draw_property_panel(ctx: &egui::Context, data: &mut ChromeData) {
         }
     });
 
+    if focus_requested {
+        if let Some(response) = &response {
+            ctx.move_to_top(response.response.layer_id);
+        }
+    }
     data.property_panel_state.visible = open;
+    if was_open && !open {
+        // The user closed the inspector: it stays closed until reopened.
+        data.property_inspector.visible = false;
+    }
     if !open {
-        data.property_panel_state.hidden_for_selection = Some(property_panel_selection_signature(
-            &data.property_panel_data,
-        ));
         data.property_panel_state.interacting = false;
         data.property_panel_state.active_field = None;
         data.property_panel_state.buffer.clear();
@@ -5135,23 +5191,15 @@ fn draw_viewport_context_menu(
                 // with what the keyboard actually does.
                 macro_rules! item {
                     ($label:expr, $id:expr) => {{
-                        item!($label, $id, serde_json::json!({}));
+                        item!(enabled: true, $label, $id, serde_json::json!({}));
                     }};
                     ($label:expr, $id:expr, $params:expr) => {{
-                        let shortcut = command_shortcut_for_platform(registry, $id);
-                        if menu_row_button_with_shortcut(
-                            ui,
-                            true,
-                            $label,
-                            shortcut.as_deref(),
-                        )
-                        .clicked()
-                        {
-                            queue_command_invocation_resource(pending, $id.to_string(), $params);
-                            menu.open = false;
-                        }
+                        item!(enabled: true, $label, $id, $params);
                     }};
                     (enabled: $enabled:expr, $label:expr, $id:expr) => {{
+                        item!(enabled: $enabled, $label, $id, serde_json::json!({}));
+                    }};
+                    (enabled: $enabled:expr, $label:expr, $id:expr, $params:expr) => {{
                         let shortcut = command_shortcut_for_platform(registry, $id);
                         if menu_row_button_with_shortcut(
                             ui,
@@ -5161,17 +5209,22 @@ fn draw_viewport_context_menu(
                         )
                         .clicked()
                         {
-                            queue_command_invocation_resource(
-                                pending,
-                                $id.to_string(),
-                                serde_json::json!({}),
-                            );
+                            queue_command_invocation_resource(pending, $id.to_string(), $params);
                             menu.open = false;
                         }
                     }};
                 }
 
                 if has_selection {
+                    item!("Properties\u{2026}", "core.show_properties");
+                    if let Some((id, label)) = menu.pointed_object.clone() {
+                        item!(
+                            format!("{label} Properties\u{2026}").as_str(),
+                            "core.show_properties",
+                            serde_json::json!({ "element_id": id })
+                        );
+                    }
+                    ui.separator();
                     item!("Move", "modeling.move");
                     item!("Rotate", "modeling.rotate");
                     item!("Scale", "modeling.scale");
@@ -5180,23 +5233,7 @@ fn draw_viewport_context_menu(
                     if !contributed.is_empty() {
                         ui.separator();
                         for descriptor in contributed {
-                            let shortcut =
-                                command_shortcut_for_platform(registry, &descriptor.id);
-                            if menu_row_button_with_shortcut(
-                                ui,
-                                true,
-                                &descriptor.label,
-                                shortcut.as_deref(),
-                            )
-                            .clicked()
-                            {
-                                queue_command_invocation_resource(
-                                    pending,
-                                    descriptor.id.clone(),
-                                    serde_json::json!({}),
-                                );
-                                menu.open = false;
-                            }
+                            item!(descriptor.label.as_str(), descriptor.id.as_str());
                         }
                     }
                     ui.separator();

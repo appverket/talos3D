@@ -867,6 +867,27 @@ pub fn register_core_commands(app: &mut App) {
     )
     .register_command(
         CommandDescriptor {
+            id: "core.show_properties".to_string(),
+            label: "Properties\u{2026}".to_string(),
+            description: "Open the editable property sheet for an object (selecting it) or for the current selection.".to_string(),
+            category: CommandCategory::View,
+            parameters: Some(serde_json::json!({
+                "type": "object",
+                "properties": {"element_id": {"type": "integer", "minimum": 0}}
+            })),
+            default_shortcut: None,
+            icon: None,
+            hint: Some("Show and edit the properties of the selected object".to_string()),
+            requires_selection: false,
+            show_in_menu: true,
+            version: 1,
+            activates_tool: None,
+            capability_id: None,
+        },
+        super::property_edit::execute_show_properties,
+    )
+    .register_command(
+        CommandDescriptor {
             id: "core.show_command_palette".to_string(),
             label: "Show Command Palette".to_string(),
             description: "Open the command panel.".to_string(),
@@ -1298,13 +1319,7 @@ fn execute_deselect(world: &mut World, _: &Value) -> Result<CommandResult, Strin
 }
 
 pub(crate) fn clear_object_selection(world: &mut World) {
-    let entities: Vec<Entity> = world
-        .query_filtered::<Entity, With<Selected>>()
-        .iter(world)
-        .collect();
-    for entity in entities {
-        world.entity_mut(entity).remove::<Selected>();
-    }
+    crate::plugins::selection::replace_selection(world, []);
     world.insert_resource(PivotPoint::default());
 }
 

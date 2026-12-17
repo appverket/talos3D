@@ -15848,7 +15848,7 @@ fn polygon_occurrence_controls_share_plan_history_and_native_reload() {
 #[test]
 fn inspector_control_actions_use_captured_occurrence_plan_and_refuse_stale_input() {
     use crate::plugins::{
-        occurrence_controls::{self, Action, ControlSession},
+        occurrence_controls::{self, ControlSession},
         property_edit::PropertyPanelData,
     };
     let mut world = init_model_api_test_world();
@@ -15860,76 +15860,62 @@ fn inspector_control_actions_use_captured_occurrence_plan_and_refuse_stale_input
         json!({"definition_id":definition.definition_id}),
     )
     .unwrap();
-    let session = |world: &World| ControlSession {
-        element_id: id,
-        parameter: "width".into(),
-        buffer: "6.0".into(),
-        original_value: json!(4.0),
-        base_revision: world.resource::<History>().revision_token(),
-        plan: None,
-        feedback: String::new(),
+    let request_commit = |world: &mut World, buffer: &str| {
+        let session = ControlSession {
+            element_id: id,
+            parameter: "width".into(),
+            buffer: buffer.into(),
+            original_value: json!(4.0),
+            base_revision: world.resource::<History>().revision_token(),
+        };
+        let mut data = world.resource_mut::<PropertyPanelData>();
+        data.control_editor.session = Some(session);
+        data.control_editor.commit_requested = true;
     };
-    let edit = session(&world);
-    world
-        .resource_mut::<PropertyPanelData>()
-        .control_editor
-        .session = Some(edit);
-    world
-        .resource_mut::<PropertyPanelData>()
-        .control_editor
-        .action = Some(Action::Preview);
+    let width =
+        |world: &World| handle_resolve_occurrence(world, id).unwrap()["width"]["value"].clone();
+
+    // An inline edit validates through the shared planner and commits as one
+    // undoable history entry.
+    request_commit(&mut world, "6.0");
     occurrence_controls::process(&mut world, Some(id));
     assert_eq!(
-        handle_resolve_occurrence(&world, id).unwrap()["width"]["value"],
-        json!(4.0)
+        width(&world),
+        json!(4.0),
+        "the plan is queued, not applied in place"
     );
-    assert!(world
-        .resource::<PropertyPanelData>()
-        .control_editor
-        .session
-        .as_ref()
-        .unwrap()
-        .plan
-        .is_some());
-    world
-        .resource_mut::<PropertyPanelData>()
-        .control_editor
-        .action = Some(Action::Apply);
-    occurrence_controls::process(&mut world, Some(id));
     apply_pending_history_commands(&mut world);
-    assert_eq!(
-        handle_resolve_occurrence(&world, id).unwrap()["width"]["value"],
-        json!(6.0)
+    assert_eq!(width(&world), json!(6.0));
+    let editor = &world.resource::<PropertyPanelData>().control_editor;
+    assert!(editor.session.is_none());
+    assert!(
+        editor.feedback.contains("set to 6.0"),
+        "{}",
+        editor.feedback
     );
     world.resource_mut::<PendingCommandQueue>().queue_undo();
     apply_pending_history_commands(&mut world);
-    assert_eq!(
-        handle_resolve_occurrence(&world, id).unwrap()["width"]["value"],
-        json!(4.0)
-    );
-    let edit = session(&world);
-    world
-        .resource_mut::<PropertyPanelData>()
-        .control_editor
-        .session = Some(edit);
+    assert_eq!(width(&world), json!(4.0));
+
+    // A value typed against an older revision is refused, not applied.
+    request_commit(&mut world, "6.0");
     handle_update_occurrence_overrides(&mut world, id, json!({"width":5.0})).unwrap();
+    occurrence_controls::process(&mut world, Some(id));
+    apply_pending_history_commands(&mut world);
+    let editor = &world.resource::<PropertyPanelData>().control_editor;
+    assert!(
+        editor.feedback.contains("design changed"),
+        "{}",
+        editor.feedback
+    );
+    assert_eq!(width(&world), json!(5.0));
+
+    // Changing the selection drops an unfinished edit.
+    request_commit(&mut world, "7.0");
     world
         .resource_mut::<PropertyPanelData>()
         .control_editor
-        .action = Some(Action::Preview);
-    occurrence_controls::process(&mut world, Some(id));
-    let editor = &world.resource::<PropertyPanelData>().control_editor;
-    assert!(editor.session.as_ref().unwrap().plan.is_none());
-    assert!(editor
-        .session
-        .as_ref()
-        .unwrap()
-        .feedback
-        .contains("design changed"));
-    assert_eq!(
-        handle_resolve_occurrence(&world, id).unwrap()["width"]["value"],
-        json!(5.0)
-    );
+        .commit_requested = false;
     occurrence_controls::process(&mut world, None);
     assert!(
         world

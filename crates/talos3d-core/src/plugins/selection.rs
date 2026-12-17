@@ -390,12 +390,7 @@ fn normalize_selection_boundaries(world: &mut World) {
         return;
     }
 
-    for entity in selected_entities {
-        world.entity_mut(entity).remove::<Selected>();
-    }
-    for entity in target_entities {
-        world.entity_mut(entity).insert(Selected);
-    }
+    replace_selection(world, target_entities);
 }
 
 /// Filter that matches authored scene entities eligible for selection.
@@ -611,17 +606,7 @@ fn handle_selection_click(world: &mut World) {
                 let raw_hit = if let Some((_, hit)) = cached_hit.filter(|(p, _)| *p == position) {
                     hit
                 } else {
-                    let ray = {
-                        let mut camera_query = world
-                            .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>();
-                        camera_query
-                            .iter(world)
-                            .next()
-                            .and_then(|(camera, transform)| {
-                                crate::plugins::scene_ray::pick_ray_at(camera, transform, position)
-                            })
-                    };
-                    let Some(ray) = ray else {
+                    let Some(ray) = viewport_pick_ray(world, position) else {
                         cancel_selection_click(world);
                         continue;
                     };
@@ -640,6 +625,74 @@ fn handle_selection_click(world: &mut World) {
             ButtonState::Released => complete_selection_release(world, position, now),
         }
     }
+}
+
+/// The orbit camera's pick ray through a window position.
+pub(crate) fn viewport_pick_ray(world: &World, position: Vec2) -> Option<Ray3d> {
+    let mut cameras =
+        world.try_query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()?;
+    let (camera, transform) = cameras.iter(world).next()?;
+    crate::plugins::scene_ray::pick_ray_at(camera, transform, position)
+}
+
+/// Make `targets` exactly the selection. Entities already selected and still
+/// targeted keep their `Selected` component untouched, so change detection
+/// sees only real changes.
+pub(crate) fn replace_selection(world: &mut World, targets: impl IntoIterator<Item = Entity>) {
+    let targets: std::collections::HashSet<Entity> = targets.into_iter().collect();
+    let current: Vec<Entity> = world
+        .query_filtered::<Entity, With<Selected>>()
+        .iter(world)
+        .collect();
+    for entity in current {
+        if !targets.contains(&entity) {
+            world.entity_mut(entity).remove::<Selected>();
+        }
+    }
+    for entity in targets {
+        if let Ok(mut entity) = world.get_entity_mut(entity) {
+            entity.insert_if_new(Selected);
+        }
+    }
+}
+
+/// A right-click on an object addresses that object: when the pointer is over
+/// something that is not already (part of) the selection, select it the way a
+/// plain left click would, so the context menu and its "Properties…" entry act
+/// on what was clicked. A right-click on empty space, on locked geometry or
+/// inside the current selection leaves the selection unchanged.
+///
+/// Returns the individual authored object under the pointer (what a
+/// Ctrl/Cmd-click would address) when it differs from the selected aggregate,
+/// so the menu can offer that object's properties directly, e.g. a door
+/// inside a building group.
+///
+/// One camera ray and the same hit/target resolution as a left click, run once
+/// per right-click; no per-frame picking is added.
+pub(crate) fn select_for_context_menu(world: &mut World, position: Vec2) -> Option<ElementId> {
+    // By the time this runs the open menu has captured UI input; only a
+    // running modal operator or face editing keeps the selection as it is.
+    if world.resource::<InputOwnership>().is_modal()
+        || world.resource::<FaceEditContext>().is_active()
+    {
+        return None;
+    }
+    let ray = viewport_pick_ray(world, position)?;
+    let hit = selection_hit_entity(world, ray, position);
+    let target = resolve_selection_click_target_with_individual(world, hit, false)
+        .entity
+        .filter(|entity| !super::object_locks::entity_locked(world, *entity))?;
+    let individual = resolve_selection_click_target_with_individual(world, hit, true)
+        .entity
+        .filter(|entity| *entity != target)
+        .and_then(|entity| world.get::<ElementId>(entity).copied());
+    if world.get::<Selected>(target).is_some() {
+        return individual;
+    }
+    // Panels follow the `Selected` component themselves (the Outliner reveals
+    // the new selection, the inspector loads it); nothing is called here.
+    replace_selection(world, [target]);
+    individual
 }
 
 fn capture_selection_press(
@@ -689,10 +742,7 @@ fn capture_selection_press(
                 .factories()
                 .iter()
                 .find(|f| f.allows_automatic_face_edit(&entity_ref))?;
-            let mut cameras =
-                world.try_query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()?;
-            let (camera, transform) = cameras.iter(world).next()?;
-            let ray = crate::plugins::scene_ray::pick_ray_at(camera, transform, cursor_position)?;
+            let ray = viewport_pick_ray(world, cursor_position)?;
             factory.hit_test_face(world, entity, ray)
         })
     } else {
@@ -758,32 +808,17 @@ fn complete_selection_click(
 ) {
     let hit_entity =
         hit_entity.filter(|entity| !super::object_locks::entity_locked(world, *entity));
-    let selected_entities: Vec<Entity> = world
-        .query_filtered::<Entity, With<Selected>>()
-        .iter(world)
-        .collect();
-
     match hit_entity {
         Some(entity) if additive_selection => {
-            if selected_entities.contains(&entity) {
+            if world.get::<Selected>(entity).is_some() {
                 world.entity_mut(entity).remove::<Selected>();
             } else {
                 world.entity_mut(entity).insert(Selected);
             }
         }
-        Some(entity) => {
-            for selected_entity in selected_entities {
-                if selected_entity != entity {
-                    world.entity_mut(selected_entity).remove::<Selected>();
-                }
-            }
-            world.entity_mut(entity).insert(Selected);
-        }
+        Some(entity) => replace_selection(world, [entity]),
         None if !additive_selection => {
-            for selected_entity in selected_entities {
-                world.entity_mut(selected_entity).remove::<Selected>();
-            }
-            world.insert_resource(PivotPoint::default());
+            crate::plugins::command_registry::clear_object_selection(world)
         }
         None => {}
     }
@@ -821,13 +856,7 @@ fn click_is_outside_selection(world: &mut World, hit: Option<Entity>, position: 
     // Match the selection box, including gaps between an assembly's parts.
     // Reuse authored bounds and Bevy's camera ray; no additional scene raycast,
     // per-frame geometry walk, or separate hierarchy is introduced.
-    let ray = world
-        .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
-        .iter(world)
-        .next()
-        .and_then(|(camera, transform)| {
-            crate::plugins::scene_ray::pick_ray_at(camera, transform, position)
-        });
+    let ray = viewport_pick_ray(world, position);
     if let (Some(ray), Some(members)) = (ray, world.get::<GroupMembers>(subject)) {
         if !members.frame.is_identity() && world.contains_resource::<CapabilityRegistry>() {
             if let Some(bounds) =
@@ -910,16 +939,8 @@ fn step_out_selection(world: &mut World) {
             }
         }
         // exit_edit_context may have reselected the exited aggregate.
-        let remaining: Vec<Entity> = world
-            .query_filtered::<Entity, With<Selected>>()
-            .iter(world)
-            .collect();
-        for entity in remaining {
-            world.entity_mut(entity).remove::<Selected>();
-        }
-        if let Some(parent) = parent.and_then(|id| find_entity_by_element_id_readonly(world, id)) {
-            world.entity_mut(parent).insert(Selected);
-        }
+        let parent = parent.and_then(|id| find_entity_by_element_id_readonly(world, id));
+        replace_selection(world, parent);
     } else {
         exit_edit_context(world);
     }
@@ -1310,18 +1331,7 @@ pub(crate) fn exit_edit_context(world: &mut World) -> &'static str {
         world.insert_resource(context);
         "group"
     };
-    let selected: Vec<Entity> = world
-        .query_filtered::<Entity, With<Selected>>()
-        .iter(world)
-        .collect();
-    for entity in selected {
-        world.entity_mut(entity).remove::<Selected>();
-    }
-    if let Some(entity) = exited_entity {
-        if let Ok(mut entity) = world.get_entity_mut(entity) {
-            entity.insert(Selected);
-        }
-    }
+    replace_selection(world, exited_entity);
     if exited == "face" {
         crate::plugins::face_edit::clear_face_edit_transients(world);
     }
@@ -3309,6 +3319,36 @@ mod tests {
         app.update();
         assert!(app.world().resource::<BoxSelectState>().just_completed);
         assert!(app.world().get::<Selected>(feature).is_some());
+    }
+
+    #[test]
+    fn right_click_selects_the_object_under_the_pointer_like_a_left_click() {
+        let (mut app, _) = native_selection_app();
+        let world = app.world_mut();
+        let house = find_entity_by_element_id_readonly(world, ElementId(30)).unwrap();
+        let other = world.spawn((ElementId(90), Selected)).id();
+        // The open menu has already captured input when the pick runs.
+        *world.resource_mut::<InputOwnership>() = InputOwnership::UiCapture;
+
+        // Empty space keeps the current selection for the general menu.
+        assert_eq!(select_for_context_menu(world, Vec2::new(5.0, 5.0)), None);
+        assert!(world.get::<Selected>(other).is_some());
+        assert!(world.get::<Selected>(house).is_none());
+
+        // On the box: the same root-level target a left click resolves, and
+        // the box itself is reported for a direct "Properties" entry.
+        assert_eq!(
+            select_for_context_menu(world, Vec2::new(400.0, 300.0)),
+            Some(ElementId(10))
+        );
+        assert!(world.get::<Selected>(house).is_some());
+        assert!(world.get::<Selected>(other).is_none());
+
+        // Inside an existing multi-selection the selection is kept whole.
+        world.entity_mut(other).insert(Selected);
+        select_for_context_menu(world, Vec2::new(400.0, 300.0));
+        assert!(world.get::<Selected>(house).is_some());
+        assert!(world.get::<Selected>(other).is_some());
     }
 
     #[test]
