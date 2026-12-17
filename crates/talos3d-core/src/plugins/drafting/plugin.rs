@@ -102,7 +102,7 @@ impl Plugin for DraftingPlugin {
                 CommandDescriptor {
                     id: "drafting.set_plan_level".to_string(),
                     label: "Show Plan Level".to_string(),
-                    description: "Show one plan level (storey) in Floor Plan mode: the view is bounded just below that level's floor and cut 1.2 m above it. drafting.inspect lists the levels under plan_cut.levels.".to_string(),
+                    description: "Show one plan level (storey) in Floor Plan mode: the view is bounded just below that level's floor and cut at its cut height (default 1.2 m) above it. drafting.inspect lists the levels under plan_cut.levels.".to_string(),
                     category: CommandCategory::View,
                     parameters: Some(serde_json::json!({
                         "type": "object",

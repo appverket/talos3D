@@ -50,6 +50,9 @@ pub struct PlanLevel {
     pub designated: bool,
     /// The authored floor surface the level stands on, when known.
     pub floor_element: Option<ElementId>,
+    /// Cut height above the floor stated by the level itself; `None` uses
+    /// [`DEFAULT_PLAN_CUT_HEIGHT_M`].
+    pub cut_height_m: Option<f32>,
 }
 
 /// Domain hook listing the plan levels of the current model.
@@ -68,7 +71,7 @@ impl PlanCutSource {
     fn as_str(self) -> &'static str {
         match self {
             Self::Requested => "requested",
-            Self::Level => "level_floor_plus_default_height",
+            Self::Level => "level_floor_plus_cut_height",
             Self::Fallback => "lowest_geometry_plus_default_height",
         }
     }
@@ -138,9 +141,14 @@ impl PlanCutState {
         }
         let level = self.active_level().cloned();
         let floor = level.as_ref().map(|level| level.floor_elevation_m);
+        let cut_height = level
+            .as_ref()
+            .and_then(|level| level.cut_height_m)
+            .filter(|height| height.is_finite() && *height > 0.0)
+            .unwrap_or(DEFAULT_PLAN_CUT_HEIGHT_M);
         let (cut_elevation_m, cut_source) = match (self.requested_elevation_m, floor) {
             (Some(requested), _) => (requested, PlanCutSource::Requested),
-            (None, Some(floor)) => (floor + DEFAULT_PLAN_CUT_HEIGHT_M, PlanCutSource::Level),
+            (None, Some(floor)) => (floor + cut_height, PlanCutSource::Level),
             (None, None) => (
                 self.fallback_floor_m? + DEFAULT_PLAN_CUT_HEIGHT_M,
                 PlanCutSource::Fallback,
@@ -406,6 +414,7 @@ mod tests {
             floor_elevation_m: floor,
             designated: false,
             floor_element: None,
+            cut_height_m: None,
         }
     }
 
