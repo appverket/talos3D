@@ -127,6 +127,31 @@ impl Plugin for DraftingPlugin {
             )
             .register_command(
                 CommandDescriptor {
+                    id: "drafting.flip_plan_symbol".to_string(),
+                    label: "Flip Plan Symbol".to_string(),
+                    description: "Mirror the plan symbol of the selected (or given) occurrences about their footprint centre: axis x flips side to side (e.g. a door's hinge), axis z front to back (e.g. a door's swing). Undoable; the 3D body is unchanged.".to_string(),
+                    category: CommandCategory::Edit,
+                    parameters: Some(serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "axis": {"type": "string", "enum": ["x", "z"], "default": "x"},
+                            "element_ids": {"type": "array", "items": {"type": "integer"}, "description": "Occurrences to flip; defaults to the selection."}
+                        },
+                        "additionalProperties": false
+                    })),
+                    default_shortcut: None,
+                    icon: None,
+                    hint: Some("Flip the floor plan symbol (door hinge or swing side)".to_string()),
+                    requires_selection: false,
+                    show_in_menu: true,
+                    version: 1,
+                    activates_tool: None,
+                    capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
+                },
+                super::plan_symbols::execute_flip_plan_symbol,
+            )
+            .register_command(
+                CommandDescriptor {
                     id: "drafting.set_plan_cut".to_string(),
                     label: "Set Floor Plan Cut".to_string(),
                     description: "Set the horizontal plan cut used while Floor Plan mode shows a plan view. Everything above the cut is hidden; cut geometry is drawn as section. The cut is session presentation state, never a model element.".to_string(),

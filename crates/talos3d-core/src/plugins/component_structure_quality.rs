@@ -381,6 +381,7 @@ mod tests {
                 hosting: None,
                 material_override: None,
                 foreign_interpretation: None,
+                plan_flip: Default::default(),
             },
         ));
         create_refinement_relation_pair(
