@@ -218,7 +218,10 @@ fn workspace_result(world: &World, active: bool) -> CommandResult {
             "authoring": inspect_authoring_contract(world),
             "drawing_scene": drawing_scene,
             "model_edges": model_edges,
-            "plan_cut": super::plan_cut::plan_cut_report(world)
+            "plan_cut": super::plan_cut::plan_cut_report(world),
+            "plan_symbols": world
+                .get_resource::<super::plan_symbols::PlanSymbolPresentation>()
+                .map(|state| serde_json::to_value(state.stats()).unwrap_or_default())
         })),
         ..CommandResult::default()
     }

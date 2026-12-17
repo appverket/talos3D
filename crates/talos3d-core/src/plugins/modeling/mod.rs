@@ -29,6 +29,7 @@ pub mod mesh_generation;
 pub mod mirror;
 pub mod occurrence;
 pub mod parametric_definition;
+pub mod plan_symbol;
 pub mod planar_body;
 mod polygon_evaluator;
 pub mod primitive_trait;

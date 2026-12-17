@@ -97,6 +97,7 @@ impl Plugin for SectionCapsPlugin {
 type SourceFilter = (
     Or<(With<ElementId>, With<GeneratedOccurrencePart>)>,
     Without<PreviewOnly>,
+    Without<crate::plugins::drafting::PlanSymbolSubstitute>,
     Without<CsgOperand>,
     Without<SectionCapMesh>,
 );
@@ -130,7 +131,15 @@ fn update_caps(
         ),
     >,
     eligible_sources: Query<SourceData, SourceFilter>,
-    exclusion_changes: Query<Entity, Or<(Added<PreviewOnly>, Added<CsgOperand>)>>,
+    exclusion_changes: Query<
+        Entity,
+        Or<(
+            Added<PreviewOnly>,
+            Added<CsgOperand>,
+            Added<crate::plugins::drafting::PlanSymbolSubstitute>,
+        )>,
+    >,
+    mut removed_substitutes: RemovedComponents<crate::plugins::drafting::PlanSymbolSubstitute>,
     mut removed: (
         RemovedComponents<Mesh3d>,
         RemovedComponents<ElementId>,
@@ -199,6 +208,7 @@ fn update_caps(
         .chain(removed.4.read())
         .chain(removed.6.read())
         .chain(removed.7.read())
+        .chain(removed_substitutes.read())
         .chain(exclusion_changes.iter())
         .collect();
     for entity in lifecycle {

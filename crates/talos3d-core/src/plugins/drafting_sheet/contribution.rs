@@ -26,6 +26,9 @@ pub struct SceneScope<'a> {
     /// Elements the active Draft scopes into the scene; `None` is the legacy
     /// all-content projection.
     pub members: Option<&'a HashSet<ElementId>>,
+    /// The scene backs the live viewport, where retained GPU presentations
+    /// already draw some content; `false` for exports.
+    pub live: bool,
 }
 
 impl SceneScope<'_> {

@@ -424,6 +424,7 @@ impl Plugin for DraftingPlugin {
             Update,
             super::workspace::sync_active_draft_plane_on_change.after(super::draft::sync_drafts),
         );
+        super::plan_symbols::register_plan_symbols(app);
         super::primitive::register_draft_primitive_support(app);
         app.add_plugins(super::primitive_tool::DraftPrimitiveToolPlugin);
         app.add_plugins(super::model_tool::DraftModelToolPlugin);

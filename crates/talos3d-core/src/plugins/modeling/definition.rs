@@ -1522,6 +1522,15 @@ pub struct DefinitionBody {
     pub representations: Vec<RepresentationDecl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compound: Option<CompoundDefinition>,
+    /// 2D plan symbol and 2D/3D pairing: `{"linework": [stroke...],
+    /// "paired_definition": id}`. Strokes (metres, local `[x, z]` seen from
+    /// above): `{"type":"polyline","points":[[x,z]...],"closed":bool}`,
+    /// `{"type":"arc","center":[x,z],"radius":r,"start_deg":a,"sweep_deg":s}`,
+    /// `{"type":"circle","center":[x,z],"radius":r}`; each takes optional
+    /// `"weight"`: `fine` | `medium` | `heavy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "model-api", schemars(with = "Option<serde_json::Value>"))]
+    pub plan: Option<super::plan_symbol::PlanRepresentation>,
 }
 
 /// A machine-readable reason why a migrated Definition body cannot be safely
@@ -1549,6 +1558,7 @@ impl Default for DefinitionBody {
             evaluators: Vec::new(),
             representations: Vec::new(),
             compound: None,
+            plan: None,
         }
     }
 }
@@ -1564,10 +1574,14 @@ impl DefinitionBody {
             evaluators,
             representations,
             compound,
+            plan: None,
         }
     }
 
     pub fn validate_schema_version(&self) -> Result<(), String> {
+        if let Some(plan) = &self.plan {
+            plan.validate()?;
+        }
         if self.schema_version == DEFINITION_BODY_SCHEMA_VERSION {
             Ok(())
         } else {
@@ -1847,6 +1861,7 @@ impl<'de> Deserialize<'de> for Definition {
             evaluators: wire.evaluators.unwrap_or_default(),
             representations: wire.representations.unwrap_or_default(),
             compound: wire.compound,
+            plan: None,
         });
         body.validate_schema_version().map_err(de::Error::custom)?;
 
@@ -3145,6 +3160,7 @@ fn merge_definition(base: Definition, child: Definition) -> Definition {
         evaluators,
         representations,
         compound,
+        plan,
     } = body;
 
     let interface = merge_interface(base.interface, interface);
@@ -3178,6 +3194,7 @@ fn merge_definition(base: Definition, child: Definition) -> Definition {
                 representations
             },
             compound: merge_compound_definition(base.body.compound, compound),
+            plan: plan.or(base.body.plan),
         },
         material_assignment: material_assignment.or(base.material_assignment),
         visibility,

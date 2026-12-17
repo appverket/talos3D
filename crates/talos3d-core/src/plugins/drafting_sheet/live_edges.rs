@@ -40,8 +40,10 @@ use bevy::{
 
 use crate::{
     plugins::{
-        drafting::DraftingWorkspaceState, identity::ElementId,
-        modeling::occurrence::GeneratedOccurrencePart, render_pipeline::surface_mesh_feature_edges,
+        drafting::{DraftingWorkspaceState, PlanSymbolSubstitute},
+        identity::ElementId,
+        modeling::occurrence::GeneratedOccurrencePart,
+        render_pipeline::surface_mesh_feature_edges,
     },
     time::Instant,
 };
@@ -403,23 +405,24 @@ fn edge_asset(
 /// draw nor occlude, matching export's member-scoped projection.
 fn sync_scope(world: &mut World, state: &mut DrawingSceneLiveEdges) {
     let members = active_draft_members(world);
-    let out_of_scope: HashSet<Entity> = match &members {
-        None => HashSet::new(),
-        Some(members) => {
-            let mut query = world.query_filtered::<(
-                Entity,
-                Option<&ElementId>,
-                Option<&GeneratedOccurrencePart>,
-            ), (With<Mesh3d>, Without<LiveModelEdges>)>();
-            query
-                .iter(world)
-                .filter_map(|(entity, id, part)| {
-                    let owner = part.map(|part| part.owner).or(id.copied())?;
-                    (!members.contains(&owner)).then_some(entity)
-                })
-                .collect()
-        }
-    };
+    // Meshes replaced by Floor Plan symbols are hidden the same way.
+    let mut query = world.query_filtered::<(
+        Entity,
+        Option<&ElementId>,
+        Option<&GeneratedOccurrencePart>,
+        Has<PlanSymbolSubstitute>,
+    ), (With<Mesh3d>, Without<LiveModelEdges>)>();
+    let out_of_scope: HashSet<Entity> = query
+        .iter(world)
+        .filter_map(|(entity, id, part, substituted)| {
+            if substituted {
+                return Some(entity);
+            }
+            let members = members.as_ref()?;
+            let owner = part.map(|part| part.owner).or(id.copied())?;
+            (!members.contains(&owner)).then_some(entity)
+        })
+        .collect();
 
     let restore: Vec<Entity> = state
         .scoped_out

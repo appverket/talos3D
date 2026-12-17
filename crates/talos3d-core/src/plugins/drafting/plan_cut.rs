@@ -164,7 +164,7 @@ impl PlanCutState {
 }
 
 /// Whether the active Drafting view looks along the vertical axis.
-fn plan_view_active(world: &World) -> bool {
+pub(crate) fn plan_view_active(world: &World) -> bool {
     if !world
         .get_resource::<DraftingWorkspaceState>()
         .is_some_and(DraftingWorkspaceState::is_active)

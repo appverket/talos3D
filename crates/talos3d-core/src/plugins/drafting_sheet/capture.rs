@@ -93,12 +93,14 @@ pub(crate) fn drawing_scene_subjects(world: &World) -> Vec<(ElementId, MeshSubje
         return Vec::new();
     };
     let member_filter = active_draft_members(world);
+    let substituted = crate::plugins::drafting::plan_symbol_substituted_owners(world);
     collect_drawing_mesh_subjects(world, registry)
         .into_iter()
         .filter(|(owner, _)| {
             member_filter
                 .as_ref()
                 .is_none_or(|members| members.contains(owner))
+                && !substituted.is_some_and(|owners| owners.contains(owner))
         })
         .collect()
 }
@@ -262,6 +264,7 @@ pub(crate) fn build_drawing_scene_with(
     append_contributions(
         world,
         &mut scene,
+        model_edges == ModelEdgeProjection::GpuPresented,
         member_filter.as_ref(),
         active_draft.as_ref(),
         &view_proj,
@@ -294,6 +297,7 @@ fn scoped_members(world: &World, node: &drafting::DraftNode) -> HashSet<ElementI
 fn append_contributions(
     world: &World,
     scene: &mut DrawingScene,
+    live: bool,
     members: Option<&HashSet<ElementId>>,
     draft: Option<&drafting::DraftSnapshot>,
     view_proj: &Mat4,
@@ -313,6 +317,7 @@ fn append_contributions(
         view: &scene.view.clone(),
         policy_id,
         members,
+        live,
     };
     let contribution = contributors.collect(world, &scope);
     let project = |point: Vec3| project_world_to_normalized(point, view_proj, map);
