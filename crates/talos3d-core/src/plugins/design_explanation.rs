@@ -109,7 +109,7 @@ fn clip(text: &str) -> String {
     out
 }
 // Human display only. Structured control values retain their exact precision.
-fn display_value(value: &Value) -> String {
+pub(crate) fn display_value(value: &Value) -> String {
     match value {
         Value::String(text) => clip(text),
         Value::Number(number) => {
@@ -352,7 +352,7 @@ pub fn explain_design(world: &World, element_id: u64) -> Result<DesignExplanatio
                                     })
                                     .unwrap_or_default();
                                 controls.add(parameter.name.replace('_', " "), format!("{}{unit} · {value_source}{}",display_value(&value),if editable {""} else {" · read only"}),
-                                    json!({"parameter":parameter.name,"value":value,"value_source":value_source,"unit":parameter.metadata.unit,"min":parameter.metadata.min,"max":parameter.metadata.max,"geometry_affecting":parameter.geometry_affecting,"editable":editable,"override_policy":parameter.override_policy,"scale_behavior":parameter.metadata.scale_behavior,"authority":"definition_parameter","next_tool":"occurrence.resolve"}));
+                                    json!({"parameter":parameter.name,"param_type":parameter.param_type,"unit_symbol":unit.trim(),"value":value,"value_source":value_source,"unit":parameter.metadata.unit,"min":parameter.metadata.min,"max":parameter.metadata.max,"geometry_affecting":parameter.geometry_affecting,"editable":editable,"override_policy":parameter.override_policy,"scale_behavior":parameter.metadata.scale_behavior,"authority":"definition_parameter","next_tool":"occurrence.resolve"}));
                             }
                         }
                         Err(error) => unresolved.add("Parameter resolution", error, Value::Null),

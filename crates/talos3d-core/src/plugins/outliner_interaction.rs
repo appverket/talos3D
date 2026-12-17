@@ -107,6 +107,17 @@ pub(super) fn draw_row_context_menu(
 ) {
     let selected_here = node.select_entity.is_some_and(|e| selected.contains(&e));
     if node.select_entity.is_some() {
+        // A secondary click has already selected this row (see outliner.rs),
+        // so the sheet opens for the current selection.
+        if ui.button("Properties\u{2026}").clicked() {
+            queue_command_invocation_resource(
+                pending,
+                "core.show_properties".to_string(),
+                serde_json::json!({}),
+            );
+            ui.close();
+        }
+        ui.separator();
         if ui
             .add_enabled(
                 selected_here && can_group_selection(tree, selected),

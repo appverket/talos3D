@@ -642,6 +642,51 @@ fn handle_selection_click(world: &mut World) {
     }
 }
 
+/// A right-click on an object addresses that object: when the pointer is over
+/// something that is not already (part of) the selection, select it the way a
+/// plain left click would, so the context menu and its "Properties…" entry act
+/// on what was clicked. A right-click on empty space, on locked geometry or
+/// inside the current selection leaves the selection unchanged.
+///
+/// One camera ray and the same hit/target resolution as a left click, run once
+/// per right-click; no per-frame picking is added.
+pub(crate) fn select_for_context_menu(world: &mut World, position: Vec2) {
+    if !world.resource::<InputOwnership>().is_idle()
+        || world.resource::<FaceEditContext>().is_active()
+    {
+        return;
+    }
+    let ray = world
+        .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+        .iter(world)
+        .next()
+        .and_then(|(camera, transform)| {
+            crate::plugins::scene_ray::pick_ray_at(camera, transform, position)
+        });
+    let Some(ray) = ray else {
+        return;
+    };
+    let hit = selection_hit_entity(world, ray, position);
+    let Some(target) = resolve_selection_click_target_with_individual(world, hit, false)
+        .entity
+        .filter(|entity| !super::object_locks::entity_locked(world, *entity))
+    else {
+        return;
+    };
+    if world.get::<Selected>(target).is_some() {
+        return;
+    }
+    let selected: Vec<Entity> = world
+        .query_filtered::<Entity, With<Selected>>()
+        .iter(world)
+        .collect();
+    for entity in selected {
+        world.entity_mut(entity).remove::<Selected>();
+    }
+    world.entity_mut(target).insert(Selected);
+    crate::plugins::outliner::request_selection_reveal(world);
+}
+
 fn capture_selection_press(
     world: &mut World,
     raw_hit_entity: Option<Entity>,
@@ -3309,6 +3354,30 @@ mod tests {
         app.update();
         assert!(app.world().resource::<BoxSelectState>().just_completed);
         assert!(app.world().get::<Selected>(feature).is_some());
+    }
+
+    #[test]
+    fn right_click_selects_the_object_under_the_pointer_like_a_left_click() {
+        let (mut app, _) = native_selection_app();
+        let world = app.world_mut();
+        let house = find_entity_by_element_id_readonly(world, ElementId(30)).unwrap();
+        let other = world.spawn((ElementId(90), Selected)).id();
+
+        // Empty space keeps the current selection for the general menu.
+        select_for_context_menu(world, Vec2::new(5.0, 5.0));
+        assert!(world.get::<Selected>(other).is_some());
+        assert!(world.get::<Selected>(house).is_none());
+
+        // On the box: the same root-level target a left click resolves.
+        select_for_context_menu(world, Vec2::new(400.0, 300.0));
+        assert!(world.get::<Selected>(house).is_some());
+        assert!(world.get::<Selected>(other).is_none());
+
+        // Inside an existing multi-selection the selection is kept whole.
+        world.entity_mut(other).insert(Selected);
+        select_for_context_menu(world, Vec2::new(400.0, 300.0));
+        assert!(world.get::<Selected>(house).is_some());
+        assert!(world.get::<Selected>(other).is_some());
     }
 
     #[test]

@@ -29,6 +29,7 @@ impl Plugin for PropertyEditPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PropertyEditState>()
             .init_resource::<PropertyPanelState>()
+            .init_resource::<PropertyInspectorState>()
             .init_resource::<PropertyPanelData>()
             .add_systems(Update, sync_property_panel_data.before(open_property_mode))
             .add_systems(
@@ -57,13 +58,32 @@ impl PropertyEditState {
     }
 }
 
+/// The user's choice to keep the property inspector open. While open it
+/// follows the selection (and shows an empty state with nothing selected);
+/// closing it keeps it closed until View > Properties, Ctrl/Cmd+I or a
+/// context menu's "Properties…" opens it again. It never pops up on its own.
+#[derive(Resource, Debug, Clone)]
+pub struct PropertyInspectorState {
+    pub visible: bool,
+}
+
+impl Default for PropertyInspectorState {
+    fn default() -> Self {
+        Self { visible: true }
+    }
+}
+
 #[derive(Resource, Default, Debug, Clone)]
 pub struct PropertyPanelState {
+    /// Whether the inspector draws this frame: the user's open choice, except
+    /// while status-bar property mode owns the keyboard.
     pub visible: bool,
     pub interacting: bool,
     pub active_field: Option<String>,
     pub buffer: String,
-    pub hidden_for_selection: Option<Vec<ElementId>>,
+    /// Set by `core.show_properties`: the panel expands and comes to the front
+    /// on its next draw, then clears this flag.
+    pub focus_requested: bool,
 }
 
 /// Semantic kind of the current property-panel selection.
@@ -209,36 +229,38 @@ fn sync_property_panel_data(world: &mut World) {
         panel_data.semantic_kind = semantic_kind;
     }
 
-    let data = world.resource::<PropertyPanelData>();
-    let selection_signature = property_panel_selection_signature(data);
-    let visible = (!data.snapshots.is_empty()
-        || matches!(
-            data.semantic_kind,
-            SelectionSemanticKind::GeneratedPart { .. }
-        ))
+    let visible = world.resource::<PropertyInspectorState>().visible
         && !world.resource::<PropertyEditState>().is_active();
     let mut panel_state = world.resource_mut::<PropertyPanelState>();
-    let hidden_for_current_selection =
-        panel_state.hidden_for_selection.as_ref() == Some(&selection_signature);
-    panel_state.visible = visible && !hidden_for_current_selection;
+    panel_state.visible = visible;
     if !visible {
-        panel_state.hidden_for_selection = None;
         panel_state.interacting = false;
         panel_state.active_field = None;
         panel_state.buffer.clear();
-    } else if !hidden_for_current_selection {
-        panel_state.hidden_for_selection = None;
     }
 }
 
-pub(crate) fn property_panel_selection_signature(data: &PropertyPanelData) -> Vec<ElementId> {
-    let mut signature: Vec<ElementId> = data
-        .snapshots
-        .iter()
-        .map(|snapshot| snapshot.element_id())
-        .collect();
-    signature.sort_unstable_by_key(|element_id| element_id.0);
-    signature
+/// `core.show_properties`: open the property sheet for `element_id` (selecting
+/// it first) or for the current selection. Every context menu that offers
+/// "Properties…" routes here, so the sheet is one surface with one edit path.
+pub(crate) fn execute_show_properties(
+    world: &mut World,
+    parameters: &serde_json::Value,
+) -> Result<crate::plugins::command_registry::CommandResult, String> {
+    if let Some(id) = parameters
+        .get("element_id")
+        .and_then(serde_json::Value::as_u64)
+    {
+        let entity = crate::plugins::commands::find_entity_by_element_id(world, ElementId(id))
+            .ok_or_else(|| format!("No object with element id {id}"))?;
+        if world.get::<Selected>(entity).is_none() {
+            crate::plugins::command_registry::clear_object_selection(world);
+            world.entity_mut(entity).insert(Selected);
+        }
+    }
+    world.resource_mut::<PropertyInspectorState>().visible = true;
+    world.resource_mut::<PropertyPanelState>().focus_requested = true;
+    Ok(crate::plugins::command_registry::CommandResult::empty())
 }
 
 /// Resolve the semantic kind of the currently-selected single entity.
@@ -726,6 +748,7 @@ mod tests {
         world.insert_resource(registry);
         world.insert_resource(PropertyEditState::default());
         world.insert_resource(PropertyPanelState::default());
+        world.insert_resource(PropertyInspectorState::default());
         world.insert_resource(PropertyPanelData::default());
         world.insert_resource(TransformState::default());
         world.insert_resource(ActiveTransformPreview::default());
@@ -863,19 +886,60 @@ mod tests {
     }
 
     #[test]
-    fn sync_property_panel_data_respects_close_for_current_selection() {
+    fn closed_inspector_stays_closed_until_show_properties_reopens_it() {
         let mut world = property_world();
-        let mut panel_state = world.resource_mut::<PropertyPanelState>();
-        panel_state.visible = false;
-        panel_state.hidden_for_selection = Some(vec![ElementId(1)]);
+        world.insert_resource(PropertyInspectorState { visible: false });
+
+        sync_property_panel_data(&mut world);
+        assert!(
+            !world.resource::<PropertyPanelState>().visible,
+            "a closed inspector must not pop up again on its own",
+        );
+
+        execute_show_properties(&mut world, &serde_json::json!({})).unwrap();
+        sync_property_panel_data(&mut world);
+        let panel_state = world.resource::<PropertyPanelState>();
+        assert!(panel_state.visible, "Properties… reopens the inspector");
+        assert!(panel_state.focus_requested, "and brings it to the front");
+    }
+
+    #[test]
+    fn show_properties_for_an_element_selects_it_and_focuses_the_sheet() {
+        let mut world = property_world();
+        let entity = world
+            .query_filtered::<Entity, With<Selected>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(entity).remove::<Selected>();
+
+        execute_show_properties(&mut world, &serde_json::json!({"element_id": 1})).unwrap();
+        sync_property_panel_data(&mut world);
+
+        assert!(world.get::<Selected>(entity).is_some());
+        assert_eq!(world.resource::<PropertyPanelData>().snapshots.len(), 1);
+        assert!(world.resource::<PropertyPanelState>().focus_requested);
+        assert!(
+            execute_show_properties(&mut world, &serde_json::json!({"element_id": 99})).is_err()
+        );
+    }
+
+    #[test]
+    fn open_inspector_stays_open_with_nothing_selected() {
+        let mut world = property_world();
+        let selected: Vec<Entity> = world
+            .query_filtered::<Entity, With<Selected>>()
+            .iter(&world)
+            .collect();
+        for entity in selected {
+            world.entity_mut(entity).remove::<Selected>();
+        }
 
         sync_property_panel_data(&mut world);
 
-        let panel_state = world.resource::<PropertyPanelState>();
+        assert!(world.resource::<PropertyPanelData>().snapshots.is_empty());
         assert!(
-            !panel_state.visible,
-            "closed property panel should stay hidden while the same entity is selected",
+            world.resource::<PropertyPanelState>().visible,
+            "a kept-open inspector shows its empty state instead of vanishing",
         );
-        assert_eq!(panel_state.hidden_for_selection, Some(vec![ElementId(1)]));
     }
 }

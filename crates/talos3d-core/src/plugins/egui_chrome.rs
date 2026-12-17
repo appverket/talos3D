@@ -135,8 +135,8 @@ use crate::plugins::{
     palette::{draw_command_palette, PaletteState},
     persistence::{RecentFiles, RecoveryFiles},
     property_edit::{
-        parse_property_value, property_panel_selection_signature, shared_property_value,
-        PropertyEditState, PropertyPanelData, PropertyPanelState, SelectionSemanticKind,
+        parse_property_value, shared_property_value, PropertyEditState, PropertyPanelData,
+        PropertyPanelState, SelectionSemanticKind,
     },
     render_pipeline::{EdgeDisplayMode, RenderSettings, RenderTonemapping},
     selection::Selected,
@@ -480,6 +480,7 @@ const VIEW_MENU_GROUPS: &[MenuSubmenuSpec] = &[
         label: "Panels",
         layout: MenuGroupLayout::Auto,
         command_ids: &[
+            "view.toggle_properties",
             "view.toggle_layers",
             "view.toggle_outliner",
             "view.toggle_dependency_graph",
@@ -954,6 +955,7 @@ macro_rules! impl_chrome_window {
 }
 
 impl_chrome_window!(
+    crate::plugins::property_edit::PropertyInspectorState,
     RightSidebarState,
     RenderSettingsWindowState,
     ProjectSettingsWindowState,
@@ -1070,6 +1072,17 @@ fn register_chrome_window_commands(app: &mut App) {
             icon: Some("icon.assistant"),
         },
     );
+    register_chrome_window_command::<crate::plugins::property_edit::PropertyInspectorState>(
+        app,
+        ChromeWindowCommand {
+            id: "view.toggle_properties",
+            label: "Properties",
+            description: "Show or hide the property inspector, which follows the selection",
+            category: CommandCategory::View,
+            shortcut: Some("Ctrl/Cmd+I"),
+            icon: None,
+        },
+    );
     register_chrome_window_command::<RenderSettingsWindowState>(
         app,
         ChromeWindowCommand {
@@ -1128,6 +1141,8 @@ pub(crate) struct ViewportContextMenu {
 }
 
 fn resolve_context_menu_predicates(world: &mut World) {
+    let position = world.resource::<ViewportContextMenu>().position;
+    crate::plugins::selection::select_for_context_menu(world, Vec2::new(position.x, position.y));
     let predicates = world
         .resource::<ViewportContextCommandRegistry>()
         .predicates
@@ -2618,6 +2633,7 @@ struct ChromeData<'w, 's> {
     >,
     property_edit_state: ResMut<'w, PropertyEditState>,
     property_panel_state: ResMut<'w, PropertyPanelState>,
+    property_inspector: ResMut<'w, crate::plugins::property_edit::PropertyInspectorState>,
     property_panel_data: ResMut<'w, PropertyPanelData>,
     palette_state: ResMut<'w, PaletteState>,
     transform_state: Res<'w, TransformState>,
@@ -3207,15 +3223,11 @@ fn publish_chrome_input_capture(
 fn draw_property_panel(ctx: &egui::Context, data: &mut ChromeData) {
     data.property_panel_state.interacting = false;
 
-    if data.property_panel_data.snapshots.is_empty()
-        && !matches!(
+    let has_subject = !data.property_panel_data.snapshots.is_empty()
+        || matches!(
             data.property_panel_data.semantic_kind,
             SelectionSemanticKind::GeneratedPart { .. }
-        )
-    {
-        data.property_panel_state.visible = false;
-        return;
-    }
+        );
 
     let blocked = data.palette_state.is_open()
         || !data.transform_state.is_idle()
@@ -3238,12 +3250,30 @@ fn draw_property_panel(ctx: &egui::Context, data: &mut ChromeData) {
         available.min.y + 8.0,
     );
 
-    let mut open = data.property_panel_state.visible;
-    let response = egui::Window::new(property_panel_title(
-        data.property_panel_data.entity_type,
-        data.property_panel_data.snapshots.len(),
-        data.property_panel_data.mixed_selection,
-    ))
+    let was_open = data.property_panel_state.visible;
+    let mut open = was_open;
+    let focus_requested = std::mem::take(&mut data.property_panel_state.focus_requested);
+    if focus_requested {
+        // "Properties…" from a context menu: expand a collapsed sheet.
+        let collapsing_id = egui::Id::new("property_panel").with("collapsing");
+        let mut collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ctx,
+            collapsing_id,
+            true,
+        );
+        collapsing.set_open(true);
+        collapsing.store(ctx);
+    }
+    let title = if has_subject {
+        property_panel_title(
+            data.property_panel_data.entity_type,
+            data.property_panel_data.snapshots.len(),
+            data.property_panel_data.mixed_selection,
+        )
+    } else {
+        "Properties".to_string()
+    };
+    let response = egui::Window::new(title)
     .id(egui::Id::new("property_panel"))
     .default_pos(default_pos)
     .default_width(PROPERTY_PANEL_WIDTH)
@@ -3251,6 +3281,12 @@ fn draw_property_panel(ctx: &egui::Context, data: &mut ChromeData) {
     .collapsible(true)
     .open(&mut open)
     .show(ctx, |ui| {
+        if !has_subject {
+            ui.label(
+                egui::RichText::new("Select an object to see and edit its properties.").weak(),
+            );
+            return;
+        }
         if data.property_panel_data.mixed_selection {
             ui.label(format!(
                 "Mixed selection ({} entities)",
@@ -3519,11 +3555,17 @@ fn draw_property_panel(ctx: &egui::Context, data: &mut ChromeData) {
         }
     });
 
+    if focus_requested {
+        if let Some(response) = &response {
+            ctx.move_to_top(response.response.layer_id);
+        }
+    }
     data.property_panel_state.visible = open;
+    if was_open && !open {
+        // The user closed the inspector: it stays closed until reopened.
+        data.property_inspector.visible = false;
+    }
     if !open {
-        data.property_panel_state.hidden_for_selection = Some(property_panel_selection_signature(
-            &data.property_panel_data,
-        ));
         data.property_panel_state.interacting = false;
         data.property_panel_state.active_field = None;
         data.property_panel_state.buffer.clear();
@@ -5137,6 +5179,8 @@ fn draw_viewport_context_menu(
                 }
 
                 if has_selection {
+                    item!("Properties\u{2026}", "core.show_properties");
+                    ui.separator();
                     item!("Move", "modeling.move");
                     item!("Rotate", "modeling.rotate");
                     item!("Scale", "modeling.scale");
