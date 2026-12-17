@@ -30,6 +30,8 @@ pub const MAX_PLAN_STROKES: usize = 512;
 pub const MAX_POLYLINE_POINTS: usize = 2048;
 /// Largest coordinate magnitude accepted, metres.
 pub const MAX_PLAN_COORDINATE_M: f32 = 100.0;
+/// Largest arc start or sweep angle, in degrees.
+pub const MAX_PLAN_ANGLE_DEG: f32 = 720.0;
 /// Longest accepted expression.
 pub const MAX_PLAN_EXPRESSION_LEN: usize = 256;
 /// Most iterations of one `repeat`.
@@ -302,15 +304,27 @@ pub(crate) fn math_context() -> HashMapContext {
     context
 }
 
-fn finite_number(value: f32) -> bool {
-    value.is_finite() && value.abs() <= MAX_PLAN_COORDINATE_M
-}
-
 impl PlanNumber {
+    /// Validate a length or coordinate (within the symbol size limit).
     fn validate(&self) -> Result<(), String> {
+        self.validate_within(
+            MAX_PLAN_COORDINATE_M,
+            "numbers must be finite and within 100",
+        )
+    }
+
+    /// Validate an angle in degrees.
+    fn validate_angle(&self) -> Result<(), String> {
+        self.validate_within(
+            MAX_PLAN_ANGLE_DEG,
+            "angles must be finite and within 720 degrees",
+        )
+    }
+
+    fn validate_within(&self, limit: f32, message: &str) -> Result<(), String> {
         match self {
-            Self::Value(value) if finite_number(*value) => Ok(()),
-            Self::Value(_) => Err("numbers must be finite and within 100".into()),
+            Self::Value(value) if value.is_finite() && value.abs() <= limit => Ok(()),
+            Self::Value(_) => Err(message.into()),
             Self::Expr(expr) if expr.len() > MAX_PLAN_EXPRESSION_LEN => {
                 Err("expression is too long".into())
             }
@@ -333,16 +347,26 @@ struct PlanEvaluator {
 
 impl PlanEvaluator {
     fn number(&self, number: &PlanNumber) -> Result<f32, String> {
+        self.number_within(number, MAX_PLAN_COORDINATE_M)
+    }
+
+    fn angle(&self, number: &PlanNumber) -> Result<f32, String> {
+        self.number_within(number, MAX_PLAN_ANGLE_DEG)
+    }
+
+    fn number_within(&self, number: &PlanNumber, limit: f32) -> Result<f32, String> {
         let value = match number {
             PlanNumber::Value(value) => *value,
             PlanNumber::Expr(expr) => evalexpr::eval_number_with_context(expr, &self.context)
                 .map_err(|error| format!("expression {expr:?}: {error}"))?
                 as f32,
         };
-        if finite_number(value) {
+        if value.is_finite() && value.abs() <= limit {
             Ok(value)
         } else {
-            Err(format!("plan value {value} is not finite or exceeds 100"))
+            Err(format!(
+                "plan value {value} is not finite or exceeds {limit}"
+            ))
         }
     }
 
@@ -384,12 +408,12 @@ impl PlanEvaluator {
                     weight,
                 } => {
                     let radius = self.number(radius)?;
-                    let sweep = self.number(sweep_deg)?.clamp(-360.0, 360.0);
+                    let sweep = self.angle(sweep_deg)?.clamp(-360.0, 360.0);
                     if radius > 0.0 && sweep != 0.0 {
                         arc_segments(
                             self.point(center)? + offset,
                             radius,
-                            self.number(start_deg)?.to_radians(),
+                            self.angle(start_deg)?.to_radians(),
                             sweep.to_radians(),
                             *weight,
                             out,
@@ -495,9 +519,9 @@ impl PlanStroke {
                 ..
             } => {
                 points(&[center])?;
-                [radius, start_deg, sweep_deg]
-                    .into_iter()
-                    .try_for_each(PlanNumber::validate)?;
+                radius.validate()?;
+                start_deg.validate_angle()?;
+                sweep_deg.validate_angle()?;
                 match (radius, sweep_deg) {
                     (PlanNumber::Value(r), _) if *r <= 0.0 => Err("radius must be positive".into()),
                     (_, PlanNumber::Value(s)) if *s == 0.0 || s.abs() > 360.0 => {
@@ -743,6 +767,16 @@ mod tests {
         assert!((double[0].1 - Vec3::new(-0.9, 0.0, 0.9)).length() < 1e-5);
         assert!((double[1].1 - Vec3::new(0.9, 0.0, 0.9)).length() < 1e-5);
         assert_ne!(door("double", "out").key(), door("double", "in").key());
+    }
+
+    #[test]
+    fn arcs_may_start_anywhere_on_the_circle() {
+        let plan = plan(json!([
+            {"type": "arc", "center": [0, 0], "radius": 0.45, "start_deg": 180, "sweep_deg": -90}
+        ]));
+        let segments = plan.evaluate(&PlanVariables::default()).unwrap();
+        let arc = weight(&segments, PlanLineWeight::Medium);
+        assert!((arc[0].0 - Vec3::new(-0.45, 0.0, 0.0)).length() < 1e-5);
     }
 
     #[test]
