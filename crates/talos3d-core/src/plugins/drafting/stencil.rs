@@ -716,6 +716,101 @@ mod tests {
         assert!(!entries[0].matches("sink"));
     }
 
+    /// Run one egui frame of the panel with the pointer at `pointer`,
+    /// pressed or released.
+    fn panel_frame(
+        ctx: &bevy_egui::egui::Context,
+        cache: &StencilCache,
+        state: &mut StencilPanelState,
+        pointer: bevy_egui::egui::Pos2,
+        pressed: Option<bool>,
+    ) {
+        use bevy_egui::egui;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let mut events = vec![egui::Event::PointerMoved(pointer)];
+        if let Some(pressed) = pressed {
+            events.push(egui::Event::PointerButton {
+                pos: pointer,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            draw_stencil_panel(
+                &ctx,
+                screen,
+                cache,
+                state,
+                Some(Vec2::new(pointer.x, pointer.y)),
+            );
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn dragging_a_tile_onto_the_plan_queues_a_drop_and_the_panel_cancels() {
+        use bevy_egui::egui;
+        let mut world = world();
+        refresh_stencil_cache(&mut world);
+        let cache = world.remove_resource::<StencilCache>().unwrap();
+        assert_eq!(cache.entries().len(), 1);
+        let ctx = egui::Context::default();
+        let mut state = StencilPanelState::default();
+        // Lay the panel out once, then press on the first tile and drag away.
+        panel_frame(&ctx, &cache, &mut state, egui::pos2(600.0, 400.0), None);
+        let tile = egui::pos2(1200.0 - 10.0 - PANEL_WIDTH_PX + 20.0, 90.0);
+        let mut pressed_on_tile = false;
+        for y in (40..160).step_by(4) {
+            let at = egui::pos2(tile.x, y as f32);
+            panel_frame(&ctx, &cache, &mut state, at, Some(true));
+            panel_frame(
+                &ctx,
+                &cache,
+                &mut state,
+                egui::pos2(at.x - 30.0, at.y + 30.0),
+                None,
+            );
+            panel_frame(&ctx, &cache, &mut state, egui::pos2(400.0, 500.0), None);
+            if state.dragging.is_some() {
+                pressed_on_tile = true;
+                break;
+            }
+            panel_frame(
+                &ctx,
+                &cache,
+                &mut state,
+                egui::pos2(400.0, 500.0),
+                Some(false),
+            );
+            state.pending_drop = None;
+        }
+        assert!(pressed_on_tile, "a press on a tile starts a drag");
+        // Released over the plan: one drop at the pointer.
+        panel_frame(
+            &ctx,
+            &cache,
+            &mut state,
+            egui::pos2(400.0, 500.0),
+            Some(false),
+        );
+        assert_eq!(state.dragging, None);
+        assert_eq!(state.pending_drop, Some((0, Vec2::new(400.0, 500.0))));
+
+        // Released back over the panel: cancelled.
+        state.pending_drop = None;
+        state.dragging = Some(0);
+        panel_frame(&ctx, &cache, &mut state, tile, Some(false));
+        assert_eq!(state.dragging, None);
+        assert_eq!(state.pending_drop, None);
+    }
+
     #[test]
     fn items_stand_on_the_shown_level_floor() {
         let mut world = world();
