@@ -151,9 +151,9 @@ use crate::plugins::{
     units::DisplayUnit,
 };
 
-const CHROME_BG: egui::Color32 = egui::Color32::from_rgb(20, 23, 28);
+pub(crate) const CHROME_BG: egui::Color32 = egui::Color32::from_rgb(20, 23, 28);
 const CHROME_ACCENT: egui::Color32 = egui::Color32::from_rgb(56, 82, 115);
-const CHROME_HOVER: egui::Color32 = egui::Color32::from_rgb(46, 56, 71);
+pub(crate) const CHROME_HOVER: egui::Color32 = egui::Color32::from_rgb(46, 56, 71);
 const CHROME_TEXT: egui::Color32 = egui::Color32::from_rgb(235, 240, 248);
 const CHROME_MUTED: egui::Color32 = egui::Color32::from_rgb(160, 168, 182);
 const TOOLBAR_BUTTON_SIZE: f32 = 32.0;
@@ -2610,6 +2610,8 @@ struct ChromeData<'w, 's> {
     render_settings: ResMut<'w, RenderSettings>,
     drafting_workspace_state: Res<'w, DraftingWorkspaceState>,
     plan_cut_state: Option<Res<'w, crate::plugins::drafting::PlanCutState>>,
+    stencil_cache: Option<Res<'w, crate::plugins::drafting::stencil::StencilCache>>,
+    stencil_panel: Option<ResMut<'w, crate::plugins::drafting::stencil::StencilPanelState>>,
     render_settings_window_state: ResMut<'w, RenderSettingsWindowState>,
     project_settings_window_state: ResMut<'w, ProjectSettingsWindowState>,
     element_id_allocator: Res<'w, ElementIdAllocator>,
@@ -3155,7 +3157,30 @@ fn draw_egui_chrome(mut contexts: EguiContexts, mut data: ChromeData) {
     draw_perf_overlay(&ctx, available, &data.perf_stats);
     if data.drafting_workspace_state.is_active() {
         if let Some(plan) = data.plan_cut_state.as_deref() {
-            draw_plan_level_strip(&ctx, available, plan, &mut data.pending_command_invocations);
+            let stencil_open = data.stencil_panel.as_deref().map(|panel| panel.open);
+            let toggle_stencil = draw_plan_level_strip(
+                &ctx,
+                available,
+                plan,
+                &mut data.pending_command_invocations,
+                stencil_open,
+            );
+            if let Some(panel) = data.stencil_panel.as_deref_mut() {
+                if toggle_stencil {
+                    panel.open = !panel.open;
+                }
+                if panel.open && plan.view_range().is_some() {
+                    if let Some(cache) = data.stencil_cache.as_deref() {
+                        crate::plugins::drafting::stencil::draw_stencil_panel(
+                            &ctx,
+                            available,
+                            cache,
+                            panel,
+                            crate::plugins::cursor::cursor_window_position(window),
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -4323,13 +4348,12 @@ fn draw_plan_level_strip(
     available: egui::Rect,
     plan: &crate::plugins::drafting::PlanCutState,
     pending: &mut PendingCommandInvocations,
-) {
+    stencil_open: Option<bool>,
+) -> bool {
     let Some(range) = plan.view_range() else {
-        return;
+        return false;
     };
-    if plan.levels().is_empty() {
-        return;
-    }
+    let mut toggle_stencil = false;
     let active_key = range.level.as_ref().map(|level| level.key.as_str());
     egui::Area::new(egui::Id::new("floor_plan_levels"))
         .order(egui::Order::Foreground)
@@ -4342,7 +4366,9 @@ fn draw_plan_level_strip(
                 .corner_radius(egui::CornerRadius::same(4))
                 .inner_margin(egui::Margin::same(6))
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new("Levels").strong());
+                    if !plan.levels().is_empty() {
+                        ui.label(egui::RichText::new("Levels").strong());
+                    }
                     for level in plan.levels().iter().rev() {
                         let selected = active_key == Some(level.key.as_str());
                         let text = format!("{}   {:+.2} m", level.label, level.floor_elevation_m);
@@ -4374,8 +4400,17 @@ fn draw_plan_level_strip(
                         egui::RichText::new(format!("Cut at {:+.2} m", range.cut_elevation_m))
                             .small(),
                     );
+                    if let Some(open) = stencil_open {
+                        toggle_stencil = ui
+                            .selectable_label(open, "Stencil")
+                            .on_hover_text(
+                                "Furniture, fixtures and appliances to drag onto the plan",
+                            )
+                            .clicked();
+                    }
                 });
         });
+    toggle_stencil
 }
 
 #[cfg(feature = "perf-stats")]

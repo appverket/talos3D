@@ -555,6 +555,11 @@ pub fn execute_instantiate_definition(
         if let Some(rotation) = host_rotation(host_context) {
             snapshot.rotation = rotation;
         }
+    } else if let Some([x, y, z, w]) = object
+        .get("rotation")
+        .and_then(|value| serde_json::from_value::<[f32; 4]>(value.clone()).ok())
+    {
+        snapshot.rotation = Quat::from_xyzw(x, y, z, w).normalize();
     }
     let mut creations: Vec<crate::authored_entity::BoxedEntity> = vec![snapshot.into()];
     created.push(element_id.0);

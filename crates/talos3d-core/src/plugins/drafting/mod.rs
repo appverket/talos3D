@@ -45,6 +45,7 @@ pub mod policy;
 pub mod primitive;
 pub(crate) mod primitive_tool;
 pub mod render;
+pub mod stencil;
 pub mod style;
 pub mod visibility;
 pub mod workspace;
