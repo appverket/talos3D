@@ -130,6 +130,21 @@ pub struct PlanRepresentation {
     /// 3D object a plan symbol stands for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired_definition: Option<DefinitionId>,
+    /// Stencil group this item is listed under, such as "Kitchen" or
+    /// "Furniture". A 3D object's own category wins over its symbol's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+}
+
+impl PlanVariable {
+    /// A parameter value a symbol can use: a number or a flag.
+    #[must_use]
+    pub fn from_json(value: &serde_json::Value) -> Option<Self> {
+        match value {
+            serde_json::Value::Bool(flag) => Some(Self::Flag(*flag)),
+            other => other.as_f64().map(Self::Number),
+        }
+    }
 }
 
 /// Per-occurrence mirroring of its plan symbol about the footprint centre:
@@ -528,6 +543,12 @@ impl PlanStroke {
 impl PlanRepresentation {
     /// Reject malformed linework before it is stored.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(category) = &self.category {
+            let length = category.trim().chars().count();
+            if length == 0 || length > 64 {
+                return Err("plan category must be 1 to 64 characters".into());
+            }
+        }
         let mut count = 0;
         self.linework
             .iter()
@@ -584,11 +605,19 @@ pub fn resolve_plan_symbol<'a>(
     lookup: &'a impl DefinitionLookup,
     definition: &'a Definition,
 ) -> Option<&'a Definition> {
+    resolve_plan_symbol_with(|id| lookup.get(id), definition)
+}
+
+/// [`resolve_plan_symbol`] over any source of Definitions, such as a library.
+pub fn resolve_plan_symbol_with<'a>(
+    get: impl Fn(&DefinitionId) -> Option<&'a Definition>,
+    definition: &'a Definition,
+) -> Option<&'a Definition> {
     let plan = definition.body.plan.as_ref()?;
     if plan.has_linework() {
         return Some(definition);
     }
-    let paired = lookup.get(plan.paired_definition.as_ref()?)?;
+    let paired = get(plan.paired_definition.as_ref()?)?;
     paired
         .body
         .plan
@@ -714,6 +743,7 @@ mod tests {
     #[test]
     fn wire_form_is_compact_and_tagged() {
         let plan = PlanRepresentation {
+            category: None,
             linework: vec![PlanStroke::Circle {
                 center: [0.3.into(), "width / 2".into()],
                 radius: 0.25.into(),

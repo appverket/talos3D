@@ -555,6 +555,9 @@ pub fn execute_instantiate_definition(
         if let Some(rotation) = host_rotation(host_context) {
             snapshot.rotation = rotation;
         }
+    } else if let Some(yaw_deg) = object.get("yaw_deg").and_then(Value::as_f64) {
+        snapshot.rotation =
+            Quat::from_rotation_y((yaw_deg as f32).to_radians()) * snapshot.rotation;
     }
     let mut creations: Vec<crate::authored_entity::BoxedEntity> = vec![snapshot.into()];
     created.push(element_id.0);

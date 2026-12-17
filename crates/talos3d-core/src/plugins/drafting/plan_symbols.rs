@@ -330,13 +330,7 @@ fn symbol_variables(
         defs.resolve_params(id, overrides)
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|(name, param)| {
-                let value = match &param.value {
-                    serde_json::Value::Bool(flag) => PlanVariable::Flag(*flag),
-                    other => PlanVariable::Number(other.as_f64()?),
-                };
-                Some((name, value))
-            })
+            .filter_map(|(name, param)| Some((name, PlanVariable::from_json(&param.value)?)))
             .collect::<Vec<_>>()
     };
     let mut values = bounds
@@ -808,7 +802,7 @@ pub(crate) fn register_plan_symbols(app: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::plugins::drafting::DraftingWorkspaceState;
     use crate::plugins::{
@@ -821,7 +815,11 @@ mod tests {
         },
     };
 
-    fn definition(id: &str, kind: DefinitionKind, plan: Option<PlanRepresentation>) -> Definition {
+    pub(crate) fn definition(
+        id: &str,
+        kind: DefinitionKind,
+        plan: Option<PlanRepresentation>,
+    ) -> Definition {
         Definition {
             semantic_references: Default::default(),
             visibility: DefinitionVisibility::PublicRoot,
@@ -849,6 +847,7 @@ mod tests {
 
     fn square() -> PlanRepresentation {
         PlanRepresentation {
+            category: None,
             linework: vec![PlanStroke::Polyline {
                 points: [[0.0, 0.0], [0.6, 0.0], [0.6, 0.6], [0.0, 0.6]]
                     .into_iter()
@@ -861,7 +860,7 @@ mod tests {
         }
     }
 
-    fn levels(_: &World) -> Vec<PlanLevel> {
+    pub(crate) fn levels(_: &World) -> Vec<PlanLevel> {
         [("ground", 0.5), ("upper", 3.2)]
             .into_iter()
             .map(|(key, floor)| PlanLevel {
@@ -875,7 +874,7 @@ mod tests {
             .collect()
     }
 
-    fn world() -> World {
+    pub(crate) fn world() -> World {
         let mut world = World::new();
         world.init_definitions();
         world.init_resource::<Assets<GizmoAsset>>();
@@ -889,6 +888,7 @@ mod tests {
             "washer",
             DefinitionKind::Solid,
             Some(PlanRepresentation {
+                category: None,
                 linework: Vec::new(),
                 paired_definition: Some(DefinitionId("washer_plan".into())),
             }),

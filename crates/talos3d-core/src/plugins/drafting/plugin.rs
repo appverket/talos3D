@@ -127,6 +127,59 @@ impl Plugin for DraftingPlugin {
             )
             .register_command(
                 CommandDescriptor {
+                    id: "drafting.list_stencil".to_string(),
+                    label: "List Floor Plan Stencil".to_string(),
+                    description: "List the Definitions (document and loaded libraries) that carry a plan symbol and can be placed on a floor plan: furniture, appliances, fixtures. Each item gives definition_id, library_id, category, and whether it is a 3D object with a plan symbol or 2D only. Place one with drafting.place_stencil_item.".to_string(),
+                    category: CommandCategory::View,
+                    parameters: Some(serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string", "description": "Match name, category or id."},
+                            "category": {"type": "string"}
+                        },
+                        "additionalProperties": false
+                    })),
+                    default_shortcut: None,
+                    icon: None,
+                    hint: Some("List furniture and fixtures with floor plan symbols".to_string()),
+                    requires_selection: false,
+                    show_in_menu: false,
+                    version: 1,
+                    activates_tool: None,
+                    capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
+                },
+                super::stencil::execute_list_stencil,
+            )
+            .register_command(
+                CommandDescriptor {
+                    id: "drafting.place_stencil_item".to_string(),
+                    label: "Place Stencil Item".to_string(),
+                    description: "Place a stencil item (from drafting.list_stencil) at plan position at:[x, z] metres, standing on the floor of the plan level Floor Plan mode shows (ground outside the mode), turned yaw_deg about the vertical. Creates an ordinary occurrence through modeling.instantiate_definition; undoable.".to_string(),
+                    category: CommandCategory::Create,
+                    parameters: Some(serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "definition_id": {"type": "string"},
+                            "library_id": {"type": ["string", "null"]},
+                            "at": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                            "yaw_deg": {"type": "number", "default": 0}
+                        },
+                        "required": ["definition_id", "at"],
+                        "additionalProperties": false
+                    })),
+                    default_shortcut: None,
+                    icon: None,
+                    hint: Some("Place furniture or a fixture on the floor plan".to_string()),
+                    requires_selection: false,
+                    show_in_menu: false,
+                    version: 1,
+                    activates_tool: None,
+                    capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
+                },
+                super::stencil::execute_place_stencil_item,
+            )
+            .register_command(
+                CommandDescriptor {
                     id: "drafting.flip_plan_symbol".to_string(),
                     label: "Flip Plan Symbol".to_string(),
                     description: "Mirror the plan symbol of the selected (or given) occurrences about their footprint centre: axis x flips side to side (e.g. a door's hinge), axis z front to back (e.g. a door's swing). Undoable; the 3D body is unchanged.".to_string(),
@@ -450,6 +503,16 @@ impl Plugin for DraftingPlugin {
             super::workspace::sync_active_draft_plane_on_change.after(super::draft::sync_drafts),
         );
         super::plan_symbols::register_plan_symbols(app);
+        app.init_resource::<super::stencil::StencilCache>()
+            .init_resource::<super::stencil::StencilPanelState>()
+            .add_systems(
+                Update,
+                (
+                    super::stencil::refresh_stencil_cache
+                        .run_if(super::stencil::stencil_panel_shown),
+                    super::stencil::resolve_stencil_drop,
+                ),
+            );
         super::primitive::register_draft_primitive_support(app);
         app.add_plugins(super::primitive_tool::DraftPrimitiveToolPlugin);
         app.add_plugins(super::model_tool::DraftModelToolPlugin);
