@@ -1429,14 +1429,29 @@ fn viewport_dimensions(orbit: &OrbitCamera, projection: &Projection) -> (f32, f3
 /// `(origin, normal)` form that the edge-visibility pass expects.
 /// Inactive planes are skipped — they do not bound the section.
 pub(crate) fn collect_active_clip_planes(world: &World) -> Vec<ClipPlane> {
-    let Some(mut query) = world.try_query::<&crate::plugins::clipping_planes::ClipPlaneNode>()
-    else {
+    collect_clip_planes(world, true)
+}
+
+/// Active clip planes the user authored, excluding session-only presentation
+/// cuts such as the Floor Plan cut.
+pub(crate) fn collect_authored_clip_planes(world: &World) -> Vec<ClipPlane> {
+    collect_clip_planes(world, false)
+}
+
+fn collect_clip_planes(world: &World, include_presentation: bool) -> Vec<ClipPlane> {
+    use crate::plugins::clipping_planes::{ClipPlaneNode, PresentationClipPlane};
+    // `try_query` yields nothing for unregistered component types, so query
+    // only the plane and test the (possibly never-registered) marker per entity.
+    let Some(mut query) = world.try_query::<(Entity, &ClipPlaneNode)>() else {
         return Vec::new();
     };
     query
         .iter(world)
-        .filter(|plane| plane.active)
-        .map(|plane| (plane.origin, plane.normal))
+        .filter(|(entity, plane)| {
+            plane.active
+                && (include_presentation || world.get::<PresentationClipPlane>(*entity).is_none())
+        })
+        .map(|(_, plane)| (plane.origin, plane.normal))
         .collect()
 }
 

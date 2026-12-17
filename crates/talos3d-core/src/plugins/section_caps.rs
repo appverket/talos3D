@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use bevy::{
     asset::RenderAssetUsages,
+    gizmos::{config::GizmoLineConfig, retained::Gizmo, GizmoAsset},
     math::DVec2,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
@@ -13,6 +14,7 @@ use bevy::{
 use super::{
     clipping_planes::ClipPlaneNode,
     definition_preview_scene::PreviewOnly,
+    drafting::DraftingWorkspaceState,
     identity::ElementId,
     modeling::{csg::CsgOperand, occurrence::GeneratedOccurrencePart},
     section_fill::intersect_plane_mesh,
@@ -25,6 +27,18 @@ const TRIANGLES_PER_UPDATE: usize = 32_768;
 
 #[derive(Component)]
 struct SectionCapMesh;
+
+/// Drafting draws the cut boundary as a heavy line, the plan/section
+/// convention for material the cut passes through.
+const CUT_OUTLINE_WIDTH_PX: f32 = 3.0;
+const CUT_OUTLINE_DEPTH_BIAS: f32 = -0.002;
+
+/// One source's cut: its poché triangles and its cut boundary segments.
+#[derive(Default)]
+struct CapPart {
+    vertices: Vec<CapVertex>,
+    outline: Vec<(Vec3, Vec3)>,
+}
 
 #[derive(Clone)]
 struct Source {
@@ -40,8 +54,10 @@ struct CapCache {
     sources: HashMap<Entity, Source>,
     pending: VecDeque<Entity>,
     queued: HashSet<Entity>,
-    parts: HashMap<Entity, Vec<CapVertex>>,
+    parts: HashMap<Entity, CapPart>,
     entity: Option<Entity>,
+    outline: Option<(Entity, Handle<GizmoAsset>)>,
+    outline_shown: bool,
     mesh: Option<Handle<Mesh>>,
     material: Option<Handle<StandardMaterial>>,
     uploads: u64,
@@ -129,6 +145,8 @@ fn update_caps(
     mut material_events: MessageReader<AssetEvent<StandardMaterial>>,
     meshes: Option<ResMut<Assets<Mesh>>>,
     materials: Option<ResMut<Assets<StandardMaterial>>>,
+    gizmo_assets: Option<ResMut<Assets<GizmoAsset>>>,
+    drafting: Option<Res<DraftingWorkspaceState>>,
     mut cache: ResMut<CapCache>,
 ) {
     let (Some(mut meshes), Some(mut materials)) = (meshes, materials) else {
@@ -297,10 +315,8 @@ fn update_caps(
             continue;
         }
         let material = source.material.and_then(|id| materials.get(id));
-        // Transparent glass is a surface, not opaque poche.
-        if material.is_some_and(|m| m.base_color.alpha() < 0.95) {
-            continue;
-        }
+        // Transparent glass is a surface, not opaque poche, but it is still cut.
+        let opaque = material.is_none_or(|m| m.base_color.alpha() >= 0.95);
         let mut color = material
             .map(|m| m.base_color.to_linear().to_f32_array())
             .unwrap_or([0.75, 0.75, 0.75, 1.0]);
@@ -310,20 +326,37 @@ fn update_caps(
             *channel *= 0.4;
         }
         color[3] = 1.0;
-        let mut vertices = Vec::new();
+        let mut part = CapPart::default();
         for (_, origin, normal) in &cache.planes {
             let loops = intersect_plane_mesh(*origin, *normal, mesh, &source.transform);
-            vertices.extend(triangulate_cap(&loops, *origin, *normal, color));
+            part.outline.extend(
+                loops
+                    .iter()
+                    .flat_map(|polyline| polyline.windows(2).map(|pair| (pair[0], pair[1]))),
+            );
+            if opaque {
+                part.vertices
+                    .extend(triangulate_cap(&loops, *origin, *normal, color));
+            }
         }
-        if !vertices.is_empty() {
-            cache.parts.insert(entity, vertices);
+        if !part.vertices.is_empty() || !part.outline.is_empty() {
+            cache.parts.insert(entity, part);
             upload = true;
         }
     }
+    let outline_wanted = drafting.is_some_and(|state| state.is_active());
+    upload |= outline_wanted != cache.outline_shown;
     if !upload {
         return;
     }
-    let vertices: Vec<_> = cache.parts.values().flatten().copied().collect();
+    if let Some(gizmo_assets) = gizmo_assets {
+        sync_cut_outline(&mut commands, gizmo_assets, &mut cache, outline_wanted);
+    }
+    let vertices: Vec<_> = cache
+        .parts
+        .values()
+        .flat_map(|part| part.vertices.iter().copied())
+        .collect();
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
@@ -375,6 +408,50 @@ fn update_caps(
         cache.entity = Some(entity);
     }
     cache.uploads += 1;
+}
+
+/// One retained heavy-line gizmo for every cut boundary, shown in Drafting.
+/// Rebuilt only on the same cap-upload boundary as the poché mesh.
+fn sync_cut_outline(
+    commands: &mut Commands,
+    mut gizmo_assets: ResMut<Assets<GizmoAsset>>,
+    cache: &mut CapCache,
+    wanted: bool,
+) {
+    cache.outline_shown = wanted;
+    if !wanted {
+        if let Some((entity, handle)) = cache.outline.take() {
+            commands.entity(entity).despawn();
+            gizmo_assets.remove(&handle);
+        }
+        return;
+    }
+    let mut asset = GizmoAsset::new();
+    for (a, b) in cache.parts.values().flat_map(|part| part.outline.iter()) {
+        asset.line(*a, *b, Color::BLACK);
+    }
+    if let Some((_, handle)) = &cache.outline {
+        if let Some(mut existing) = gizmo_assets.get_mut(handle) {
+            *existing = asset;
+        }
+        return;
+    }
+    let handle = gizmo_assets.add(asset);
+    let entity = commands
+        .spawn((
+            PreviewOnly,
+            Gizmo {
+                handle: handle.clone(),
+                line_config: GizmoLineConfig {
+                    width: CUT_OUTLINE_WIDTH_PX,
+                    ..default()
+                },
+                depth_bias: CUT_OUTLINE_DEPTH_BIAS,
+            },
+            Transform::IDENTITY,
+        ))
+        .id();
+    cache.outline = Some((entity, handle));
 }
 
 fn triangle_count(mesh: &Mesh) -> usize {
@@ -550,7 +627,7 @@ mod tests {
         app.update();
         let (uploads, cap) = {
             let cache = app.world().resource::<CapCache>();
-            assert!(!cache.parts[&source].is_empty());
+            assert!(!cache.parts[&source].vertices.is_empty());
             (cache.uploads, cache.mesh.clone().unwrap())
         };
         for _ in 0..4 {
@@ -566,6 +643,7 @@ mod tests {
             GlobalTransform::from_translation(Vec3::X);
         app.update();
         assert!(app.world().resource::<CapCache>().parts[&source]
+            .vertices
             .iter()
             .all(|v| v.point.x >= -1e-5));
         *app.world_mut().get_mut::<Visibility>(source).unwrap() = Visibility::Hidden;
@@ -604,8 +682,11 @@ mod tests {
             .entity_mut(entity)
             .insert(MeshMaterial3d(material.clone()));
         app.update();
-        assert!((area(&app.world().resource::<CapCache>().parts[&entity]) - 0.4).abs() < 1e-5);
+        assert!(
+            (area(&app.world().resource::<CapCache>().parts[&entity].vertices) - 0.4).abs() < 1e-5
+        );
         assert!(app.world().resource::<CapCache>().parts[&entity]
+            .vertices
             .iter()
             .all(|vertex| vertex.color == [0.4, 0.4, 0.4, 1.0]));
         let mesh = app.world().get::<Mesh3d>(entity).unwrap().0.clone();
@@ -616,7 +697,9 @@ mod tests {
         app.world_mut()
             .write_message(AssetEvent::<Mesh>::Modified { id: mesh.id() });
         app.update();
-        assert!((area(&app.world().resource::<CapCache>().parts[&entity]) - 0.8).abs() < 1e-5);
+        assert!(
+            (area(&app.world().resource::<CapCache>().parts[&entity].vertices) - 0.8).abs() < 1e-5
+        );
         app.world_mut()
             .resource_mut::<Assets<StandardMaterial>>()
             .get_mut(&material)
@@ -625,11 +708,10 @@ mod tests {
         app.world_mut()
             .write_message(AssetEvent::<StandardMaterial>::Modified { id: material.id() });
         app.update();
-        assert!(!app
-            .world()
-            .resource::<CapCache>()
-            .parts
-            .contains_key(&entity));
+        // Glass is cut (outlined) but never filled with poché.
+        let part = &app.world().resource::<CapCache>().parts[&entity];
+        assert!(part.vertices.is_empty());
+        assert!(!part.outline.is_empty());
         app.world_mut()
             .entity_mut(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>();
