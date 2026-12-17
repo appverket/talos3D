@@ -30,6 +30,7 @@ pub mod export_receipt;
 pub mod export_svg;
 pub mod font;
 pub mod live;
+pub mod live_edges;
 pub mod preview;
 pub mod scene;
 pub mod sheet;
@@ -49,6 +50,7 @@ pub use export_svg::sheet_to_svg;
 pub use live::{
     DrawingSceneGizmos, DrawingSceneLiveCache, DrawingSceneLivePlugin, DrawingSceneLiveStats,
 };
+pub use live_edges::{DrawingSceneLiveEdges, LiveModelEdgeStats};
 pub use preview::{DraftingSheetPreviewPlugin, SheetPreviewState};
 pub use scene::{
     DrawingPrimitiveId, DrawingPrimitiveRole, DrawingScene, DrawingSceneAnnotation,

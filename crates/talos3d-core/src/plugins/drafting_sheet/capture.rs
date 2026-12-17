@@ -71,6 +71,49 @@ pub fn capture_sheet(world: &World, view: &SheetView) -> Option<DraftingSheet> {
 /// adapters. The compatibility [`capture_sheet`] entry point delegates here
 /// and performs paper layout only after projection is complete.
 pub fn build_drawing_scene(world: &World, view: &SheetView) -> Option<DrawingScene> {
+    build_drawing_scene_with(world, view, ModelEdgeProjection::Exact)
+}
+
+/// How a scene build treats model (mesh) linework.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelEdgeProjection {
+    /// Exact CPU hidden-line projection. Export and parity use this.
+    Exact,
+    /// Model edges are presented by the live GPU depth-tested backend
+    /// (see `live_edges`), so the scene carries every other primitive only.
+    /// Pan and zoom therefore never re-run hidden-line removal on the CPU.
+    GpuPresented,
+}
+
+/// Mesh subjects a scene projects: every visible drawing mesh, scoped to the
+/// active Draft's members. Export projection and the live GPU edge backend
+/// share this one selection rule.
+pub(crate) fn drawing_scene_subjects(world: &World) -> Vec<(ElementId, MeshSubject)> {
+    let Some(registry) = world.get_resource::<CapabilityRegistry>() else {
+        return Vec::new();
+    };
+    let member_filter = active_draft_members(world);
+    collect_drawing_mesh_subjects(world, registry)
+        .into_iter()
+        .filter(|(owner, _)| {
+            member_filter
+                .as_ref()
+                .is_none_or(|members| members.contains(owner))
+        })
+        .collect()
+}
+
+/// The elements the active Draft scopes into its scene, or `None` when no
+/// Draft is active and the whole visible model is in scope.
+pub(crate) fn active_draft_members(world: &World) -> Option<HashSet<ElementId>> {
+    drafting::active_draft_snapshot(world).map(|draft| scoped_members(world, &draft.node))
+}
+
+pub(crate) fn build_drawing_scene_with(
+    world: &World,
+    view: &SheetView,
+    model_edges: ModelEdgeProjection,
+) -> Option<DrawingScene> {
     if !view.ortho_height_m.is_finite() || view.ortho_height_m <= 0.0 {
         return None;
     }
@@ -82,11 +125,9 @@ pub fn build_drawing_scene(world: &World, view: &SheetView) -> Option<DrawingSce
     }
 
     let mesh_assets = world.get_resource::<Assets<Mesh>>()?;
-    let registry = world.get_resource::<CapabilityRegistry>()?;
+    world.get_resource::<CapabilityRegistry>()?;
     let active_draft = drafting::active_draft_snapshot(world);
-    let member_filter = active_draft
-        .as_ref()
-        .map(|draft| scoped_members(world, &draft.node));
+    let member_filter = active_draft_members(world);
 
     // Camera frames.
     let (view_proj, camera_position, camera_forward) = build_view_proj(view);
@@ -94,15 +135,13 @@ pub fn build_drawing_scene(world: &World, view: &SheetView) -> Option<DrawingSce
     let paper_h = view.frustum_height_mm();
     let ndc_to_drawing = NdcToDrawing { paper_w, paper_h };
 
-    // 1) Collect visible mesh subjects and their triangles.
-    let subjects: Vec<_> = collect_drawing_mesh_subjects(world, registry)
-        .into_iter()
-        .filter(|(owner, _)| {
-            member_filter
-                .as_ref()
-                .is_none_or(|members| members.contains(owner))
-        })
-        .collect();
+    // 1) Collect visible mesh subjects and their triangles. GPU-presented
+    //    builds skip this entirely: subject capture and triangle soup are the
+    //    expensive inputs of CPU hidden-line removal.
+    let subjects: Vec<_> = match model_edges {
+        ModelEdgeProjection::Exact => drawing_scene_subjects(world),
+        ModelEdgeProjection::GpuPresented => Vec::new(),
+    };
     let mesh_subjects: Vec<MeshSubject> = subjects
         .iter()
         .map(|(_, subject)| MeshSubject {
@@ -1244,7 +1283,24 @@ mod tests {
             scale_denominator: 50.0,
             margin_mm: 10.0,
         };
+        let presented =
+            build_drawing_scene_with(&world, &view, ModelEdgeProjection::GpuPresented).unwrap();
+        assert!(
+            presented
+                .lines
+                .iter()
+                .all(|line| line.id.role != DrawingPrimitiveRole::VisibleEdge),
+            "the live scene leaves model edges to the GPU backend"
+        );
+        assert!(
+            !presented.hatches.is_empty(),
+            "section fills stay in the scene"
+        );
         let scene = build_drawing_scene(&world, &view).unwrap();
+        assert!(scene
+            .lines
+            .iter()
+            .any(|line| line.id.role == DrawingPrimitiveRole::VisibleEdge));
         assert!(!scene.lines.is_empty());
         assert!(!scene.hatches.is_empty());
         assert!(scene.lines.iter().all(|line| line.owner == ElementId(50)));
