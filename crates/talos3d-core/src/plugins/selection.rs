@@ -689,8 +689,9 @@ pub(crate) fn select_for_context_menu(world: &mut World, position: Vec2) -> Opti
     for entity in selected {
         world.entity_mut(entity).remove::<Selected>();
     }
+    // Panels follow the `Selected` component themselves (the Outliner reveals
+    // the new selection, the inspector loads it); nothing is called here.
     world.entity_mut(target).insert(Selected);
-    crate::plugins::outliner::request_selection_reveal(world);
     individual
 }
 
