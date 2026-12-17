@@ -648,15 +648,20 @@ fn handle_selection_click(world: &mut World) {
 /// on what was clicked. A right-click on empty space, on locked geometry or
 /// inside the current selection leaves the selection unchanged.
 ///
+/// Returns the individual authored object under the pointer (what a
+/// Ctrl/Cmd-click would address) when it differs from the selected aggregate,
+/// so the menu can offer that object's properties directly, e.g. a door
+/// inside a building group.
+///
 /// One camera ray and the same hit/target resolution as a left click, run once
 /// per right-click; no per-frame picking is added.
-pub(crate) fn select_for_context_menu(world: &mut World, position: Vec2) {
+pub(crate) fn select_for_context_menu(world: &mut World, position: Vec2) -> Option<ElementId> {
     // By the time this runs the open menu has captured UI input; only a
     // running modal operator or face editing keeps the selection as it is.
     if world.resource::<InputOwnership>().is_modal()
         || world.resource::<FaceEditContext>().is_active()
     {
-        return;
+        return None;
     }
     let ray = world
         .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
@@ -665,18 +670,17 @@ pub(crate) fn select_for_context_menu(world: &mut World, position: Vec2) {
         .and_then(|(camera, transform)| {
             crate::plugins::scene_ray::pick_ray_at(camera, transform, position)
         });
-    let Some(ray) = ray else {
-        return;
-    };
+    let ray = ray?;
     let hit = selection_hit_entity(world, ray, position);
-    let Some(target) = resolve_selection_click_target_with_individual(world, hit, false)
+    let target = resolve_selection_click_target_with_individual(world, hit, false)
         .entity
-        .filter(|entity| !super::object_locks::entity_locked(world, *entity))
-    else {
-        return;
-    };
+        .filter(|entity| !super::object_locks::entity_locked(world, *entity))?;
+    let individual = resolve_selection_click_target_with_individual(world, hit, true)
+        .entity
+        .filter(|entity| *entity != target)
+        .and_then(|entity| world.get::<ElementId>(entity).copied());
     if world.get::<Selected>(target).is_some() {
-        return;
+        return individual;
     }
     let selected: Vec<Entity> = world
         .query_filtered::<Entity, With<Selected>>()
@@ -687,6 +691,7 @@ pub(crate) fn select_for_context_menu(world: &mut World, position: Vec2) {
     }
     world.entity_mut(target).insert(Selected);
     crate::plugins::outliner::request_selection_reveal(world);
+    individual
 }
 
 fn capture_selection_press(
@@ -3368,12 +3373,16 @@ mod tests {
         *world.resource_mut::<InputOwnership>() = InputOwnership::UiCapture;
 
         // Empty space keeps the current selection for the general menu.
-        select_for_context_menu(world, Vec2::new(5.0, 5.0));
+        assert_eq!(select_for_context_menu(world, Vec2::new(5.0, 5.0)), None);
         assert!(world.get::<Selected>(other).is_some());
         assert!(world.get::<Selected>(house).is_none());
 
-        // On the box: the same root-level target a left click resolves.
-        select_for_context_menu(world, Vec2::new(400.0, 300.0));
+        // On the box: the same root-level target a left click resolves, and
+        // the box itself is reported for a direct "Properties" entry.
+        assert_eq!(
+            select_for_context_menu(world, Vec2::new(400.0, 300.0)),
+            Some(ElementId(10))
+        );
         assert!(world.get::<Selected>(house).is_some());
         assert!(world.get::<Selected>(other).is_none());
 

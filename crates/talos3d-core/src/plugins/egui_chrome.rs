@@ -1138,11 +1138,24 @@ pub(crate) struct ViewportContextMenu {
     just_opened: bool,
     needs_predicates: bool,
     excluded_commands: HashSet<String>,
+    /// The object under the pointer when it is nested in the selected
+    /// aggregate, with its display label: offered as its own Properties entry.
+    pointed_object: Option<(u64, String)>,
 }
 
 fn resolve_context_menu_predicates(world: &mut World) {
     let position = world.resource::<ViewportContextMenu>().position;
-    crate::plugins::selection::select_for_context_menu(world, Vec2::new(position.x, position.y));
+    let pointed_object = crate::plugins::selection::select_for_context_menu(
+        world,
+        Vec2::new(position.x, position.y),
+    )
+    .and_then(|id| {
+        let entity = crate::plugins::commands::find_entity_by_element_id_readonly(world, id)?;
+        let label = crate::plugins::entity_labels::entity_label(world, entity)
+            .unwrap_or_else(|| format!("Object {}", id.0));
+        Some((id.0, label))
+    });
+    world.resource_mut::<ViewportContextMenu>().pointed_object = pointed_object;
     let predicates = world
         .resource::<ViewportContextCommandRegistry>()
         .predicates
@@ -5180,6 +5193,13 @@ fn draw_viewport_context_menu(
 
                 if has_selection {
                     item!("Properties\u{2026}", "core.show_properties");
+                    if let Some((id, label)) = menu.pointed_object.clone() {
+                        item!(
+                            format!("{label} Properties\u{2026}").as_str(),
+                            "core.show_properties",
+                            serde_json::json!({ "element_id": id })
+                        );
+                    }
                     ui.separator();
                     item!("Move", "modeling.move");
                     item!("Rotate", "modeling.rotate");
