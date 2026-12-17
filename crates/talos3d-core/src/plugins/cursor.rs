@@ -530,7 +530,7 @@ fn update_cursor_world_pos(
     cursor_world_pos.surface_normal = surface_hit.and_then(|hit| hit.normal.try_normalize());
 }
 
-fn active_orbit_camera<'a>(
+pub(crate) fn active_orbit_camera<'a>(
     cameras: impl Iterator<Item = (&'a Camera, &'a GlobalTransform, Option<&'a OrbitCamera>)>,
 ) -> Option<(&'a Camera, &'a GlobalTransform, Option<&'a OrbitCamera>)> {
     cameras
