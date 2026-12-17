@@ -43,8 +43,8 @@ use crate::plugins::{
         definition_assets::DefinitionWorldExt,
         occurrence::{GeneratedOccurrencePart, OccurrenceIdentity, OccurrenceSnapshot},
         plan_symbol::{
-            resolve_plan_symbol, PlanFlip, PlanLineWeight, PlanSegments, PlanStroke, PlanVariable,
-            PlanVariables,
+            resolve_plan_symbol, PlanFlip, PlanKeyValue, PlanLineWeight, PlanSegments, PlanStroke,
+            PlanVariable, PlanVariables,
         },
     },
     registry_generation::RegistryGeneration,
@@ -90,7 +90,7 @@ pub struct PlanSymbolStats {
 
 /// Cache key of one evaluated symbol: the symbol Definition and the
 /// variables it was evaluated with (empty for static linework).
-type AssetKey = (DefinitionId, Vec<(String, u64)>);
+type AssetKey = (DefinitionId, Vec<(String, PlanKeyValue)>);
 
 struct SymbolAsset {
     linework: Vec<PlanStroke>,

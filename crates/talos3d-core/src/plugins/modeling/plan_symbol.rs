@@ -136,12 +136,18 @@ pub struct PlanRepresentation {
     pub category: Option<String>,
 }
 
+/// Longest text parameter a symbol can read.
+const MAX_TEXT_CHARS: usize = 64;
+
 impl PlanVariable {
     /// A parameter value a symbol can use: a number or a flag.
     #[must_use]
     pub fn from_json(value: &serde_json::Value) -> Option<Self> {
         match value {
             serde_json::Value::Bool(flag) => Some(Self::Flag(*flag)),
+            serde_json::Value::String(text) if text.chars().count() <= MAX_TEXT_CHARS => {
+                Some(Self::Text(text.clone()))
+            }
             other => other.as_f64().map(Self::Number),
         }
     }
@@ -187,10 +193,19 @@ pub struct PlanVariables {
 }
 
 /// One plan variable value.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PlanVariable {
     Number(f64),
     Flag(bool),
+    /// A choice such as a door's `"double"` or `"out"`.
+    Text(String),
+}
+
+/// One variable's identity in an evaluation cache key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PlanKeyValue {
+    Bits(u64),
+    Text(String),
 }
 
 impl PlanVariables {
@@ -227,15 +242,16 @@ impl PlanVariables {
 
     /// A stable cache key.
     #[must_use]
-    pub fn key(&self) -> Vec<(String, u64)> {
+    pub fn key(&self) -> Vec<(String, PlanKeyValue)> {
         self.values
             .iter()
             .map(|(name, value)| {
-                let bits = match value {
-                    PlanVariable::Number(number) => number.to_bits(),
-                    PlanVariable::Flag(flag) => u64::from(*flag) | (1 << 63),
+                let key = match value {
+                    PlanVariable::Number(number) => PlanKeyValue::Bits(number.to_bits()),
+                    PlanVariable::Flag(flag) => PlanKeyValue::Bits(u64::from(*flag) | (1 << 63)),
+                    PlanVariable::Text(text) => PlanKeyValue::Text(text.clone()),
                 };
-                (name.clone(), bits)
+                (name.clone(), key)
             })
             .collect()
     }
@@ -246,6 +262,7 @@ impl PlanVariables {
             let value = match value {
                 PlanVariable::Number(number) => EvalValue::Float(*number),
                 PlanVariable::Flag(flag) => EvalValue::Boolean(*flag),
+                PlanVariable::Text(text) => EvalValue::String(text.clone()),
             };
             let _ = context.set_value(name.clone(), value);
         }
@@ -694,6 +711,38 @@ mod tests {
             door_variables(0.8, false).key(),
             door_variables(0.8, true).key()
         );
+    }
+
+    #[test]
+    fn text_parameters_choose_double_leaves_and_swing() {
+        // One symbol: a leaf per jamb when the door is double, each half the
+        // width; the swing side follows the text choice.
+        let plan = plan(json!([
+            {"type": "polyline", "points": [["min_x", 0.0],
+                ["min_x", "if(swing == \"out\", 1, -1) * width / if(leaf_type == \"double\", 2, 1)"]]},
+            {"type": "repeat", "count": "if(leaf_type == \"double\", 1, 0)", "step": [0, 0], "strokes": [
+                {"type": "polyline", "points": [["max_x", 0.0],
+                    ["max_x", "if(swing == \"out\", 1, -1) * width / 2"]]}]}
+        ]));
+        let door = |leaf_type: &str, swing: &str| {
+            let mut values =
+                PlanVariables::footprint(Vec3::new(-0.9, 0.0, -0.05), Vec3::new(0.9, 2.1, 0.05));
+            for (name, value) in [("leaf_type", leaf_type), ("swing", swing)] {
+                values.push((name.into(), PlanVariable::from_json(&json!(value)).unwrap()));
+            }
+            PlanVariables::new(values)
+        };
+        let leaves = |variables: &PlanVariables| {
+            weight(&plan.evaluate(variables).unwrap(), PlanLineWeight::Medium).clone()
+        };
+        let single = leaves(&door("single", "in"));
+        assert_eq!(single.len(), 1);
+        assert!((single[0].1 - Vec3::new(-0.9, 0.0, -1.8)).length() < 1e-5);
+        let double = leaves(&door("double", "out"));
+        assert_eq!(double.len(), 2);
+        assert!((double[0].1 - Vec3::new(-0.9, 0.0, 0.9)).length() < 1e-5);
+        assert!((double[1].1 - Vec3::new(0.9, 0.0, 0.9)).length() < 1e-5);
+        assert_ne!(door("double", "out").key(), door("double", "in").key());
     }
 
     #[test]

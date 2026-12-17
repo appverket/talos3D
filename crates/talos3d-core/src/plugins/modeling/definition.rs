@@ -1531,7 +1531,7 @@ pub struct DefinitionBody {
     /// drawn stroke takes optional `"weight"`: `fine` | `medium` | `heavy`.
     /// Any number may be an expression string over the occurrence footprint
     /// (`min_x max_x min_z max_z min_y max_y width depth height`), its
-    /// parameters, and `i` inside a repeat, e.g. `"if(swing_out, -width, width)"`.
+    /// parameters (numbers, flags and text such as `swing == "out"`), and `i` inside a repeat, e.g. `"if(swing_out, -width, width)"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "model-api", schemars(with = "Option<serde_json::Value>"))]
     pub plan: Option<super::plan_symbol::PlanRepresentation>,
