@@ -404,6 +404,7 @@ pub fn draw_stencil_panel(
     cache: &StencilCache,
     state: &mut StencilPanelState,
     window_cursor: Option<Vec2>,
+    pending: &mut crate::plugins::command_registry::PendingCommandInvocations,
 ) {
     use bevy_egui::egui;
     let entries = cache.entries();
@@ -457,7 +458,7 @@ pub fn draw_stencil_panel(
                                     ui.add_space(4.0);
                                     ui.label(egui::RichText::new(&entry.category).small().weak());
                                 }
-                                draw_tile(ui, index, entry, state);
+                                draw_tile(ui, index, entry, state, pending);
                             }
                         });
                     ui.label(
@@ -510,6 +511,7 @@ fn draw_tile(
     index: usize,
     entry: &StencilEntry,
     state: &mut StencilPanelState,
+    pending: &mut crate::plugins::command_registry::PendingCommandInvocations,
 ) {
     use bevy_egui::egui;
     let response = ui
@@ -542,12 +544,22 @@ fn draw_tile(
         .interact(
             response.rect,
             ui.id().with(("stencil_tile", index)),
-            egui::Sense::drag(),
+            egui::Sense::click_and_drag(),
         )
         .on_hover_cursor(egui::CursorIcon::Grab);
-    if response.drag_started() {
+    if response.drag_started_by(egui::PointerButton::Primary) {
         state.dragging = Some(index);
     }
+    // Same Definition menu as the Definitions browser: Properties… opens the
+    // Definition Editor.
+    response.context_menu(|ui| {
+        crate::plugins::definition_browser::draw_definition_action_menu(
+            ui,
+            pending,
+            entry.definition_id.as_str(),
+            entry.library_id.as_deref(),
+        );
+    });
 }
 
 /// Turn a drop on the viewport into `drafting.place_stencil_item` at the
@@ -725,13 +737,26 @@ mod tests {
         pointer: bevy_egui::egui::Pos2,
         pressed: Option<bool>,
     ) {
+        let button = pressed.map(|pressed| (bevy_egui::egui::PointerButton::Primary, pressed));
+        panel_frame_with(ctx, cache, state, pointer, button);
+    }
+
+    /// One egui frame of the panel with any pointer button edge; returns the
+    /// commands the panel queued.
+    fn panel_frame_with(
+        ctx: &bevy_egui::egui::Context,
+        cache: &StencilCache,
+        state: &mut StencilPanelState,
+        pointer: bevy_egui::egui::Pos2,
+        button: Option<(bevy_egui::egui::PointerButton, bool)>,
+    ) -> crate::plugins::command_registry::PendingCommandInvocations {
         use bevy_egui::egui;
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
         let mut events = vec![egui::Event::PointerMoved(pointer)];
-        if let Some(pressed) = pressed {
+        if let Some((button, pressed)) = button {
             events.push(egui::Event::PointerButton {
                 pos: pointer,
-                button: egui::PointerButton::Primary,
+                button,
                 pressed,
                 modifiers: Default::default(),
             });
@@ -741,6 +766,7 @@ mod tests {
             events,
             ..Default::default()
         };
+        let mut pending = crate::plugins::command_registry::PendingCommandInvocations::default();
         let mut output = ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
             draw_stencil_panel(
@@ -749,9 +775,36 @@ mod tests {
                 cache,
                 state,
                 Some(Vec2::new(pointer.x, pointer.y)),
+                &mut pending,
             );
         });
         output.textures_delta.clear();
+        pending
+    }
+
+    #[test]
+    fn right_clicking_a_tile_opens_the_definition_menu_without_dragging() {
+        use bevy_egui::egui;
+        let mut world = world();
+        refresh_stencil_cache(&mut world);
+        let cache = world.remove_resource::<StencilCache>().unwrap();
+        let ctx = egui::Context::default();
+        let mut state = StencilPanelState::default();
+        panel_frame(&ctx, &cache, &mut state, egui::pos2(600.0, 400.0), None);
+        let tile_x = 1200.0 - 10.0 - PANEL_WIDTH_PX + 20.0;
+        let secondary = egui::PointerButton::Secondary;
+        let opened = (40..160).step_by(4).any(|y| {
+            let at = egui::pos2(tile_x, y as f32);
+            panel_frame_with(&ctx, &cache, &mut state, at, Some((secondary, true)));
+            panel_frame_with(&ctx, &cache, &mut state, at, Some((secondary, false)));
+            panel_frame(&ctx, &cache, &mut state, at, None);
+            ctx.any_popup_open()
+        });
+        assert!(opened, "a secondary click on a tile opens its context menu");
+        assert_eq!(
+            state.dragging, None,
+            "a right-click never starts a placement drag"
+        );
     }
 
     #[test]

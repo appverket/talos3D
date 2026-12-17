@@ -2146,7 +2146,7 @@ fn select_definition_in_browser(
     state.instantiate_label = definition_name.to_string();
 }
 
-fn draw_definition_action_menu(
+pub(crate) fn draw_definition_action_menu(
     ui: &mut egui::Ui,
     pending: &mut PendingCommandInvocations,
     definition_id: &str,

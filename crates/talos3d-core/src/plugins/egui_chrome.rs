@@ -3177,6 +3177,7 @@ fn draw_egui_chrome(mut contexts: EguiContexts, mut data: ChromeData) {
                             cache,
                             panel,
                             crate::plugins::cursor::cursor_window_position(window),
+                            &mut data.pending_command_invocations,
                         );
                     }
                 }
