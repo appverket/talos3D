@@ -352,6 +352,8 @@ pub fn stencil_panel_shown(
 }
 
 const TILE_PX: f32 = 40.0;
+/// Previews are small, so their strokes are thinner than the live view's.
+const PREVIEW_STROKE_SCALE: f32 = 0.6;
 const PANEL_WIDTH_PX: f32 = 230.0;
 
 /// Draw an item's symbol into `rect`, fitted and centred; plan +Z points
@@ -382,11 +384,7 @@ fn paint_preview(
     };
     let color = painter.ctx().global_style().visuals.text_color();
     for (weight, lines) in &entry.preview {
-        let width = match weight {
-            crate::plugins::modeling::plan_symbol::PlanLineWeight::Fine => 0.6,
-            crate::plugins::modeling::plan_symbol::PlanLineWeight::Medium => 1.0,
-            crate::plugins::modeling::plan_symbol::PlanLineWeight::Heavy => 1.6,
-        };
+        let width = weight.screen_width_px() * PREVIEW_STROKE_SCALE;
         for (a, b) in lines {
             painter.line_segment(
                 [to_screen(*a), to_screen(*b)],
@@ -413,12 +411,7 @@ pub fn draw_stencil_panel(
         .pivot(egui::Align2::RIGHT_TOP)
         .fixed_pos(available.right_top() + egui::vec2(-10.0, 10.0))
         .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(crate::plugins::egui_chrome::CHROME_BG)
-                .stroke(egui::Stroke::new(1.0, crate::plugins::egui_chrome::CHROME_HOVER))
-                .corner_radius(egui::CornerRadius::same(4))
-                .inner_margin(egui::Margin::same(6))
-                .show(ui, |ui| {
+            crate::plugins::egui_chrome::overlay_frame().show(ui, |ui| {
                     ui.set_width(PANEL_WIDTH_PX);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Stencil").strong());

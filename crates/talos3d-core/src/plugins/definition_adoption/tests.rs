@@ -341,3 +341,117 @@ fn component_palette_action_opens_picker_without_mutating_the_project() {
     assert!(w.definitions().list().is_empty());
     assert_eq!(w.resource::<History>().undo_stack_len(), 0);
 }
+
+#[test]
+fn adopting_an_object_brings_its_plan_symbol_without_a_cycle() {
+    use crate::plugins::modeling::plan_symbol::PlanRepresentation;
+    let mut w = world();
+    let mut washer = definition("washer", None);
+    washer.body.plan = Some(PlanRepresentation {
+        paired_definition: Some(DefinitionId("washer_symbol".into())),
+        ..Default::default()
+    });
+    let mut symbol = definition("washer_symbol", None);
+    symbol.body.plan = Some(
+        serde_json::from_value(serde_json::json!({
+            "paired_definition": "washer",
+            "linework": [{"type": "circle", "center": [0, 0], "radius": 0.25}]
+        }))
+        .unwrap(),
+    );
+    library(&mut w, vec![washer, symbol]);
+    let adopted = adopt(&mut w, request("washer")).unwrap();
+    assert_eq!(
+        adopted["imported_definition_ids"].as_array().unwrap().len(),
+        2
+    );
+    let root = DefinitionId(adopted["definition_id"].as_str().unwrap().into());
+    let definitions = w.definitions();
+    let root = definitions.get(&root).unwrap();
+    let symbol = crate::plugins::modeling::plan_symbol::resolve_plan_symbol(&definitions, root)
+        .expect("the adopted object resolves its adopted symbol");
+    assert_ne!(symbol.id, root.id);
+    assert!(symbol.id.0.starts_with("adopted-"));
+    assert_eq!(symbol.body.plan.as_ref().unwrap().paired_definition, None);
+
+    // Adopting the symbol alone imports only the symbol.
+    let alone = adopt(&mut w, request("washer_symbol")).unwrap();
+    assert!(alone["imported_definition_ids"].as_array().unwrap().len() <= 1);
+}
+
+/// A released symbol library reaches the Floor Plan stencil with no rebuild,
+/// and a release whose symbol pair is incomplete is refused whole.
+#[test]
+#[cfg(feature = "model-api")]
+fn released_symbol_library_reaches_the_stencil_and_pairs_must_be_complete() {
+    use crate::plugins::knowledge_cloud as cloud;
+    use crate::plugins::modeling::plan_symbol::PlanRepresentation;
+    use sha2::{Digest, Sha256};
+    let release = |definitions: Vec<Definition>| -> Result<Value, String> {
+        let mut w = world();
+        let lib = DefinitionLibrary {
+            id: DefinitionLibraryId("symbols".into()),
+            name: "Plan symbols".into(),
+            scope: DefinitionLibraryScope::SharedRelease,
+            source_path: None,
+            tags: vec![],
+            definitions: definitions.into_iter().map(|d| (d.id.clone(), d)).collect(),
+            draft_status: DefinitionDraftStatus::Active,
+        };
+        // Synthetic decoder fixture only, not a publication or functional acceptance.
+        let asset = cloud::Asset {
+            schema: cloud::SCHEMA.into(),
+            id: "symbols".into(),
+            kind: "definition_library.v1".into(),
+            title: "Synthetic unit fixture".into(),
+            description: "Stencil delivery regression fixture".into(),
+            element_classes: vec![],
+            path_kind: "definition".into(),
+            required_tool_ids: vec![],
+            payload: serde_json::to_value(lib).unwrap(),
+            applicability: "Unit test only".into(),
+            limitations: vec![],
+            evidence: vec!["Synthetic unit fixture".into()],
+            redistribution_rights: "Original unit fixture".into(),
+            contains_private_context: false,
+        };
+        let bytes = serde_json::to_vec(&asset).unwrap();
+        let revision = hex::encode(Sha256::digest(&bytes));
+        cloud::install(
+            &mut w,
+            cloud::admit_revision(
+                &bytes,
+                "symbols",
+                &revision,
+                &json!("definition_library.v1"),
+                None,
+            )
+            .unwrap(),
+        )?;
+        let entries = crate::plugins::drafting::stencil::stencil_entries(&w);
+        Ok(json!(entries
+            .iter()
+            .map(|e| json!([e.definition_id.0, e.library_id, e.category]))
+            .collect::<Vec<_>>()))
+    };
+    let mut washer = definition("washer", None);
+    washer.body.plan = Some(PlanRepresentation {
+        paired_definition: Some(DefinitionId("washer_symbol".into())),
+        category: Some("Laundry".into()),
+        ..Default::default()
+    });
+    let mut symbol = definition("washer_symbol", None);
+    symbol.body.plan = Some(
+        serde_json::from_value(json!({
+            "paired_definition": "washer",
+            "linework": [{"type": "circle", "center": [0, 0], "radius": 0.25}]
+        }))
+        .unwrap(),
+    );
+    assert_eq!(
+        release(vec![washer.clone(), symbol]).unwrap(),
+        json!([["washer", "symbols", "Laundry"]])
+    );
+    let error = release(vec![washer]).unwrap_err();
+    assert!(error.contains("same release"), "{error}");
+}

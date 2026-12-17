@@ -1261,6 +1261,19 @@ fn install_payload(world: &mut World, admitted: AdmittedAsset) -> Result<Value, 
                 }
                 definition
                     .validate_with(|dependency| library.definitions.contains_key(dependency))?;
+                if let Some(paired) = definition
+                    .body
+                    .plan
+                    .as_ref()
+                    .and_then(|plan| plan.paired_definition.as_ref())
+                {
+                    if !library.definitions.contains_key(paired) {
+                        return Err(format!(
+                            "Plan symbol pair '{}' of '{}' must be in the same release",
+                            paired, id
+                        ));
+                    }
+                }
             }
             {
                 use super::curator_library::{

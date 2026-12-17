@@ -97,6 +97,15 @@ impl Closure<'_> {
                 slot.definition_id = self.visit(&slot.definition_id.0)?;
             }
         }
+        // A plan symbol travels with the object it stands for. The symbol's
+        // own back-reference is dropped: adopting a symbol never imports a
+        // 3D object, and following it would close a cycle.
+        if let Some(plan) = &mut definition.body.plan {
+            plan.paired_definition = match plan.paired_definition.take() {
+                Some(symbol) if !plan.has_linework() => Some(self.visit(&symbol.0)?),
+                _ => None,
+            };
+        }
         let snapshot = bytes(
             &json!({"library_id":self.library.id.0,"source_definition_id":source_id,
             "shared_revision":self.revision,"definition":definition}),
