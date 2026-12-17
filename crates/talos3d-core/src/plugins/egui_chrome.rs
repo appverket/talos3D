@@ -151,9 +151,9 @@ use crate::plugins::{
     units::DisplayUnit,
 };
 
-pub(crate) const CHROME_BG: egui::Color32 = egui::Color32::from_rgb(20, 23, 28);
+const CHROME_BG: egui::Color32 = egui::Color32::from_rgb(20, 23, 28);
 const CHROME_ACCENT: egui::Color32 = egui::Color32::from_rgb(56, 82, 115);
-pub(crate) const CHROME_HOVER: egui::Color32 = egui::Color32::from_rgb(46, 56, 71);
+const CHROME_HOVER: egui::Color32 = egui::Color32::from_rgb(46, 56, 71);
 const CHROME_TEXT: egui::Color32 = egui::Color32::from_rgb(235, 240, 248);
 const CHROME_MUTED: egui::Color32 = egui::Color32::from_rgb(160, 168, 182);
 const TOOLBAR_BUTTON_SIZE: f32 = 32.0;
@@ -4285,6 +4285,16 @@ fn scalar_uses_display_units(field_name: &str) -> bool {
     )
 }
 
+/// The frame of a small panel floating over the viewport (level picker,
+/// stencil, perf overlay).
+pub(crate) fn overlay_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(CHROME_BG)
+        .stroke(egui::Stroke::new(1.0, CHROME_HOVER))
+        .corner_radius(egui::CornerRadius::same(4))
+        .inner_margin(egui::Margin::same(6))
+}
+
 /// Floor Plan level picker: the building's levels stacked top to bottom like a
 /// section, the shown level highlighted. Choosing one runs the same
 /// `drafting.set_plan_level` command agents use.
@@ -4305,55 +4315,47 @@ fn draw_plan_level_strip(
         .pivot(egui::Align2::LEFT_TOP)
         .fixed_pos(available.left_top() + egui::vec2(10.0, 10.0))
         .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(CHROME_BG)
-                .stroke(egui::Stroke::new(1.0, CHROME_HOVER))
-                .corner_radius(egui::CornerRadius::same(4))
-                .inner_margin(egui::Margin::same(6))
-                .show(ui, |ui| {
-                    if !plan.levels().is_empty() {
-                        ui.label(egui::RichText::new("Levels").strong());
+            overlay_frame().show(ui, |ui| {
+                if !plan.levels().is_empty() {
+                    ui.label(egui::RichText::new("Levels").strong());
+                }
+                for level in plan.levels().iter().rev() {
+                    let selected = active_key == Some(level.key.as_str());
+                    let text = format!("{}   {:+.2} m", level.label, level.floor_elevation_m);
+                    let text = if level.designated {
+                        egui::RichText::new(text)
+                    } else {
+                        egui::RichText::new(text).italics()
+                    };
+                    let hover = if level.designated {
+                        "Designated floor"
+                    } else {
+                        "Detected from floor surfaces; designate a floor to confirm it"
+                    };
+                    if ui
+                        .selectable_label(selected, text)
+                        .on_hover_text(hover)
+                        .clicked()
+                        && !selected
+                    {
+                        queue_command_invocation_resource(
+                            pending,
+                            "drafting.set_plan_level",
+                            serde_json::json!({ "level": level.key }),
+                        );
                     }
-                    for level in plan.levels().iter().rev() {
-                        let selected = active_key == Some(level.key.as_str());
-                        let text = format!("{}   {:+.2} m", level.label, level.floor_elevation_m);
-                        let text = if level.designated {
-                            egui::RichText::new(text)
-                        } else {
-                            egui::RichText::new(text).italics()
-                        };
-                        let hover = if level.designated {
-                            "Designated floor"
-                        } else {
-                            "Detected from floor surfaces; designate a floor to confirm it"
-                        };
-                        if ui
-                            .selectable_label(selected, text)
-                            .on_hover_text(hover)
-                            .clicked()
-                            && !selected
-                        {
-                            queue_command_invocation_resource(
-                                pending,
-                                "drafting.set_plan_level",
-                                serde_json::json!({ "level": level.key }),
-                            );
-                        }
-                    }
-                    ui.separator();
-                    ui.label(
-                        egui::RichText::new(format!("Cut at {:+.2} m", range.cut_elevation_m))
-                            .small(),
-                    );
-                    if let Some(open) = stencil_open {
-                        toggle_stencil = ui
-                            .selectable_label(open, "Stencil")
-                            .on_hover_text(
-                                "Furniture, fixtures and appliances to drag onto the plan",
-                            )
-                            .clicked();
-                    }
-                });
+                }
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(format!("Cut at {:+.2} m", range.cut_elevation_m)).small(),
+                );
+                if let Some(open) = stencil_open {
+                    toggle_stencil = ui
+                        .selectable_label(open, "Stencil")
+                        .on_hover_text("Furniture, fixtures and appliances to drag onto the plan")
+                        .clicked();
+                }
+            });
         });
     toggle_stencil
 }
@@ -4369,10 +4371,7 @@ fn draw_perf_overlay(ctx: &egui::Context, available: egui::Rect, perf_stats: &Pe
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fixed_pos(available.left_bottom() + egui::vec2(10.0, -10.0))
         .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(CHROME_BG)
-                .stroke(egui::Stroke::new(1.0, CHROME_HOVER))
-                .corner_radius(egui::CornerRadius::same(4))
+            overlay_frame()
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
                     ui.set_min_width(PERF_OVERLAY_WIDTH);

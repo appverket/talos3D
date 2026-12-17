@@ -155,6 +155,20 @@ impl PlanVariable {
     }
 }
 
+impl PlanLineWeight {
+    /// On-screen stroke width of this weight in the live plan view, in
+    /// logical pixels. Previews scale it down; exports map the weight to a
+    /// sheet stroke instead.
+    #[must_use]
+    pub fn screen_width_px(self) -> f32 {
+        match self {
+            Self::Fine => 1.0,
+            Self::Medium => 1.6,
+            Self::Heavy => 2.6,
+        }
+    }
+}
+
 /// Per-occurrence mirroring of its plan symbol about the footprint centre:
 /// `x` mirrors across the symbol's depth axis (e.g. a door's hinge side),
 /// `z` across its width axis (e.g. a door's swing side).

@@ -146,14 +146,6 @@ pub fn plan_symbol_substituted_owners(world: &World) -> Option<&HashSet<ElementI
         .filter(|owners| !owners.is_empty())
 }
 
-fn line_width_px(weight: PlanLineWeight) -> f32 {
-    match weight {
-        PlanLineWeight::Fine => 1.0,
-        PlanLineWeight::Medium => 1.6,
-        PlanLineWeight::Heavy => 2.6,
-    }
-}
-
 fn sheet_stroke(weight: PlanLineWeight) -> SheetStroke {
     match weight {
         PlanLineWeight::Fine => SheetStroke::Dimension,
@@ -511,7 +503,7 @@ fn full_sync(world: &mut World, state: &mut PlanSymbolPresentation, range: (f32,
                         Gizmo {
                             handle: handle.clone(),
                             line_config: GizmoLineConfig {
-                                width: line_width_px(*weight),
+                                width: weight.screen_width_px(),
                                 ..default()
                             },
                             depth_bias: SYMBOL_DEPTH_BIAS,
