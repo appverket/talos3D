@@ -89,6 +89,14 @@ pub struct ClippedByPlane {
     previous: Visibility,
 }
 
+impl ClippedByPlane {
+    /// The visibility the entity had before a clip plane hid it.
+    #[must_use]
+    pub fn previous(&self) -> Visibility {
+        self.previous
+    }
+}
+
 #[derive(Resource, Default)]
 struct SectionViewSyncState {
     last_serialized: Option<Value>,
