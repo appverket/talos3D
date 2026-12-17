@@ -198,7 +198,9 @@ fn workspace_result(world: &World, active: bool) -> CommandResult {
                 "overlay_count": stats.overlay_count,
                 "cached_asset_count": stats.cached_asset_count,
                 "assets_built_total": stats.assets_built_total,
-                "scoped_out_count": stats.scoped_out_count
+                "scoped_out_count": stats.scoped_out_count,
+                "clipped_overlay_count": stats.clipped_overlay_count,
+                "culled_count": stats.culled_count
             })
         });
     let surface_evidence = drafting_surface_evidence(world);
