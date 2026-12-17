@@ -382,14 +382,20 @@ fn chain_segments_into_loops(segments: Vec<(Vec3, Vec3)>) -> Vec<Vec<Vec3>> {
 pub fn extract_section_fills(world: &World, mesh_assets: &Assets<Mesh>) -> Vec<SectionFillRegion> {
     let material_registry = world.get_resource::<MaterialRegistry>();
 
-    let clip_query = world.try_query::<&ClipPlaneNode>();
+    let clip_query = world.try_query::<(Entity, &ClipPlaneNode)>();
     let Some(mut clip_query) = clip_query else {
         return Vec::new();
     };
+    // Bounding-only planes (a plan's view depth) hide geometry but are not cuts.
     let active_planes: Vec<ClipPlaneNode> = clip_query
         .iter(world)
-        .filter(|p| p.active)
-        .cloned()
+        .filter(|(entity, p)| {
+            p.active
+                && world
+                    .get::<crate::plugins::clipping_planes::UncappedClipPlane>(*entity)
+                    .is_none()
+        })
+        .map(|(_, p)| p.clone())
         .collect();
 
     if active_planes.is_empty() {

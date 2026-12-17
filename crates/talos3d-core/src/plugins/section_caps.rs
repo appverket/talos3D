@@ -12,7 +12,7 @@ use bevy::{
 };
 
 use super::{
-    clipping_planes::ClipPlaneNode,
+    clipping_planes::{ClipPlaneNode, UncappedClipPlane},
     definition_preview_scene::PreviewOnly,
     drafting::DraftingWorkspaceState,
     identity::ElementId,
@@ -113,7 +113,7 @@ type SourceData<'a> = (
 #[allow(clippy::too_many_arguments)]
 fn update_caps(
     mut commands: Commands,
-    planes: Query<(Entity, &ClipPlaneNode)>,
+    planes: Query<(Entity, &ClipPlaneNode), Without<UncappedClipPlane>>,
     changed: Query<
         SourceData,
         (
@@ -827,5 +827,22 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<CapCache>().oversized_sources, 1);
         assert!(app.world().resource::<CapCache>().pending.is_empty());
+    }
+
+    #[test]
+    fn bounding_only_planes_hide_but_never_cap() {
+        let mut app = app();
+        app.world_mut().spawn((
+            UncappedClipPlane,
+            ClipPlaneNode {
+                name: "view depth".into(),
+                origin: Vec3::ZERO,
+                normal: Vec3::Y,
+                active: true,
+            },
+        ));
+        source(&mut app, 1, Mesh::from(Cuboid::new(2., 2., 0.2)));
+        app.update();
+        assert!(app.world().resource::<CapCache>().parts.is_empty());
     }
 }

@@ -2581,6 +2581,7 @@ struct ChromeData<'w, 's> {
     nomination_queue: ResMut<'w, NominationQueue>,
     render_settings: ResMut<'w, RenderSettings>,
     drafting_workspace_state: Res<'w, DraftingWorkspaceState>,
+    plan_cut_state: Option<Res<'w, crate::plugins::drafting::PlanCutState>>,
     render_settings_window_state: ResMut<'w, RenderSettingsWindowState>,
     project_settings_window_state: ResMut<'w, ProjectSettingsWindowState>,
     element_id_allocator: Res<'w, ElementIdAllocator>,
@@ -3123,6 +3124,11 @@ fn draw_egui_chrome(mut contexts: EguiContexts, mut data: ChromeData) {
     let available = remaining_available_rect(&ctx);
     #[cfg(feature = "perf-stats")]
     draw_perf_overlay(&ctx, available, &data.perf_stats);
+    if data.drafting_workspace_state.is_active() {
+        if let Some(plan) = data.plan_cut_state.as_deref() {
+            draw_plan_level_strip(&ctx, available, plan, &mut data.pending_command_invocations);
+        }
+    }
 
     // With the patched bevy_egui, screen_rect is always the full window,
     // so available_rect() gives absolute window-relative coordinates.
@@ -4252,6 +4258,69 @@ fn scalar_uses_display_units(field_name: &str) -> bool {
             || name.contains("extension")
             || name.contains("elevation")
     )
+}
+
+/// Floor Plan level picker: the building's levels stacked top to bottom like a
+/// section, the shown level highlighted. Choosing one runs the same
+/// `drafting.set_plan_level` command agents use.
+fn draw_plan_level_strip(
+    ctx: &egui::Context,
+    available: egui::Rect,
+    plan: &crate::plugins::drafting::PlanCutState,
+    pending: &mut PendingCommandInvocations,
+) {
+    let Some(range) = plan.view_range() else {
+        return;
+    };
+    if plan.levels().is_empty() {
+        return;
+    }
+    let active_key = range.level.as_ref().map(|level| level.key.as_str());
+    egui::Area::new(egui::Id::new("floor_plan_levels"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::LEFT_TOP)
+        .fixed_pos(available.left_top() + egui::vec2(10.0, 10.0))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(CHROME_BG)
+                .stroke(egui::Stroke::new(1.0, CHROME_HOVER))
+                .corner_radius(egui::CornerRadius::same(4))
+                .inner_margin(egui::Margin::same(6))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new("Levels").strong());
+                    for level in plan.levels().iter().rev() {
+                        let selected = active_key == Some(level.key.as_str());
+                        let text = format!("{}   {:+.2} m", level.label, level.floor_elevation_m);
+                        let text = if level.designated {
+                            egui::RichText::new(text)
+                        } else {
+                            egui::RichText::new(text).italics()
+                        };
+                        let hover = if level.designated {
+                            "Designated floor"
+                        } else {
+                            "Detected from floor surfaces; designate a floor to confirm it"
+                        };
+                        if ui
+                            .selectable_label(selected, text)
+                            .on_hover_text(hover)
+                            .clicked()
+                            && !selected
+                        {
+                            queue_command_invocation_resource(
+                                pending,
+                                "drafting.set_plan_level",
+                                serde_json::json!({ "level": level.key }),
+                            );
+                        }
+                    }
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(format!("Cut at {:+.2} m", range.cut_elevation_m))
+                            .small(),
+                    );
+                });
+        });
 }
 
 #[cfg(feature = "perf-stats")]
