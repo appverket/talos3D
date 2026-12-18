@@ -373,7 +373,6 @@ const CREATE_MENU_GROUPS: &[MenuSubmenuSpec] = &[
             "guide_lines.place",
             "guide_lines.find_center",
             "dimensions.place",
-            "tools.tape",
         ],
     },
     MenuSubmenuSpec {
@@ -402,9 +401,8 @@ const CREATE_MENU_GROUPS: &[MenuSubmenuSpec] = &[
     },
 ];
 
-/// The Tools category no longer owns any command: measurement moved in with the
-/// other reference aids under Create rather than sitting alone in a top-level
-/// menu of one. Kept as an empty spec so a capability can still populate the
+/// The Tools category no longer owns any command: measurement moved to View
+/// rather than sitting alone in a top-level menu of one. Kept as an empty spec so a capability can still populate the
 /// category without re-adding the plumbing.
 const TOOLS_MENU_GROUPS: &[MenuSubmenuSpec] = &[];
 
@@ -423,6 +421,13 @@ const VIEW_MENU_GROUPS: &[MenuSubmenuSpec] = &[
         label: "Zoom",
         layout: MenuGroupLayout::Auto,
         command_ids: &["core.zoom_to_extents", "core.zoom_to_selection"],
+    },
+    // Measuring looks at the model without changing it, so it sits with the
+    // other ways of looking, not under Create.
+    MenuSubmenuSpec {
+        label: "Measure",
+        layout: MenuGroupLayout::Auto,
+        command_ids: &["tools.tape"],
     },
     MenuSubmenuSpec {
         label: "Projection",
