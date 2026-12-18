@@ -468,13 +468,7 @@ const VIEW_MENU_GROUPS: &[MenuSubmenuSpec] = &[
     MenuSubmenuSpec {
         label: "Floor Plan",
         layout: MenuGroupLayout::Auto,
-        command_ids: &[
-            "drafting.toggle",
-            "drafting.set_preset_arch_imperial",
-            "drafting.set_preset_arch_metric",
-            "drafting.set_preset_eng_mm",
-            "drafting.set_preset_eng_inch",
-        ],
+        command_ids: &["drafting.toggle", "drafting.set_dimension_style"],
     },
     MenuSubmenuSpec {
         label: "Panels",
@@ -3158,22 +3152,27 @@ fn draw_egui_chrome(mut contexts: EguiContexts, mut data: ChromeData) {
     if data.drafting_workspace_state.is_active() {
         if let Some(plan) = data.plan_cut_state.as_deref() {
             let stencil_open = data.stencil_panel.as_deref().map(|panel| panel.open);
-            let toggle_stencil = draw_plan_level_strip(
+            let strip = draw_plan_level_strip(
                 &ctx,
                 available,
                 plan,
                 &mut data.pending_command_invocations,
                 stencil_open,
             );
-            if let Some(panel) = data.stencil_panel.as_deref_mut() {
+            if let (Some((toggle_stencil, strip_bottom)), Some(panel)) =
+                (strip, data.stencil_panel.as_deref_mut())
+            {
                 if toggle_stencil {
                     panel.open = !panel.open;
                 }
-                if panel.open && plan.view_range().is_some() {
+                if panel.open {
                     if let Some(cache) = data.stencil_cache.as_deref() {
                         crate::plugins::drafting::stencil::draw_stencil_panel(
                             &ctx,
-                            available,
+                            egui::Rect::from_min_max(
+                                egui::pos2(available.min.x, strip_bottom),
+                                available.max,
+                            ),
                             cache,
                             panel,
                             crate::plugins::cursor::cursor_window_position(window),
@@ -4360,20 +4359,34 @@ fn draw_plan_level_strip(
     plan: &crate::plugins::drafting::PlanCutState,
     pending: &mut PendingCommandInvocations,
     stencil_open: Option<bool>,
-) -> bool {
-    let Some(range) = plan.view_range() else {
-        return false;
-    };
+) -> Option<(bool, f32)> {
+    let range = plan.view_range()?;
     let mut toggle_stencil = false;
     let active_key = range.level.as_ref().map(|level| level.key.as_str());
-    egui::Area::new(egui::Id::new("floor_plan_levels"))
+    let shown = egui::Area::new(egui::Id::new("floor_plan_levels"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::LEFT_TOP)
         .fixed_pos(available.left_top() + egui::vec2(10.0, 10.0))
         .show(ctx, |ui| {
             overlay_frame().show(ui, |ui| {
+                // Name the mode and give its way out where the user is
+                // looking, not only in the View menu.
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Floor Plan").strong());
+                    if ui
+                        .small_button("Exit")
+                        .on_hover_text("Leave Floor Plan Mode and return to the 3D view")
+                        .clicked()
+                    {
+                        queue_command_invocation_resource(
+                            pending,
+                            "drafting.toggle",
+                            serde_json::json!({ "enabled": false }),
+                        );
+                    }
+                });
                 if !plan.levels().is_empty() {
-                    ui.label(egui::RichText::new("Levels").strong());
+                    ui.label(egui::RichText::new("Levels").small().color(CHROME_MUTED));
                 }
                 for level in plan.levels().iter().rev() {
                     let selected = active_key == Some(level.key.as_str());
@@ -4413,7 +4426,7 @@ fn draw_plan_level_strip(
                 }
             });
         });
-    toggle_stencil
+    Some((toggle_stencil, shown.response.rect.bottom()))
 }
 
 #[cfg(feature = "perf-stats")]

@@ -155,10 +155,12 @@ pub fn execute_toggle_drafting_workspace(
 
     if requested {
         enter_drafting(world)?;
-        set_feedback(world, "Drafting enabled");
+        // Open on the whole plan, not wherever the 3D view happened to look.
+        crate::plugins::command_registry::frame_camera_on_document_open(world);
+        set_feedback(world, "Floor Plan Mode on");
     } else {
         exit_drafting(world)?;
-        set_feedback(world, "Drafting disabled");
+        set_feedback(world, "Floor Plan Mode off");
     }
     super::plan_cut::sync_plan_cut_plane(world);
     // The transition changed the paper-fill setting. Apply the resulting

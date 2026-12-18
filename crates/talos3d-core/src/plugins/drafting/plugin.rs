@@ -17,7 +17,8 @@ use crate::{
     capability_registry::CapabilityRegistryAppExt,
     plugins::{
         command_registry::{
-            CommandCategory, CommandDescriptor, CommandRegistryAppExt, CommandResult,
+            CommandCategory, CommandChoice, CommandChoiceSpec, CommandDescriptor,
+            CommandRegistryAppExt, CommandResult,
         },
         document_properties::DocumentProperties,
         drawing_export::DRAFTING_CAPABILITY_ID as DRAWING_EXPORT_CAPABILITY_ID,
@@ -165,7 +166,8 @@ impl Plugin for DraftingPlugin {
                             "at": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
                             "overrides": {"type": ["object", "null"], "description": "Parameter values for this item, such as width, depth or a door's leaf_type and swing."},
                             "label": {"type": ["string", "null"]},
-                            "yaw_deg": {"type": "number", "default": 0}
+                            "yaw_deg": {"type": "number", "default": 0},
+                            "select": {"type": "boolean", "default": false, "description": "Make the placed item the selection."}
                         },
                         "required": ["definition_id", "at"],
                         "additionalProperties": false
@@ -405,79 +407,44 @@ impl Plugin for DraftingPlugin {
                 },
                 super::draft::execute_inspect_drafts,
             )
-            .register_command(
+            .register_choice_command(
                 CommandDescriptor {
-                    id: "drafting.set_preset_arch_imperial".to_string(),
-                    label: "Arch (imperial)".to_string(),
-                    description: "Set architectural imperial as the default drafting style"
+                    id: "drafting.set_dimension_style".to_string(),
+                    label: "Dimension Style".to_string(),
+                    description: "Choose the default style for new dimensions on drawings"
                         .to_string(),
                     category: CommandCategory::View,
-                    parameters: None,
+                    parameters: Some(serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "style": {
+                                "type": "string",
+                                "enum": DIMENSION_STYLE_CHOICES.map(|(value, _)| value),
+                            }
+                        },
+                        "additionalProperties": false
+                    })),
                     default_shortcut: None,
                     icon: None,
-                    hint: None,
+                    hint: Some("Units and notation for new dimensions".to_string()),
                     requires_selection: false,
                     show_in_menu: true,
                     version: 1,
                     activates_tool: None,
                     capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
                 },
-                |world, _| execute_set_preset(world, "architectural_imperial"),
-            )
-            .register_command(
-                CommandDescriptor {
-                    id: "drafting.set_preset_arch_metric".to_string(),
-                    label: "Arch (metric)".to_string(),
-                    description: "Set architectural metric as the default drafting style"
-                        .to_string(),
-                    category: CommandCategory::View,
-                    parameters: None,
-                    default_shortcut: None,
-                    icon: None,
-                    hint: None,
-                    requires_selection: false,
-                    show_in_menu: true,
-                    version: 1,
-                    activates_tool: None,
-                    capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
+                execute_set_dimension_style,
+                CommandChoiceSpec {
+                    parameter: "style".to_string(),
+                    choices: DIMENSION_STYLE_CHOICES
+                        .map(|(value, label)| CommandChoice::new(value, label))
+                        .to_vec(),
+                    current: |world| {
+                        world
+                            .get_resource::<DimensionStyleRegistry>()
+                            .map(|registry| registry.default_name().to_string())
+                    },
                 },
-                |world, _| execute_set_preset(world, "architectural_metric"),
-            )
-            .register_command(
-                CommandDescriptor {
-                    id: "drafting.set_preset_eng_mm".to_string(),
-                    label: "Eng (mm)".to_string(),
-                    description: "Set engineering mm as the default drafting style".to_string(),
-                    category: CommandCategory::View,
-                    parameters: None,
-                    default_shortcut: None,
-                    icon: None,
-                    hint: None,
-                    requires_selection: false,
-                    show_in_menu: true,
-                    version: 1,
-                    activates_tool: None,
-                    capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
-                },
-                |world, _| execute_set_preset(world, "engineering_mm"),
-            )
-            .register_command(
-                CommandDescriptor {
-                    id: "drafting.set_preset_eng_inch".to_string(),
-                    label: "Eng (inch)".to_string(),
-                    description: "Set engineering inch as the default drafting style".to_string(),
-                    category: CommandCategory::View,
-                    parameters: None,
-                    default_shortcut: None,
-                    icon: None,
-                    hint: None,
-                    requires_selection: false,
-                    show_in_menu: true,
-                    version: 1,
-                    activates_tool: None,
-                    capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
-                },
-                |world, _| execute_set_preset(world, "engineering_inch"),
             )
             // Legacy `dimension_line` entities are first-class annotations
             // consumed directly by the DrawingScene; they are never copied
@@ -522,7 +489,19 @@ impl Plugin for DraftingPlugin {
     }
 }
 
-fn execute_set_preset(world: &mut World, preset: &str) -> Result<CommandResult, String> {
+/// Dimension style presets offered in the menu, as `(style, label)`.
+const DIMENSION_STYLE_CHOICES: [(&str, &str); 4] = [
+    ("architectural_metric", "Architectural (metric)"),
+    ("architectural_imperial", "Architectural (imperial)"),
+    ("engineering_mm", "Engineering (mm)"),
+    ("engineering_inch", "Engineering (inches)"),
+];
+
+fn execute_set_dimension_style(world: &mut World, params: &Value) -> Result<CommandResult, String> {
+    let preset = params
+        .get("style")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "style is required".to_string())?;
     let mut registry = world.resource_mut::<DimensionStyleRegistry>();
     if registry.get(preset).is_none() {
         return Err(format!("style '{preset}' not registered"));
