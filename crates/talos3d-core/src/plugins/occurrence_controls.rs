@@ -20,8 +20,12 @@ pub struct OccurrenceControlEditor {
     pub session: Option<ControlSession>,
     /// Set by the inspector when an inline edit should commit this frame.
     pub(crate) commit_requested: bool,
-    /// Outcome of the last committed inline edit, shown under the grid.
+    /// Why the last inline edit was refused, shown under the grid. A
+    /// successful edit shows itself in the field and the status bar, so it
+    /// leaves nothing here to go stale after undo.
     pub feedback: String,
+    /// The occurrence `feedback` is about.
+    feedback_element: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -232,18 +236,32 @@ pub(crate) fn process(world: &mut World, selected_id: Option<u64>) {
     {
         editor.session = None;
         editor.commit_requested = false;
+    }
+    if editor.feedback_element != selected_id {
         editor.feedback.clear();
+        editor.feedback_element = None;
     }
     if std::mem::take(&mut editor.commit_requested) {
         if let Some(session) = editor.session.take() {
             // One transaction: report the outcome; the next edit starts from
             // the then-current value and revision.
+            editor.feedback_element = Some(session.element_id);
             editor.feedback = match commit(world, &session) {
-                Ok(()) => format!(
-                    "{} set to {}.",
-                    session.parameter.replace('_', " "),
-                    session.buffer
-                ),
+                Ok(()) => {
+                    if let Some(mut status) =
+                        world.get_resource_mut::<crate::plugins::ui::StatusBarData>()
+                    {
+                        status.set_feedback(
+                            format!(
+                                "{} set to {}",
+                                session.parameter.replace('_', " "),
+                                session.buffer
+                            ),
+                            2.0,
+                        );
+                    }
+                    String::new()
+                }
                 Err(error) => error,
             };
         }

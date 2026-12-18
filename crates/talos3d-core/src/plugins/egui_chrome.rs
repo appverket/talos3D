@@ -3326,11 +3326,24 @@ fn draw_property_panel(ctx: &egui::Context, data: &mut ChromeData) {
         collapsing.store(ctx);
     }
     let title = if has_subject {
-        property_panel_title(
-            data.property_panel_data.entity_type,
-            data.property_panel_data.snapshots.len(),
-            data.property_panel_data.mixed_selection,
-        )
+        // A placed item is called by its name ("Hinged door"); the header
+        // strip below still says it is an instance of a Definition.
+        let occurrence_name = match (
+            &data.property_panel_data.semantic_kind,
+            data.property_panel_data.snapshots.as_slice(),
+        ) {
+            (SelectionSemanticKind::Occurrence { .. }, [snapshot]) => Some(snapshot.label()),
+            _ => None,
+        };
+        occurrence_name
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| {
+                property_panel_title(
+                    data.property_panel_data.entity_type,
+                    data.property_panel_data.snapshots.len(),
+                    data.property_panel_data.mixed_selection,
+                )
+            })
     } else {
         "Properties".to_string()
     };

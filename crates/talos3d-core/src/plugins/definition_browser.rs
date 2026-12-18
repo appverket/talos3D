@@ -631,7 +631,7 @@ pub fn execute_instantiate_definition(
     )?;
 
     if let Some(mut status) = world.get_resource_mut::<StatusBarData>() {
-        status.set_feedback(format!("Instantiated '{}'", definition.name), 2.0);
+        status.set_feedback(format!("Placed '{}'", definition.name), 2.0);
     }
 
     Ok(CommandResult {

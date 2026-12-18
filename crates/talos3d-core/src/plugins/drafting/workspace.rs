@@ -160,9 +160,7 @@ pub fn execute_toggle_drafting_workspace(
         // Open on the whole plan, not wherever the 3D view happened to look,
         // and again clear of the plan's panels once they are drawn.
         crate::plugins::command_registry::frame_camera_on_model_quietly(world);
-        if let Some(mut state) = world.get_resource_mut::<DraftingWorkspaceState>() {
-            state.reframe_clear_of_panels = true;
-        }
+        request_plan_reframe(world);
         set_feedback(world, "Floor Plan Mode on");
     } else {
         exit_drafting(world)?;
@@ -175,6 +173,25 @@ pub fn execute_toggle_drafting_workspace(
     crate::plugins::render_pipeline::settle_surface_display_materials(world);
 
     Ok(workspace_result(world, requested))
+}
+
+/// While Floor Plan Mode is on, frame the plan once its panels are next
+/// drawn, clear of them. Returns false when the mode is off.
+pub(crate) fn request_plan_reframe(world: &mut World) -> bool {
+    let Some(mut state) = world
+        .get_resource_mut::<DraftingWorkspaceState>()
+        .filter(|state| state.is_active())
+    else {
+        return false;
+    };
+    state.reframe_clear_of_panels = true;
+    // Wait for panels drawn after this request, not ones left from before.
+    if let Some(mut inset) =
+        world.get_resource_mut::<crate::plugins::cursor::ViewportOverlayInset>()
+    {
+        inset.plan_panels_drawn = false;
+    }
+    true
 }
 
 /// The second framing on entering Floor Plan Mode: once the level picker and
