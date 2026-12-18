@@ -48,7 +48,8 @@ impl Plugin for UxHarnessPlugin {
                     // before the earliest modal/viewport consumer so transform
                     // confirmation, handle hover/press, selection, and tools all
                     // see the same input.
-                    .before(InputPhase::ModalInput),
+                    .before(InputPhase::ModalInput)
+                    .before(crate::plugins::selection::SelectionInputSystems::PointerEvents),
             );
     }
 }

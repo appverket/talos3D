@@ -163,6 +163,25 @@ impl PlanCutState {
     }
 }
 
+/// `ray` started at the plan cut when Floor Plan view hides what is above
+/// it. A click then finds what the plan shows, never a roof or ceiling that
+/// the cut has removed from view.
+#[must_use]
+pub fn below_plan_cut(world: &World, ray: Ray3d) -> Ray3d {
+    let Some(cut) = plan_view_active(world)
+        .then(|| world.get_resource::<PlanCutState>()?.view_range())
+        .flatten()
+        .map(|range| range.cut_elevation_m)
+    else {
+        return ray;
+    };
+    if ray.origin.y <= cut || ray.direction.y >= 0.0 {
+        return ray;
+    }
+    let t = (cut - ray.origin.y) / ray.direction.y;
+    Ray3d::new(ray.origin + *ray.direction * t, ray.direction)
+}
+
 /// Whether the active Drafting view looks along the vertical axis.
 pub(crate) fn plan_view_active(world: &World) -> bool {
     if !world
@@ -428,6 +447,25 @@ mod tests {
         world.init_resource::<DraftingWorkspaceState>();
         world.insert_resource(PlanLevelProvider(two_storeys));
         world
+    }
+
+    #[test]
+    fn plan_picking_starts_at_the_cut() {
+        let mut world = plan_world();
+        world.remove_resource::<PlanLevelProvider>();
+        let down = Ray3d::new(Vec3::new(1.0, 20.0, 2.0), Dir3::NEG_Y);
+        assert_eq!(below_plan_cut(&world, down), down, "outside Floor Plan");
+        world
+            .resource_mut::<DraftingWorkspaceState>()
+            .activate_for_test();
+        execute_set_plan_cut(&mut world, &json!({"elevation_m": 1.5})).unwrap();
+        let cut = below_plan_cut(&world, down);
+        assert!(
+            cut.origin.abs_diff_eq(Vec3::new(1.0, 1.5, 2.0), 1e-5),
+            "{cut:?}"
+        );
+        let up = Ray3d::new(Vec3::new(0.0, 0.5, 0.0), Dir3::Y);
+        assert_eq!(below_plan_cut(&world, up), up, "a ray from below is kept");
     }
 
     #[test]

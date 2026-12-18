@@ -59,6 +59,8 @@ const GUIDE_HANDLE_HINT: &str =
     "Drag the guide anchor to move · edit anchor/direction in Properties · Shift+G hides guides";
 const COMBINED_HANDLE_HINT: &str =
     "Drag any grip to move · X/Y/Z lock axis · the top grip to lift · the ring grip to rotate · M/R/S to narrow";
+const PLAN_HANDLE_HINT: &str =
+    "Drag the item or a corner grip to move · drag the ring grip to rotate (Ctrl snaps 15°) · R rotate · M move";
 
 /// Gizmo config group for the selection manipulator (corner/lift/rotate grips,
 /// the yaw ring, and the pivot marker). Configured at startup with a strongly
@@ -537,6 +539,29 @@ fn pick_handle_at_press(world: &mut World, position: Vec2) -> Option<ResolvedHan
     .into_iter()
     .pipe_nearest(position, context.apertures.handle_px)
     .or_else(|| inferred_move_handle(world, camera, transform, position))
+    .or_else(|| plan_symbol_move_handle(world, position))
+}
+
+/// In Floor Plan view a selected item is drawn by its plan symbol. Pressing
+/// anywhere on that symbol grabs the item to move it in the plan, the way a
+/// drawing is moved on paper; a press elsewhere still box-selects.
+fn plan_symbol_move_handle(world: &World, pointer: Vec2) -> Option<ResolvedHandle> {
+    let ray = crate::plugins::selection::viewport_pick_ray(world, pointer)?;
+    let (entity, distance) = crate::plugins::drafting::plan_symbol_hit(world, ray)?;
+    world.get::<Selected>(entity)?;
+    Some(ResolvedHandle {
+        entity,
+        id: "plan_symbol_move".into(),
+        label: "Move".into(),
+        position: ray.get_point(distance),
+        screen_position: pointer,
+        render_style: HandleRenderStyle::Move,
+        interaction: HandleInteraction::Transform {
+            mode: TransformMode::Moving,
+            axis: AxisConstraint::None,
+            pivot_override: None,
+        },
+    })
 }
 
 pub(crate) fn handle_handle_pointer_input(world: &mut World) {
@@ -925,11 +950,13 @@ fn update_handle_status(
     handle_context: Res<HandleContext>,
     handle_state: Res<HandleInteractionState>,
     ownership: Res<InputOwnership>,
+    drafting: Option<Res<crate::plugins::drafting::DraftingWorkspaceState>>,
     mut status_bar_data: ResMut<StatusBarData>,
 ) {
     if !ownership.is_idle() {
         return;
     }
+    let in_plan = drafting.is_some_and(|state| state.is_active());
 
     if let Some(drag) = &handle_state.property_drag {
         status_bar_data.hint = match &drag.refusal {
@@ -958,12 +985,14 @@ fn update_handle_status(
             GUIDE_HANDLE_HINT.to_string()
         } else {
             match handle_context.display_mode {
+                HandleDisplayMode::Combined if in_plan => PLAN_HANDLE_HINT.to_string(),
                 HandleDisplayMode::Combined => COMBINED_HANDLE_HINT.to_string(),
                 _ => MOVE_HANDLE_HINT.to_string(),
             }
         };
     } else if status_bar_data.hint == MOVE_HANDLE_HINT
         || status_bar_data.hint == COMBINED_HANDLE_HINT
+        || status_bar_data.hint == PLAN_HANDLE_HINT
         || status_bar_data.hint == GUIDE_HANDLE_HINT
     {
         status_bar_data.hint.clear();
@@ -1128,6 +1157,54 @@ fn draw_selected_handles(
 }
 
 fn selected_resolved_handles(
+    world: &World,
+    selected_query: &Query<Entity, With<Selected>>,
+    registry: &CapabilityRegistry,
+    camera: &Camera,
+    camera_transform: &GlobalTransform,
+    display_mode: HandleDisplayMode,
+    pivot_position: Option<Vec3>,
+) -> Vec<ResolvedHandle> {
+    let mut handles = selected_resolved_handles_unfiltered(
+        world,
+        selected_query,
+        registry,
+        camera,
+        camera_transform,
+        display_mode,
+        pivot_position,
+    );
+    // Drafting looks straight along the drawing plane's normal. A grip that
+    // moves along that normal sits on top of the object's centre and pushes it
+    // out of the plan (through the floor or above the cut), so it is not shown.
+    if let Some(frame) = crate::plugins::drafting::authoring::active_drafting_frame(world) {
+        let normal = crate::plugins::drafting::authoring::authoring_rotation_axis(&frame);
+        handles.retain(|handle| !moves_along(handle, normal));
+    }
+    handles
+}
+
+/// Whether `handle` moves its object only along `direction`.
+fn moves_along(handle: &ResolvedHandle, direction: Vec3) -> bool {
+    let HandleInteraction::Transform {
+        mode: TransformMode::Moving,
+        axis,
+        ..
+    } = &handle.interaction
+    else {
+        return false;
+    };
+    let along = match axis {
+        AxisConstraint::X => Vec3::X,
+        AxisConstraint::Y => Vec3::Y,
+        AxisConstraint::Z => Vec3::Z,
+        AxisConstraint::Custom(axis) => *axis,
+        _ => return false,
+    };
+    along.normalize_or_zero().dot(direction).abs() > 0.999
+}
+
+fn selected_resolved_handles_unfiltered(
     world: &World,
     selected_query: &Query<Entity, With<Selected>>,
     registry: &CapabilityRegistry,
@@ -1800,6 +1877,36 @@ mod tests {
             material_assignment: None,
         }
         .into()
+    }
+
+    #[test]
+    fn floor_plan_hides_only_the_grip_that_leaves_the_drawing_plane() {
+        let plane = crate::plugins::drafting::draft::default_plan_plane();
+        let plan = crate::plugins::drafting::authoring::plane_authoring_frame(
+            &crate::plugins::cursor::DrawingPlane {
+                origin: plane.origin,
+                normal: plane.normal,
+                tangent: plane.tangent,
+                bitangent: plane.bitangent,
+            },
+        );
+        let normal = crate::plugins::drafting::authoring::authoring_rotation_axis(&plan);
+        let bounds = EntityBounds {
+            min: Vec3::new(-0.45, 0.0, -0.05),
+            max: Vec3::new(0.45, 2.1, 0.05),
+        };
+        let entity = Entity::from_raw_u32(1).unwrap();
+        let handles = bounds_only_handles(entity, bounds, HandleDisplayMode::Combined, None);
+        let hidden: Vec<_> = handles
+            .iter()
+            .filter(|handle| moves_along(handle, normal))
+            .map(|handle| handle.id.as_str())
+            .collect();
+        assert_eq!(
+            hidden,
+            ["move_vertical"],
+            "only the lift grip leaves the plan"
+        );
     }
 
     #[test]

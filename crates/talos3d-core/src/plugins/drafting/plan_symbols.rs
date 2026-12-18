@@ -94,6 +94,8 @@ type AssetKey = (DefinitionId, Vec<(String, PlanKeyValue)>);
 struct SymbolAsset {
     linework: Vec<PlanStroke>,
     segments: PlanSegments,
+    /// Plan-frame `(min, max)` of the linework on X/Z, for picking.
+    extent: Option<(Vec2, Vec2)>,
     layers: Vec<(PlanLineWeight, Handle<GizmoAsset>)>,
 }
 
@@ -134,6 +136,52 @@ impl PlanSymbolPresentation {
     pub fn stats(&self) -> PlanSymbolStats {
         self.stats.clone()
     }
+}
+
+/// Extra reach around a symbol's linework, in metres, so a thin symbol (a
+/// door frame line, a window) can still be clicked.
+const PICK_MARGIN_M: f32 = 0.05;
+
+fn segments_extent(segments: &PlanSegments) -> Option<(Vec2, Vec2)> {
+    let mut points = segments
+        .iter()
+        .flat_map(|(_, lines)| lines.iter().flat_map(|(a, b)| [a.xz(), b.xz()]));
+    let first = points.next()?;
+    Some(points.fold((first, first), |(min, max), p| (min.min(p), max.max(p))))
+}
+
+/// The occurrence whose plan symbol is under `ray`, with the ray distance to
+/// the symbol. In Floor Plan view an occurrence is drawn by its symbol and
+/// its body is hidden, so the symbol is what a click must find. Among
+/// overlapping symbols the smallest wins, so a basin on a counter picks the
+/// basin.
+#[must_use]
+pub fn plan_symbol_hit(world: &World, ray: Ray3d) -> Option<(Entity, f32)> {
+    let state = world.get_resource::<PlanSymbolPresentation>()?;
+    state
+        .instances
+        .iter()
+        .filter_map(|(entity, instance)| {
+            let (min, max) = state.assets.get(&instance.key)?.extent?;
+            let to_local = instance.placement.to_matrix().inverse();
+            let origin = to_local.transform_point3(ray.origin);
+            let direction = to_local.transform_vector3(*ray.direction);
+            if direction.y.abs() < 1e-6 {
+                return None;
+            }
+            let t = -origin.y / direction.y;
+            let point = (origin + direction * t).xz();
+            let (min, max) = (
+                min - Vec2::splat(PICK_MARGIN_M),
+                max + Vec2::splat(PICK_MARGIN_M),
+            );
+            (t >= 0.0 && point.cmpge(min).all() && point.cmple(max).all()).then(|| {
+                let size = max - min;
+                (*entity, t, size.x * size.y)
+            })
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(entity, t, _)| (entity, t))
 }
 
 /// Owners whose meshes are replaced by plan symbols, when any are.
@@ -426,6 +474,7 @@ fn full_sync(world: &mut World, state: &mut PlanSymbolPresentation, range: (f32,
             key,
             SymbolAsset {
                 linework,
+                extent: segments_extent(&segments),
                 segments,
                 layers,
             },
@@ -971,6 +1020,38 @@ pub(crate) mod tests {
         assert!(gizmo_transforms(&mut world).is_empty());
         assert!(world.get::<PlanSymbolSubstitute>(washer_mesh).is_none());
         assert!(world.resource::<Assets<GizmoAsset>>().is_empty());
+    }
+
+    #[test]
+    fn a_click_on_a_symbol_finds_its_occurrence() {
+        let mut world = world();
+        let (washer, _) = occurrence(&mut world, 1, "washer", Vec3::new(2.0, 0.5, 1.0));
+        world
+            .resource_mut::<DraftingWorkspaceState>()
+            .activate_for_test();
+        step(&mut world);
+        let down = |x: f32, z: f32| Ray3d::new(Vec3::new(x, 10.0, z), Dir3::NEG_Y);
+
+        // The square runs 0..0.6 from the origin, turned 0.5 rad: its middle.
+        let middle =
+            Vec3::new(2.0, 0.5, 1.0) + Quat::from_rotation_y(0.5) * Vec3::new(0.3, 0.0, 0.3);
+        let (hit, distance) =
+            plan_symbol_hit(&world, down(middle.x, middle.z)).expect("symbol picked");
+        assert_eq!(hit, washer);
+        assert!((distance - (10.0 - 0.5 - SYMBOL_LIFT_M)).abs() < 1e-4);
+        assert!(
+            plan_symbol_hit(&world, down(5.0, 5.0)).is_none(),
+            "away from it"
+        );
+
+        world
+            .resource_mut::<DraftingWorkspaceState>()
+            .deactivate_for_test();
+        step(&mut world);
+        assert!(
+            plan_symbol_hit(&world, down(middle.x, middle.z)).is_none(),
+            "outside Floor Plan view the 3D body is picked instead"
+        );
     }
 
     #[test]

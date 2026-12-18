@@ -783,7 +783,7 @@ impl AuthoredEntity for OccurrenceSnapshot {
 
     fn draw_preview(&self, gizmos: &mut Gizmos, color: Color) {
         if let Some(bounds) = self.generated_bounds {
-            draw_occurrence_bounds(gizmos, bounds, color);
+            draw_box_edges(gizmos, bounds.corners(), color);
         }
     }
 
@@ -1012,9 +1012,20 @@ impl AuthoredEntityFactory for OccurrenceFactory {
     }
 
     fn draw_selection(&self, world: &World, entity: Entity, gizmos: &mut Gizmos, color: Color) {
-        if let Some(owner) = world.get::<ElementId>(entity) {
+        // A turned occurrence is outlined by its own turned box, not by the
+        // world-axis box around it, so the outline matches what was selected.
+        if let (Some(bounds), Some(pose)) = (
+            world.get::<OccurrenceLocalBounds>(entity),
+            world.get::<Transform>(entity),
+        ) {
+            draw_box_edges(
+                gizmos,
+                oriented_box_corners(bounds.0.min, bounds.0.max, pose),
+                color,
+            );
+        } else if let Some(owner) = world.get::<ElementId>(entity) {
             if let Some(bounds) = occurrence_generated_bounds(world, *owner) {
-                draw_occurrence_bounds(gizmos, bounds, color);
+                draw_box_edges(gizmos, bounds.corners(), color);
             }
         }
     }
@@ -1235,8 +1246,15 @@ fn aabb_to_entity_bounds(
     }
 }
 
-fn draw_occurrence_bounds(gizmos: &mut Gizmos, bounds: EntityBounds, color: Color) {
-    let corners = bounds.corners();
+/// The eight corners of the local box `min..max` placed by `pose`, in the
+/// order `EntityBounds::corners` uses.
+fn oriented_box_corners(min: Vec3, max: Vec3, pose: &Transform) -> [Vec3; 8] {
+    EntityBounds { min, max }
+        .corners()
+        .map(|corner| pose.transform_point(corner))
+}
+
+fn draw_box_edges(gizmos: &mut Gizmos, corners: [Vec3; 8], color: Color) {
     for i in 0..4 {
         gizmos.line(corners[i], corners[(i + 1) % 4], color);
     }

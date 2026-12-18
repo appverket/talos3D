@@ -46,6 +46,8 @@ use crate::{
     },
 };
 
+/// How far above a plan symbol another surface must be to be picked instead.
+const PLAN_SYMBOL_PICK_PRIORITY_M: f32 = 0.3;
 const SELECTION_HIGHLIGHT_COLOR: Color = Color::srgb(0.15, 0.5, 1.0);
 const ACTIVE_TRANSFORM_HIGHLIGHT_COLOR: Color = Color::srgba(1.0, 0.8, 0.2, 0.5);
 const BOX_SELECT_WINDOW_COLOR: Color = Color::srgba(0.2, 0.5, 1.0, 0.15);
@@ -88,6 +90,8 @@ type GroupMembershipQueryItem = (Entity, &'static ElementId, &'static GroupMembe
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SelectionInputSystems {
+    /// Buffers this frame's pointer edges for the systems below.
+    PointerEvents,
     Marquee,
     Click,
     Escape,
@@ -190,9 +194,12 @@ impl Plugin for SelectionPlugin {
                         .chain()
                         .in_set(InputPhase::ToolInput)
                         .run_if(in_state(ActiveTool::Select)),
+                    // Before modal input, so a click that confirms a modal
+                    // transform is consumed there and never also selects.
                     collect_selection_pointer_events
+                        .in_set(SelectionInputSystems::PointerEvents)
                         .after(InputPhase::SyncOwnership)
-                        .before(InputPhase::HandleInput)
+                        .before(InputPhase::ModalInput)
                         .before(handle_box_select)
                         .before(handle_selection_click),
                     handle_group_escape
@@ -632,7 +639,10 @@ pub(crate) fn viewport_pick_ray(world: &World, position: Vec2) -> Option<Ray3d> 
     let mut cameras =
         world.try_query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()?;
     let (camera, transform) = cameras.iter(world).next()?;
-    crate::plugins::scene_ray::pick_ray_at(camera, transform, position)
+    let ray = crate::plugins::scene_ray::pick_ray_at(camera, transform, position)?;
+    Some(crate::plugins::drafting::plan_cut::below_plan_cut(
+        world, ray,
+    ))
 }
 
 /// Make `targets` exactly the selection. Entities already selected and still
@@ -1943,8 +1953,24 @@ fn selection_hit_entity(world: &mut World, ray: Ray3d, cursor_position: Vec2) ->
             distance: hit.distance,
         });
     system_state.apply(world);
+    let symbol_hit = crate::plugins::drafting::plan_symbol_hit(world, ray)
+        .filter(|(entity, _)| {
+            entity_is_visible(world, *entity)
+                && !super::object_locks::entity_locked(world, *entity)
+                && world
+                    .resource::<CapabilityRegistry>()
+                    .is_user_facing_entity(world, *entity)
+        })
+        .map(|(entity, distance)| HitCandidate { entity, distance });
+    // A plan symbol is drawn over the floor it stands on, whose finish may
+    // sit a little above the item's base. The symbol the user sees wins over
+    // that floor; only something standing clearly above it (a wall) is closer.
+    let symbol_hit = symbol_hit.map(|hit| HitCandidate {
+        distance: hit.distance - PLAN_SYMBOL_PICK_PRIORITY_M,
+        ..hit
+    });
 
-    choose_selection_hit(custom_hit, mesh_hit, None)
+    choose_selection_hit(custom_hit, mesh_hit, symbol_hit)
         .or_else(|| screen_bounds_hit(world, cursor_position))
         .or_else(|| snapshot_bounds_hit(world, ray))
         .map(|hit| hit.entity)

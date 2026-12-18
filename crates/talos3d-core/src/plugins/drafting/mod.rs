@@ -73,7 +73,8 @@ pub use plan_cut::{
     PLAN_VIEW_DEPTH_BELOW_FLOOR_M,
 };
 pub use plan_symbols::{
-    plan_symbol_substituted_owners, PlanSymbolPresentation, PlanSymbolStats, PlanSymbolSubstitute,
+    plan_symbol_hit, plan_symbol_substituted_owners, PlanSymbolPresentation, PlanSymbolStats,
+    PlanSymbolSubstitute,
 };
 pub use plugin::{
     visible_annotations, DraftingPlugin, DRAFTING_ANNOTATIONS_KEY, DRAFTING_CAPABILITY_ID,
