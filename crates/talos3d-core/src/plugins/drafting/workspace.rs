@@ -192,9 +192,15 @@ pub(crate) fn reframe_plan_clear_of_panels(world: &mut World) {
     world
         .resource_mut::<DraftingWorkspaceState>()
         .reframe_clear_of_panels = false;
+    // The drawing plane, not the orbit, holds this view's orientation.
+    let view = world.get_resource::<DrawingPlane>().map(|plane| {
+        Transform::default()
+            .looking_to(plane.normal, plane.bitangent)
+            .rotation
+    });
     match super::plan_cut::plan_content_bounds(world) {
         Some(bounds) => {
-            crate::plugins::camera::focus_orbit_camera_on_bounds(world, bounds);
+            crate::plugins::camera::focus_orbit_camera_on_bounds_in_view(world, bounds, view);
         }
         None => {
             crate::plugins::command_registry::frame_camera_on_model_quietly(world);

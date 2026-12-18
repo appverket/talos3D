@@ -199,6 +199,13 @@ fn visible_geometry_bounds(world: &World) -> impl Iterator<Item = (Vec3, Vec3)> 
     crate::plugins::drafting_sheet::capture::drawing_scene_subjects(world)
         .into_iter()
         .filter_map(|(_, subject)| {
+            // Children of a hidden group carry no Hidden of their own.
+            if world
+                .get::<InheritedVisibility>(subject.entity)
+                .is_some_and(|visibility| !visibility.get())
+            {
+                return None;
+            }
             let bounds = world.get::<Aabb>(subject.entity)?;
             let affine = subject.mesh_transform.affine();
             let centre: Vec3 = affine.transform_point3a(bounds.center).into();

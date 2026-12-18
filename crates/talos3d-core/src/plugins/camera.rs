@@ -597,15 +597,42 @@ pub(crate) fn frame_orbit_camera(
     aspect_ratio: f32,
     clear: Option<ViewportClearArea>,
 ) {
+    frame_orbit_camera_in_view(
+        orbit,
+        transform,
+        projection,
+        bounds,
+        aspect_ratio,
+        clear,
+        None,
+    );
+}
+
+/// [`frame_orbit_camera`] for a view whose final orientation is held by
+/// someone else (a drawing plane): fit and centre along `view_rotation`'s
+/// screen axes rather than the orbit's own.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn frame_orbit_camera_in_view(
+    orbit: &mut OrbitCamera,
+    transform: &mut Transform,
+    projection: &mut Projection,
+    bounds: EntityBounds,
+    aspect_ratio: f32,
+    clear: Option<ViewportClearArea>,
+    view_rotation: Option<Quat>,
+) {
     orbit.focus = bounds.center();
     orbit.radius = orbit_frame_radius(bounds);
     orbit.orthographic_scale = match orbit.projection_mode {
         CameraProjectionMode::Perspective => {
             perspective_distance_to_orthographic_scale(orbit.radius, orbit.focal_length_mm)
         }
-        CameraProjectionMode::Isometric => {
-            orthographic_scale_for_bounds(bounds, orbit, aspect_ratio, clear)
-        }
+        CameraProjectionMode::Isometric => orthographic_scale_for_bounds(
+            bounds,
+            view_rotation.unwrap_or_else(|| orbit.rotation()),
+            aspect_ratio,
+            clear,
+        ),
     };
     apply_orbit_state(orbit, transform, projection);
     // Centre the bounds in the clear part of the window, not under a panel.
@@ -613,7 +640,8 @@ pub(crate) fn frame_orbit_camera(
         let world_per_px =
             orbit.orthographic_scale * ORTHOGRAPHIC_VIEWPORT_HEIGHT / clear.window.y.max(1.0);
         let offset = clear.rect.center() - clear.window / 2.0;
-        orbit.focus -= (*transform.right() * offset.x - *transform.up() * offset.y) * world_per_px;
+        let view = view_rotation.unwrap_or(transform.rotation);
+        orbit.focus -= (view * Vec3::X * offset.x - view * Vec3::Y * offset.y) * world_per_px;
         apply_orbit_state(orbit, transform, projection);
     }
 }
@@ -648,6 +676,15 @@ fn viewport_clear_area(world: &World, camera: &Camera) -> Option<ViewportClearAr
 }
 
 pub fn focus_orbit_camera_on_bounds(world: &mut World, bounds: EntityBounds) -> bool {
+    focus_orbit_camera_on_bounds_in_view(world, bounds, None)
+}
+
+/// Frame `bounds` for a camera whose orientation `view_rotation` will hold.
+pub fn focus_orbit_camera_on_bounds_in_view(
+    world: &mut World,
+    bounds: EntityBounds,
+    view_rotation: Option<Quat>,
+) -> bool {
     let camera_state = {
         let mut query = world.query::<(&Camera, &Projection)>();
         query.iter(world).next().map(|(camera, projection)| {
@@ -668,13 +705,14 @@ pub fn focus_orbit_camera_on_bounds(world: &mut World, bounds: EntityBounds) -> 
         }
         return false;
     };
-    frame_orbit_camera(
+    frame_orbit_camera_in_view(
         &mut orbit,
         &mut transform,
         &mut projection,
         bounds,
         aspect_ratio,
         clear,
+        view_rotation,
     );
     true
 }
@@ -844,11 +882,11 @@ fn camera_aspect_ratio(camera: &Camera, projection: &Projection) -> f32 {
 
 fn orthographic_scale_for_bounds(
     bounds: EntityBounds,
-    orbit: &OrbitCamera,
+    view: Quat,
     aspect_ratio: f32,
     clear: Option<ViewportClearArea>,
 ) -> f32 {
-    let view_rotation = orbit.rotation().inverse();
+    let view_rotation = view.inverse();
     let center = bounds.center();
     let mut min = Vec2::splat(f32::INFINITY);
     let mut max = Vec2::splat(f32::NEG_INFINITY);
