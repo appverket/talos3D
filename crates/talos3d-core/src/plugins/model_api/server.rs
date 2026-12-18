@@ -6070,7 +6070,8 @@ pub(super) struct ListGenerationPriorsRequest {
 pub(super) struct RequestCorpusExpansionRequest {
     pub(super) element_class: Option<String>,
     pub(super) jurisdiction: Option<String>,
-    /// What kind of artifact is missing: `"rule_pack"`, `"catalog"`, `"passage"`, …
+    /// What kind of artifact is missing: `"rule_pack"`, `"catalog"`, `"passage"`,
+    /// `"recipe"`, `"definition"` (also spelled `"definition_library"`), …
     pub(super) kind: String,
     /// Free-form rationale for the request.
     pub(super) rationale: String,
@@ -10531,7 +10532,9 @@ reports the active frame. Returns the updated editing context. Call exit_group w
             open CorpusGapInfo record plus required closeout tools and completion criteria. \
             This notifies the Talos curator under existing host consent; inspect curation.event_id and curation.notification_status, then get_harness_incident_status. If curation.status is capture_unavailable, call report_harness_incident with curation.fallback.arguments. Native modeling terms can still have scoped coverage gaps. It does not close the gap. element_class and \
             jurisdiction are optional; kind is required (e.g. 'rule_pack', 'catalog', \
-            'passage', 'recipe'); rationale is a free-form explanation."
+            'passage', 'recipe', 'definition'); a portable asset kind (wire kind, its stem or \
+            path kind) routes to the curator that can release that executable asset, any \
+            other kind to reference knowledge. rationale is a free-form explanation."
     )]
     pub(super) async fn request_corpus_expansion_tool(
         &self,
