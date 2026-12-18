@@ -455,3 +455,28 @@ fn released_symbol_library_reaches_the_stencil_and_pairs_must_be_complete() {
     let error = release(vec![washer]).unwrap_err();
     assert!(error.contains("same release"), "{error}");
 }
+
+#[test]
+fn stencil_items_rest_their_lowest_point_on_the_floor() {
+    use crate::plugins::modeling::occurrence::OccurrenceIdentity;
+    let mut w = world();
+    let mut washer = definition("washer", None);
+    washer.interface.parameters = serde_json::from_value(json!([
+        {"name":"width","param_type":"Numeric","default_value":0.6,"override_policy":"Overridable"},
+        {"name":"depth","param_type":"Numeric","default_value":0.6,"override_policy":"Overridable"},
+        {"name":"height","param_type":"Numeric","default_value":0.85,"override_policy":"Overridable"}
+    ]))
+    .unwrap();
+    washer.body.evaluators = serde_json::from_value(json!([{"RectangularExtrusion":
+        {"width_param":"width","depth_param":"depth","height_param":"height"}}]))
+    .unwrap();
+    w.insert_definition(washer);
+    let identity = OccurrenceIdentity::new(DefinitionId("washer".into()), 1);
+    // A rectangular extrusion is centred on its origin: placed by its origin,
+    // half of it would sit below the floor.
+    let turned = Quat::from_rotation_y(0.7);
+    let lowest =
+        crate::plugins::definition_browser::lowest_point(&w.definitions(), &identity, turned)
+            .unwrap();
+    assert!((lowest + 0.425).abs() < 1e-5, "{lowest}");
+}

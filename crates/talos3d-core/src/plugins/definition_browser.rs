@@ -561,6 +561,12 @@ pub fn execute_instantiate_definition(
     {
         snapshot.rotation = Quat::from_xyzw(x, y, z, w).normalize();
     }
+    if object.get("rest_on_offset").and_then(Value::as_bool) == Some(true) {
+        // The occurrence's lowest point, not its origin, rests at the offset:
+        // a body whose origin is its centre would otherwise sink into the floor.
+        snapshot.offset.y -=
+            lowest_point(&world.definitions(), &snapshot.identity, snapshot.rotation)?;
+    }
     let mut creations: Vec<crate::authored_entity::BoxedEntity> = vec![snapshot.into()];
     created.push(element_id.0);
 
@@ -5344,6 +5350,21 @@ fn parse_override_map(value: Option<&Value>) -> Result<OverrideMap, String> {
         overrides.set(key.clone(), entry.clone());
     }
     Ok(overrides)
+}
+
+/// The occurrence's lowest local height once turned by `rotation`.
+pub(crate) fn lowest_point(
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
+    identity: &OccurrenceIdentity,
+    rotation: Quat,
+) -> Result<f32, String> {
+    let (bounds, _) =
+        crate::plugins::modeling::occurrence::component_geometry_profile(registry, identity)?;
+    Ok(bounds
+        .corners()
+        .into_iter()
+        .map(|corner| (rotation * corner).y)
+        .fold(f32::INFINITY, f32::min))
 }
 
 fn explicit_offset(object: &serde_json::Map<String, Value>) -> Option<Vec3> {

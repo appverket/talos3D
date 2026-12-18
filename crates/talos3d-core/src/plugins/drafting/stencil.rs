@@ -306,6 +306,7 @@ pub(crate) fn execute_place_stencil_item(
         "definition_id": definition_id,
         "host_mode": "unhosted",
         "offset": [offset.x, offset.y, offset.z],
+        "rest_on_offset": true,
         "rotation": [rotation.x, rotation.y, rotation.z, rotation.w],
     });
     if let Some(library_id) = params.get("library_id").filter(|value| !value.is_null()) {
