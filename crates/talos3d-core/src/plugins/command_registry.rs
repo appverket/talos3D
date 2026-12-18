@@ -382,6 +382,15 @@ impl CommandRegistry {
         });
     }
 
+    /// Whether menus can show `id`'s current state: a check mark from a
+    /// state probe, or the checked row of a choice submenu.
+    pub fn shows_menu_state(&self, id: &str) -> bool {
+        self.index_by_id
+            .get(id)
+            .and_then(|index| self.commands.get(*index))
+            .is_some_and(|command| command.state_probe.is_some() || command.choice_spec.is_some())
+    }
+
     pub fn handler_for(&self, id: &str) -> Option<CommandHandler> {
         self.index_by_id
             .get(id)

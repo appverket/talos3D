@@ -128,6 +128,13 @@ impl DraftingWorkspaceState {
 
 /// Command handler for `drafting.toggle`.
 ///
+/// Whether Floor Plan Mode is on, so menus can show its check mark.
+pub fn drafting_workspace_active(world: &World) -> bool {
+    world
+        .get_resource::<DraftingWorkspaceState>()
+        .is_some_and(DraftingWorkspaceState::is_active)
+}
+
 /// `enabled` is optional: omitting it toggles, while supplying it makes the
 /// request idempotent for agents and remote clients.
 pub fn execute_toggle_drafting_workspace(

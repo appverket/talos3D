@@ -337,10 +337,10 @@ impl Plugin for TerrainCommandPlugin {
             },
             execute_delete_elevation_curve,
         )
-        .register_command(
+        .register_toggle_command(
             CommandDescriptor {
                 id: "terrain.toggle_generated_contours".to_string(),
-                label: "Toggle Generated Contours".to_string(),
+                label: "Generated Contours".to_string(),
                 description: "Show or hide the terrain's generated iso-contour overlay (off by \
                               default; it staircases and duplicates the survey contour layers)."
                     .to_string(),
@@ -359,6 +359,7 @@ impl Plugin for TerrainCommandPlugin {
                 capability_id: Some("terrain".to_string()),
             },
             execute_toggle_generated_contours,
+            generated_contours_shown,
         );
 
         // Terrain owns a large, coherent command family. Left unclaimed these
@@ -405,6 +406,12 @@ impl Plugin for TerrainCommandPlugin {
             ],
         );
     }
+}
+
+fn generated_contours_shown(world: &World) -> bool {
+    world
+        .get_resource::<crate::generation::ShowGeneratedContours>()
+        .is_some_and(|show| show.0)
 }
 
 fn execute_toggle_generated_contours(

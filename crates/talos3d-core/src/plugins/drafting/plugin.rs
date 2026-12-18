@@ -68,7 +68,7 @@ impl Plugin for DraftingPlugin {
             // drawing_export.rs. This plugin attaches commands to that same
             // capability rather than registering a duplicate, which would
             // panic at startup.
-            .register_command(
+            .register_toggle_command(
                 CommandDescriptor {
                     id: "drafting.toggle".to_string(),
                     label: "Floor Plan Mode".to_string(),
@@ -97,6 +97,7 @@ impl Plugin for DraftingPlugin {
                     capability_id: Some(DRAFTING_CAPABILITY_ID.to_string()),
                 },
                 super::workspace::execute_toggle_drafting_workspace,
+                super::workspace::drafting_workspace_active,
             )
             .register_command(
                 CommandDescriptor {

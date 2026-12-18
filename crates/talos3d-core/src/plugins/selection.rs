@@ -110,7 +110,7 @@ impl Plugin for SelectionPlugin {
             .init_resource::<GroupEditFocusSettings>()
             .init_resource::<OccurrenceEditContext>()
             .init_resource::<PreviousOccurrenceEditContext>()
-            .register_command(
+            .register_toggle_command(
                 CommandDescriptor {
                     id: "view.toggle_group_focus_hide".to_string(),
                     label: "Hide Outside Active Group".to_string(),
@@ -135,6 +135,7 @@ impl Plugin for SelectionPlugin {
                     capability_id: None,
                 },
                 execute_toggle_group_focus_hide,
+                group_focus_hides_outside,
             )
             .register_command(
                 CommandDescriptor {
@@ -1448,6 +1449,12 @@ fn execute_exit_edit_context(
         output: Some(serde_json::json!({ "exited": exited })),
         ..Default::default()
     })
+}
+
+fn group_focus_hides_outside(world: &World) -> bool {
+    world
+        .get_resource::<GroupEditFocusSettings>()
+        .is_some_and(|settings| settings.hide_outside)
 }
 
 fn execute_toggle_group_focus_hide(

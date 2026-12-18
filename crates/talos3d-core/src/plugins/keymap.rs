@@ -308,7 +308,38 @@ pub(crate) fn intrinsic_problems(registry: &CommandRegistry) -> Vec<String> {
         problems.push(format!("shortcut conflict: {conflict}"));
     }
     problems.extend(unsatisfiable_menu_problems(registry));
+    problems.extend(stateless_toggle_menu_problems(registry));
     problems
+}
+
+/// Menu toggles that cannot show whether they are on.
+///
+/// A row that turns a mode, overlay or panel on and off must carry a check
+/// mark while it is on, as every other toggle in the menus does; without it
+/// the user cannot tell that the row is a toggle, or which way it is set.
+/// Commands named `*.toggle*` are toggles by convention, and must be
+/// registered with `register_toggle_command`. (`*.show_*` names are not:
+/// "Show Command Palette" opens something rather than switching a state.)
+pub(crate) fn stateless_toggle_menu_problems(registry: &CommandRegistry) -> Vec<String> {
+    registry
+        .commands()
+        .filter(|descriptor| descriptor.show_in_menu)
+        .filter(|descriptor| {
+            descriptor
+                .id
+                .rsplit('.')
+                .next()
+                .is_some_and(|action| action.starts_with("toggle"))
+        })
+        .filter(|descriptor| !registry.shows_menu_state(&descriptor.id))
+        .map(|descriptor| {
+            format!(
+                "menu toggle `{}` cannot show whether it is on; register it with \
+                 register_toggle_command",
+                descriptor.id
+            )
+        })
+        .collect()
 }
 
 /// Menu items that cannot possibly succeed.
@@ -864,6 +895,45 @@ mod tests {
         assert_eq!(problems.len(), 1, "got: {problems:?}");
         assert!(problems[0].contains("test.dead_menu_row"));
         assert!(problems[0].contains("target_id"));
+    }
+
+    #[test]
+    fn menu_toggles_must_show_their_state() {
+        use crate::plugins::command_registry::{
+            CommandCategory, CommandDescriptor, CommandRegistryAppExt, CommandResult,
+        };
+        fn noop(_: &mut World, _: &serde_json::Value) -> Result<CommandResult, String> {
+            Ok(CommandResult::default())
+        }
+        fn descriptor(id: &str) -> CommandDescriptor {
+            CommandDescriptor {
+                id: id.to_string(),
+                label: id.to_string(),
+                description: String::new(),
+                category: CommandCategory::View,
+                parameters: None,
+                default_shortcut: None,
+                icon: None,
+                hint: None,
+                requires_selection: false,
+                show_in_menu: true,
+                version: 1,
+                activates_tool: None,
+                capability_id: None,
+            }
+        }
+
+        let mut app = App::new();
+        app.init_resource::<CommandRegistry>()
+            .register_command(descriptor("test.toggle_plain"), noop)
+            .register_command(descriptor("test.show_plain"), noop)
+            .register_toggle_command(descriptor("test.toggle_probed"), noop, |_| true)
+            .register_command(descriptor("test.action"), noop);
+
+        let problems = stateless_toggle_menu_problems(app.world().resource::<CommandRegistry>());
+
+        assert_eq!(problems.len(), 1, "got: {problems:?}");
+        assert!(problems[0].contains("test.toggle_plain"));
     }
 
     #[test]
