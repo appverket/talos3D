@@ -485,3 +485,41 @@ fn stencil_items_rest_their_lowest_point_on_the_floor() {
     let flipped = Quat::from_rotation_x(std::f32::consts::PI);
     up(flipped * lift(flipped, flipped.inverse() * Quat::from_rotation_y(0.7)));
 }
+
+#[test]
+fn a_control_only_the_plan_symbol_reads_is_an_effective_edit() {
+    use crate::plugins::modeling::occurrence::{
+        validate_geometry_control_changes, OccurrenceIdentity,
+    };
+    let mut w = world();
+    let mut door = definition("door", None);
+    door.interface.parameters = serde_json::from_value(json!([
+        {"name":"width","param_type":"Numeric","default_value":0.9,"override_policy":"Overridable"},
+        {"name":"depth","param_type":"Numeric","default_value":0.1,"override_policy":"Overridable"},
+        {"name":"height","param_type":"Numeric","default_value":2.1,"override_policy":"Overridable"},
+        {"name":"swing","param_type":"StringVal","default_value":"in","override_policy":"Overridable"},
+        {"name":"colour","param_type":"StringVal","default_value":"white","override_policy":"Overridable"}
+    ]))
+    .unwrap();
+    door.body.evaluators = serde_json::from_value(json!([{"RectangularExtrusion":
+        {"width_param":"width","depth_param":"depth","height_param":"height"}}]))
+    .unwrap();
+    door.body.plan = Some(
+        serde_json::from_value(json!({"linework": [{"type": "polyline", "points":
+            [["min_x", 0.0], ["min_x", "if(swing == \"out\", 1, -1) * width"]]}]}))
+        .unwrap(),
+    );
+    w.insert_definition(door);
+    let before = OccurrenceIdentity::new(DefinitionId("door".into()), 1);
+    let edit = |name: &str, value: &str| {
+        let mut after = before.clone();
+        after.overrides.set(name.to_string(), json!(value));
+        validate_geometry_control_changes(&w.definitions(), &before, &after)
+    };
+    // The plan view draws the swing, so the edit is real.
+    edit("swing", "out").unwrap();
+    // A control nothing reads is still refused.
+    assert!(edit("colour", "red")
+        .unwrap_err()
+        .contains("does not change the evaluated body"));
+}

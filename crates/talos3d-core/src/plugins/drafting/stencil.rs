@@ -309,8 +309,11 @@ pub(crate) fn execute_place_stencil_item(
         "rest_on_offset": true,
         "rotation": [rotation.x, rotation.y, rotation.z, rotation.w],
     });
-    if let Some(library_id) = params.get("library_id").filter(|value| !value.is_null()) {
-        instantiate["library_id"] = library_id.clone();
+    // Sizes and choices (`overrides`) and a `label` pass straight through.
+    for key in ["library_id", "overrides", "label"] {
+        if let Some(value) = params.get(key).filter(|value| !value.is_null()) {
+            instantiate[key] = value.clone();
+        }
     }
     crate::plugins::definition_browser::execute_instantiate_definition(world, &instantiate)
 }

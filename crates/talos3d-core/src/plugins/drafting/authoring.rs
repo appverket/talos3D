@@ -43,7 +43,13 @@ pub fn resting_draft_plane(
     mut plane_of: impl FnMut(ElementId) -> Option<DrawingPlane>,
 ) -> Option<DrawingPlane> {
     let workspace = workspace.filter(|state| state.is_active())?;
-    plane_of(workspace.active_draft_id()?)
+    match workspace.active_draft_id() {
+        Some(draft) => plane_of(draft),
+        // Drafting without a Draft is the top-down Floor Plan view: its plane
+        // is the default plan plane. The ground plane is the same surface seen
+        // from below, which would flip the authoring frame upside down.
+        None => Some(super::draft::default_plan_plane()),
+    }
 }
 
 /// The plane authored coordinates are currently expressed in, or `None` when
@@ -1200,6 +1206,26 @@ mod tests {
 
         assert!(app.world().resource::<DrawingPlane>().is_ground());
         assert!(active_drafting_plane(app.world()).is_none());
+    }
+
+    #[test]
+    fn floor_plan_view_without_a_draft_keeps_an_upright_frame_across_frames() {
+        use crate::plugins::face_edit::{
+            sync_drawing_plane_to_face, FaceEditContext, PushPullContext,
+        };
+
+        let mut app = drafting_app();
+        app.init_resource::<FaceEditContext>()
+            .init_resource::<PushPullContext>()
+            .add_systems(Update, sync_drawing_plane_to_face);
+        execute_toggle_drafting_workspace(app.world_mut(), &json!({"enabled": true}))
+            .expect("enter Drafting");
+        // A per-frame resting-plane sync must not swap the plan plane for the
+        // ground seen from below, which turns "up" into down for every edit.
+        app.update();
+        app.update();
+        let frame = active_drafting_frame(app.world()).expect("Drafting frame");
+        assert!(frame.is_identity(), "{frame:?}");
     }
 
     #[test]

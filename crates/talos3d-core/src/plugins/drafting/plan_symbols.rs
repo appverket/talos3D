@@ -38,13 +38,12 @@ use crate::plugins::{
     },
     identity::ElementId,
     modeling::{
-        definition::OverrideMap,
         definition::{Definition, DefinitionId, DefinitionLookup},
         definition_assets::DefinitionWorldExt,
         occurrence::{GeneratedOccurrencePart, OccurrenceIdentity, OccurrenceSnapshot},
         plan_symbol::{
             resolve_plan_symbol, PlanFlip, PlanKeyValue, PlanLineWeight, PlanSegments, PlanStroke,
-            PlanVariable, PlanVariables,
+            PlanVariables,
         },
     },
     registry_generation::RegistryGeneration,
@@ -309,30 +308,6 @@ fn footprint(world: &World, meshes: &[Entity], frame: &Transform) -> Option<(Vec
     min.cmple(max).all().then_some((min, max))
 }
 
-/// Variables a symbol is evaluated with for one occurrence: its footprint,
-/// the symbol's own parameter defaults, then the occurrence's resolved
-/// parameters.
-fn symbol_variables(
-    defs: &impl DefinitionLookup,
-    symbol: &DefinitionId,
-    identity: &OccurrenceIdentity,
-    bounds: Option<(Vec3, Vec3)>,
-) -> PlanVariables {
-    let parameters = |id: &DefinitionId, overrides: &OverrideMap| {
-        defs.resolve_params(id, overrides)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(name, param)| Some((name, PlanVariable::from_json(&param.value)?)))
-            .collect::<Vec<_>>()
-    };
-    let mut values = bounds
-        .map(|(min, max)| PlanVariables::footprint(min, max))
-        .unwrap_or_default();
-    values.extend(parameters(symbol, &OverrideMap::default()));
-    values.extend(parameters(&identity.definition_id, &identity.overrides));
-    PlanVariables::new(values)
-}
-
 struct Wanted {
     owner: ElementId,
     base: f32,
@@ -388,7 +363,9 @@ fn full_sync(world: &mut World, state: &mut PlanSymbolPresentation, range: (f32,
             let variables = if plan.is_static() {
                 PlanVariables::default()
             } else {
-                symbol_variables(&defs, &symbol.id, identity, bounds)
+                crate::plugins::modeling::plan_symbol::symbol_variables(
+                    &defs, &symbol.id, identity, bounds,
+                )
             };
             let key: AssetKey = (symbol.id.clone(), variables.key());
             if !evaluated.contains_key(&key)

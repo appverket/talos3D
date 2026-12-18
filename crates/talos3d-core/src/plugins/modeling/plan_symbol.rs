@@ -652,6 +652,33 @@ impl PlanRepresentation {
     }
 }
 
+/// Variables a symbol is evaluated with for one occurrence: its footprint,
+/// the symbol's own parameter defaults, then the occurrence's resolved
+/// parameters.
+pub fn symbol_variables(
+    defs: &(impl DefinitionLookup + ?Sized),
+    symbol: &DefinitionId,
+    identity: &super::occurrence::OccurrenceIdentity,
+    bounds: Option<(Vec3, Vec3)>,
+) -> PlanVariables {
+    let parameters = |id: &DefinitionId, overrides: &super::definition::OverrideMap| {
+        defs.resolve_params(id, overrides)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(name, param)| Some((name, PlanVariable::from_json(&param.value)?)))
+            .collect::<Vec<_>>()
+    };
+    let mut values = bounds
+        .map(|(min, max)| PlanVariables::footprint(min, max))
+        .unwrap_or_default();
+    values.extend(parameters(
+        symbol,
+        &super::definition::OverrideMap::default(),
+    ));
+    values.extend(parameters(&identity.definition_id, &identity.overrides));
+    PlanVariables::new(values)
+}
+
 /// The linework that stands for occurrences of `definition` in a plan view:
 /// its own, else its paired Definition's. Returns the Definition that owns the
 /// linework.

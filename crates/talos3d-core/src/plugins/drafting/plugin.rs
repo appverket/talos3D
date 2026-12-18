@@ -154,7 +154,7 @@ impl Plugin for DraftingPlugin {
                 CommandDescriptor {
                     id: "drafting.place_stencil_item".to_string(),
                     label: "Place Stencil Item".to_string(),
-                    description: "Place a stencil item (from drafting.list_stencil) at plan position at:[x, z] metres, standing on the floor of the plan level Floor Plan mode shows (ground outside the mode), turned yaw_deg about the vertical. Creates an ordinary occurrence through modeling.instantiate_definition; undoable.".to_string(),
+                    description: "Place a stencil item (from drafting.list_stencil) at plan position at:[x, z] metres, standing on the floor of the plan level Floor Plan mode shows (ground outside the mode), turned yaw_deg about the vertical, with optional parameter overrides. Creates an ordinary occurrence through modeling.instantiate_definition; undoable.".to_string(),
                     category: CommandCategory::Create,
                     parameters: Some(serde_json::json!({
                         "type": "object",
@@ -162,6 +162,8 @@ impl Plugin for DraftingPlugin {
                             "definition_id": {"type": "string"},
                             "library_id": {"type": ["string", "null"]},
                             "at": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                            "overrides": {"type": ["object", "null"], "description": "Parameter values for this item, such as width, depth or a door's leaf_type and swing."},
+                            "label": {"type": ["string", "null"]},
                             "yaw_deg": {"type": "number", "default": 0}
                         },
                         "required": ["definition_id", "at"],
