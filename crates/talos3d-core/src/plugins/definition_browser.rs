@@ -564,8 +564,15 @@ pub fn execute_instantiate_definition(
     if object.get("rest_on_offset").and_then(Value::as_bool) == Some(true) {
         // The occurrence's lowest point, not its origin, rests at the offset:
         // a body whose origin is its centre would otherwise sink into the floor.
-        snapshot.offset.y -=
-            lowest_point(&world.definitions(), &snapshot.identity, snapshot.rotation)?;
+        // The offset and rotation are in the current authoring frame (an
+        // entered group or the active Draft's plane); rest along world up.
+        let frame = crate::plugins::commands::current_authoring_frame(world).rotation;
+        snapshot.offset += rest_lift(
+            &world.definitions(),
+            &snapshot.identity,
+            frame,
+            snapshot.rotation,
+        )?;
     }
     let mut creations: Vec<crate::authored_entity::BoxedEntity> = vec![snapshot.into()];
     created.push(element_id.0);
@@ -5352,19 +5359,24 @@ fn parse_override_map(value: Option<&Value>) -> Result<OverrideMap, String> {
     Ok(overrides)
 }
 
-/// The occurrence's lowest local height once turned by `rotation`.
-pub(crate) fn lowest_point(
+/// The frame-local offset change that lifts an occurrence, turned by
+/// `rotation` inside an authoring frame turned by `frame`, so its lowest point
+/// rests where its origin was, measured along world up.
+pub(crate) fn rest_lift(
     registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
     identity: &OccurrenceIdentity,
+    frame: Quat,
     rotation: Quat,
-) -> Result<f32, String> {
+) -> Result<Vec3, String> {
     let (bounds, _) =
         crate::plugins::modeling::occurrence::component_geometry_profile(registry, identity)?;
-    Ok(bounds
+    let world_rotation = frame * rotation;
+    let lowest = bounds
         .corners()
         .into_iter()
-        .map(|corner| (rotation * corner).y)
-        .fold(f32::INFINITY, f32::min))
+        .map(|corner| (world_rotation * corner).y)
+        .fold(f32::INFINITY, f32::min);
+    Ok(frame.inverse() * Vec3::new(0.0, -lowest, 0.0))
 }
 
 fn explicit_offset(object: &serde_json::Map<String, Value>) -> Option<Vec3> {

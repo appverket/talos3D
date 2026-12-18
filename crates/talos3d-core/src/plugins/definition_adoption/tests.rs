@@ -474,9 +474,14 @@ fn stencil_items_rest_their_lowest_point_on_the_floor() {
     let identity = OccurrenceIdentity::new(DefinitionId("washer".into()), 1);
     // A rectangular extrusion is centred on its origin: placed by its origin,
     // half of it would sit below the floor.
-    let turned = Quat::from_rotation_y(0.7);
-    let lowest =
-        crate::plugins::definition_browser::lowest_point(&w.definitions(), &identity, turned)
-            .unwrap();
-    assert!((lowest + 0.425).abs() < 1e-5, "{lowest}");
+    let lift = |frame: Quat, rotation: Quat| {
+        crate::plugins::definition_browser::rest_lift(&w.definitions(), &identity, frame, rotation)
+            .unwrap()
+    };
+    let up = |v: Vec3| assert!(v.abs_diff_eq(Vec3::new(0.0, 0.425, 0.0), 1e-5), "{v}");
+    up(lift(Quat::IDENTITY, Quat::from_rotation_y(0.7)));
+    // In a flipped authoring frame (a Draft plane facing down) the stored
+    // offset is frame-local: the lift must still be up in the world.
+    let flipped = Quat::from_rotation_x(std::f32::consts::PI);
+    up(flipped * lift(flipped, flipped.inverse() * Quat::from_rotation_y(0.7)));
 }
