@@ -1310,6 +1310,9 @@ fn confirm_transform(world: &mut World) {
     if !confirm {
         return;
     }
+    // The click that places the edit is not also a selection click: without
+    // this, confirming over empty space deselected what was just moved.
+    crate::plugins::selection::consume_primary_pointer_gesture(world);
 
     if let Some(gesture) = world
         .get_resource::<crate::plugins::modeling::boundary_edit::BoundarySession>()

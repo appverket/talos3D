@@ -1272,3 +1272,33 @@ fn viewport_move_commit_names_the_edit_in_history_and_the_edit_menu() {
         Some("Move box")
     );
 }
+
+/// The click that places a modal rotate or move must not also reach selection.
+/// Floor Plan exposed this: confirming over empty paper deselected the item
+/// that had just been turned.
+#[test]
+fn the_click_that_confirms_a_transform_is_not_a_selection_click() {
+    let (mut world, entity, _) = select_mode_pointer_world(0.0);
+    set_cursor(&mut world, 500., 300.);
+    start_transform_mode_with_options(
+        &mut world,
+        TransformMode::Rotating,
+        TransformStartOptions {
+            initial_cursor: Some(Vec3::new(2.0, 0.0, 0.0)),
+            ..TransformStartOptions::default()
+        },
+    )
+    .expect("rotation starts");
+    set_cursor(&mut world, 420., 220.);
+    crate::plugins::selection::inject_press_edge_for_test(&mut world, Vec2::new(420., 220.));
+    world
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    confirm_transform(&mut world);
+    assert_eq!(
+        crate::plugins::selection::pending_pointer_edges_for_test(&world),
+        0,
+        "the confirming press is consumed"
+    );
+    assert!(world.get::<Selected>(entity).is_some());
+}

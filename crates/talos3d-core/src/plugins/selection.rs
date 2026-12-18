@@ -88,6 +88,8 @@ type GroupMembershipQueryItem = (Entity, &'static ElementId, &'static GroupMembe
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SelectionInputSystems {
+    /// Buffers this frame's pointer edges for the systems below.
+    PointerEvents,
     Marquee,
     Click,
     Escape,
@@ -190,9 +192,12 @@ impl Plugin for SelectionPlugin {
                         .chain()
                         .in_set(InputPhase::ToolInput)
                         .run_if(in_state(ActiveTool::Select)),
+                    // Before modal input, so a click that confirms a modal
+                    // transform is consumed there and never also selects.
                     collect_selection_pointer_events
+                        .in_set(SelectionInputSystems::PointerEvents)
                         .after(InputPhase::SyncOwnership)
-                        .before(InputPhase::HandleInput)
+                        .before(InputPhase::ModalInput)
                         .before(handle_box_select)
                         .before(handle_selection_click),
                     handle_group_escape
@@ -1943,8 +1948,17 @@ fn selection_hit_entity(world: &mut World, ray: Ray3d, cursor_position: Vec2) ->
             distance: hit.distance,
         });
     system_state.apply(world);
+    let symbol_hit = crate::plugins::drafting::plan_symbol_hit(world, ray)
+        .filter(|(entity, _)| {
+            entity_is_visible(world, *entity)
+                && !super::object_locks::entity_locked(world, *entity)
+                && world
+                    .resource::<CapabilityRegistry>()
+                    .is_user_facing_entity(world, *entity)
+        })
+        .map(|(entity, distance)| HitCandidate { entity, distance });
 
-    choose_selection_hit(custom_hit, mesh_hit, None)
+    choose_selection_hit(custom_hit, mesh_hit, symbol_hit)
         .or_else(|| screen_bounds_hit(world, cursor_position))
         .or_else(|| snapshot_bounds_hit(world, ray))
         .map(|hit| hit.entity)
