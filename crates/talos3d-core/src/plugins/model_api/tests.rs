@@ -15889,8 +15889,8 @@ fn inspector_control_actions_use_captured_occurrence_plan_and_refuse_stale_input
     let editor = &world.resource::<PropertyPanelData>().control_editor;
     assert!(editor.session.is_none());
     assert!(
-        editor.feedback.contains("set to 6.0"),
-        "{}",
+        editor.feedback.is_empty(),
+        "success leaves no panel note to go stale after undo: {}",
         editor.feedback
     );
     world.resource_mut::<PendingCommandQueue>().queue_undo();
@@ -15909,6 +15909,15 @@ fn inspector_control_actions_use_captured_occurrence_plan_and_refuse_stale_input
         editor.feedback
     );
     assert_eq!(width(&world), json!(5.0));
+    occurrence_controls::process(&mut world, Some(id + 1));
+    assert!(
+        world
+            .resource::<PropertyPanelData>()
+            .control_editor
+            .feedback
+            .is_empty(),
+        "a refusal note belongs to the occurrence it was about"
+    );
 
     // Changing the selection drops an unfinished edit.
     request_commit(&mut world, "7.0");

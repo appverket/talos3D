@@ -382,6 +382,15 @@ impl CommandRegistry {
         });
     }
 
+    /// Whether menus can show `id`'s current state: a check mark from a
+    /// state probe, or the checked row of a choice submenu.
+    pub fn shows_menu_state(&self, id: &str) -> bool {
+        self.index_by_id
+            .get(id)
+            .and_then(|index| self.commands.get(*index))
+            .is_some_and(|command| command.state_probe.is_some() || command.choice_spec.is_some())
+    }
+
     pub fn handler_for(&self, id: &str) -> Option<CommandHandler> {
         self.index_by_id
             .get(id)
@@ -1343,6 +1352,13 @@ fn execute_zoom_to_selection(world: &mut World, _: &Value) -> Result<CommandResu
 fn execute_show_command_palette(world: &mut World, _: &Value) -> Result<CommandResult, String> {
     world.resource_mut::<PaletteState>().show();
     Ok(CommandResult::empty())
+}
+
+/// Frame the whole model without a status message, for a view change that
+/// reports itself (entering Floor Plan Mode).
+pub(crate) fn frame_camera_on_model_quietly(world: &mut World) -> bool {
+    snapshot_bounds_for_entities(world, false)
+        .is_some_and(|bounds| focus_orbit_camera_on_bounds(world, bounds))
 }
 
 fn frame_camera_for_entities(

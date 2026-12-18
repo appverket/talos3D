@@ -2104,6 +2104,8 @@ pub(crate) fn restore_or_frame_camera_on_document_open(world: &mut World) {
         }
     }
     crate::plugins::command_registry::frame_camera_on_document_open(world);
+    // A plan opened in Floor Plan Mode is framed again beside its panels.
+    crate::plugins::drafting::workspace::request_plan_reframe(world);
 }
 
 /// Replace the authored property-descriptor references and re-apply them to

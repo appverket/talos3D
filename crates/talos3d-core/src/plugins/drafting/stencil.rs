@@ -165,6 +165,37 @@ fn nominal_variables(definition: &Definition, symbol: &Definition) -> PlanVariab
     PlanVariables::new(variables)
 }
 
+/// Placing a library item adopts it into the project, which would list it a
+/// second time. List the project's copy once, under its library's name, and
+/// drop the library entry it came from, so the stencil does not grow (and
+/// shift under the pointer) with every placement.
+fn collapse_adopted_copies(world: &World, entries: &mut Vec<StencilEntry>) {
+    let mut adopted = HashSet::new();
+    for entry in entries
+        .iter_mut()
+        .filter(|entry| entry.library_id.is_none())
+    {
+        let Some(origin) = crate::plugins::definition_adoption::origin(world, &entry.definition_id)
+        else {
+            continue;
+        };
+        entry.library_name = world
+            .get_resource::<DefinitionLibraryRegistry>()
+            .and_then(|libraries| {
+                libraries.get(&crate::plugins::modeling::definition::DefinitionLibraryId(
+                    origin.library_id.clone(),
+                ))
+            })
+            .map(|library| library.name.clone());
+        adopted.insert((origin.library_id, origin.source_definition_id));
+    }
+    entries.retain(|entry| {
+        entry.library_id.as_ref().is_none_or(|library_id| {
+            !adopted.contains(&(library_id.clone(), entry.definition_id.0.clone()))
+        })
+    });
+}
+
 /// Every placeable stencil item: the document's, then each library's.
 pub fn stencil_entries(world: &World) -> Vec<StencilEntry> {
     let mut entries = Vec::new();
@@ -189,6 +220,7 @@ pub fn stencil_entries(world: &World) -> Vec<StencilEntry> {
             );
         }
     }
+    collapse_adopted_copies(world, &mut entries);
     entries.sort_by(|a, b| {
         (a.category == UNCATEGORIZED, &a.category, &a.name).cmp(&(
             b.category == UNCATEGORIZED,
@@ -315,7 +347,23 @@ pub(crate) fn execute_place_stencil_item(
             instantiate[key] = value.clone();
         }
     }
-    crate::plugins::definition_browser::execute_instantiate_definition(world, &instantiate)
+    let result =
+        crate::plugins::definition_browser::execute_instantiate_definition(world, &instantiate)?;
+    // A drop from the panel selects what it placed, ready to move or turn.
+    if params.get("select").and_then(Value::as_bool) == Some(true) {
+        let placed = result
+            .output
+            .as_ref()
+            .and_then(|output| output["element_id"].as_u64())
+            .and_then(|id| {
+                crate::plugins::commands::find_entity_by_element_id(
+                    world,
+                    crate::plugins::identity::ElementId(id),
+                )
+            });
+        crate::plugins::selection::replace_selection(world, placed);
+    }
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -399,7 +447,8 @@ fn paint_preview(
 }
 
 /// Floor Plan stencil panel: items grouped by category; drag one onto the
-/// plan to place it on the shown level.
+/// plan to place it on the shown level. It opens at the top left of
+/// `available`, under the level picker, clear of the Properties sheet.
 pub fn draw_stencil_panel(
     ctx: &bevy_egui::egui::Context,
     available: bevy_egui::egui::Rect,
@@ -412,8 +461,8 @@ pub fn draw_stencil_panel(
     let entries = cache.entries();
     egui::Area::new(egui::Id::new("floor_plan_stencil"))
         .order(egui::Order::Foreground)
-        .pivot(egui::Align2::RIGHT_TOP)
-        .fixed_pos(available.right_top() + egui::vec2(-10.0, 10.0))
+        .pivot(egui::Align2::LEFT_TOP)
+        .fixed_pos(available.left_top() + egui::vec2(10.0, 10.0))
         .show(ctx, |ui| {
             crate::plugins::egui_chrome::overlay_frame().show(ui, |ui| {
                     ui.set_width(PANEL_WIDTH_PX);
@@ -525,9 +574,9 @@ fn draw_tile(
             ui.vertical(|ui| {
                 ui.add(egui::Label::new(&entry.name).truncate());
                 let mut detail = if entry.two_d_only {
-                    "2D only"
+                    "Plan only"
                 } else {
-                    "3D + plan"
+                    "Plan and 3D"
                 }
                 .to_string();
                 if let Some(library) = &entry.library_name {
@@ -603,6 +652,7 @@ fn drop_parameters(entry: &StencilEntry, ray: Ray3d, floor: f32) -> Option<Value
     let mut params = json!({
         "definition_id": entry.definition_id.0,
         "at": [point.x, point.z],
+        "select": true,
     });
     if let Some(library_id) = &entry.library_id {
         params["library_id"] = json!(library_id);
@@ -723,6 +773,32 @@ mod tests {
             .all(|(a, b)| (a.distance(*b) - 1.0).abs() < 1e-5));
         assert!(entries[0].matches("dining"));
         assert!(!entries[0].matches("sink"));
+
+        // Placing the library sink adopts a project copy. The stencil then
+        // lists that copy once, under the library's name, not the item twice.
+        let mut copy = definition(
+            "sink_copy",
+            DefinitionKind::Annotation,
+            plan(square(Some("Kitchen"))),
+        );
+        copy.name = "sink".into();
+        world.insert_definition(copy);
+        world.insert_resource(crate::plugins::persistence::ProjectExtensions(
+            json!({"core.component_adoptions.v1": {"sink_copy": {
+                "library_id": "kitchen", "source_definition_id": "sink"}}})
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        let sinks: Vec<_> = stencil_entries(&world)
+            .into_iter()
+            .filter(|entry| entry.category == "Kitchen")
+            .map(|entry| (entry.definition_id.0, entry.library_id, entry.library_name))
+            .collect();
+        assert_eq!(
+            sinks,
+            vec![("sink_copy".into(), None, Some("Kitchen symbols".into()))]
+        );
     }
 
     /// Run one egui frame of the panel with the pointer at `pointer`,
@@ -788,7 +864,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut state = StencilPanelState::default();
         panel_frame(&ctx, &cache, &mut state, egui::pos2(600.0, 400.0), None);
-        let tile_x = 1200.0 - 10.0 - PANEL_WIDTH_PX + 20.0;
+        let tile_x = 10.0 + 20.0;
         let secondary = egui::PointerButton::Secondary;
         let opened = (40..160).step_by(4).any(|y| {
             let at = egui::pos2(tile_x, y as f32);
@@ -815,7 +891,7 @@ mod tests {
         let mut state = StencilPanelState::default();
         // Lay the panel out once, then press on the first tile and drag away.
         panel_frame(&ctx, &cache, &mut state, egui::pos2(600.0, 400.0), None);
-        let tile = egui::pos2(1200.0 - 10.0 - PANEL_WIDTH_PX + 20.0, 90.0);
+        let tile = egui::pos2(10.0 + 20.0, 90.0);
         let mut pressed_on_tile = false;
         for y in (40..160).step_by(4) {
             let at = egui::pos2(tile.x, y as f32);
@@ -885,6 +961,9 @@ mod tests {
         // The drop asks for exactly the command agents use.
         let entry = stencil_entries(&world).remove(0);
         let params = drop_parameters(&entry, ray, 0.5).unwrap();
-        assert_eq!(params, json!({"definition_id": "washer", "at": [1.0, 2.0]}));
+        assert_eq!(
+            params,
+            json!({"definition_id": "washer", "at": [1.0, 2.0], "select": true})
+        );
     }
 }

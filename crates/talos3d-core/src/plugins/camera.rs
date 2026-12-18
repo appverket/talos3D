@@ -595,6 +595,31 @@ pub(crate) fn frame_orbit_camera(
     projection: &mut Projection,
     bounds: EntityBounds,
     aspect_ratio: f32,
+    clear: Option<ViewportClearArea>,
+) {
+    frame_orbit_camera_in_view(
+        orbit,
+        transform,
+        projection,
+        bounds,
+        aspect_ratio,
+        clear,
+        None,
+    );
+}
+
+/// [`frame_orbit_camera`] for a view whose final orientation is held by
+/// someone else (a drawing plane): fit and centre along `view_rotation`'s
+/// screen axes rather than the orbit's own.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn frame_orbit_camera_in_view(
+    orbit: &mut OrbitCamera,
+    transform: &mut Transform,
+    projection: &mut Projection,
+    bounds: EntityBounds,
+    aspect_ratio: f32,
+    clear: Option<ViewportClearArea>,
+    view_rotation: Option<Quat>,
 ) {
     orbit.focus = bounds.center();
     orbit.radius = orbit_frame_radius(bounds);
@@ -602,16 +627,77 @@ pub(crate) fn frame_orbit_camera(
         CameraProjectionMode::Perspective => {
             perspective_distance_to_orthographic_scale(orbit.radius, orbit.focal_length_mm)
         }
-        CameraProjectionMode::Isometric => {
-            orthographic_scale_for_bounds(bounds, orbit, aspect_ratio)
-        }
+        CameraProjectionMode::Isometric => orthographic_scale_for_bounds(
+            bounds,
+            view_rotation.unwrap_or_else(|| orbit.rotation()),
+            aspect_ratio,
+            clear,
+        ),
     };
     apply_orbit_state(orbit, transform, projection);
+    // Centre the bounds in the clear part of the window, not under a panel.
+    if let (CameraProjectionMode::Isometric, Some(clear)) = (orbit.projection_mode, clear) {
+        let world_per_px =
+            orbit.orthographic_scale * ORTHOGRAPHIC_VIEWPORT_HEIGHT / clear.window.y.max(1.0);
+        let offset = clear.rect.center() - clear.window / 2.0;
+        let view = view_rotation.unwrap_or(transform.rotation);
+        orbit.focus -= (view * Vec3::X * offset.x - view * Vec3::Y * offset.y) * world_per_px;
+        apply_orbit_state(orbit, transform, projection);
+    }
+}
+
+/// The part of the window a framed view should fill: the window minus the
+/// docked chrome and the panels floating over the viewport's edges.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewportClearArea {
+    /// Window size in logical pixels.
+    pub window: Vec2,
+    /// The clear rectangle, in logical pixels from the window's top left.
+    pub rect: Rect,
+}
+
+fn viewport_clear_area(world: &World, camera: &Camera) -> Option<ViewportClearArea> {
+    let window = camera.logical_viewport_size()?;
+    let docked = world.get_resource::<ViewportUiInset>();
+    let floating = world
+        .get_resource::<crate::plugins::cursor::ViewportOverlayInset>()
+        .copied()
+        .unwrap_or_default();
+    let (top, right, bottom, left) = docked.map_or((0.0, 0.0, 0.0, 0.0), |inset| {
+        (inset.top, inset.right, inset.bottom, inset.left)
+    });
+    let rect = Rect::new(
+        left + floating.left,
+        top,
+        window.x - right,
+        window.y - bottom,
+    );
+    (rect.width() > 1.0 && rect.height() > 1.0).then_some(ViewportClearArea { window, rect })
 }
 
 pub fn focus_orbit_camera_on_bounds(world: &mut World, bounds: EntityBounds) -> bool {
-    let mut query = world.query::<(&mut OrbitCamera, &mut Transform, &mut Projection, &Camera)>();
-    let Some((mut orbit, mut transform, mut projection, camera)) = query.iter_mut(world).next()
+    focus_orbit_camera_on_bounds_in_view(world, bounds, None)
+}
+
+/// Frame `bounds` for a camera whose orientation `view_rotation` will hold.
+pub fn focus_orbit_camera_on_bounds_in_view(
+    world: &mut World,
+    bounds: EntityBounds,
+    view_rotation: Option<Quat>,
+) -> bool {
+    let camera_state = {
+        let mut query = world.query::<(&Camera, &Projection)>();
+        query.iter(world).next().map(|(camera, projection)| {
+            (
+                camera_aspect_ratio(camera, projection),
+                viewport_clear_area(world, camera),
+            )
+        })
+    };
+    let mut query =
+        world.query_filtered::<(&mut OrbitCamera, &mut Transform, &mut Projection), With<Camera>>();
+    let (Some((aspect_ratio, clear)), Some((mut orbit, mut transform, mut projection))) =
+        (camera_state, query.iter_mut(world).next())
     else {
         if let Some(mut pending) = world.get_resource_mut::<PendingCameraFrame>() {
             pending.bounds = Some(bounds);
@@ -619,13 +705,14 @@ pub fn focus_orbit_camera_on_bounds(world: &mut World, bounds: EntityBounds) -> 
         }
         return false;
     };
-    let aspect_ratio = camera_aspect_ratio(camera, &projection);
-    frame_orbit_camera(
+    frame_orbit_camera_in_view(
         &mut orbit,
         &mut transform,
         &mut projection,
         bounds,
         aspect_ratio,
+        clear,
+        view_rotation,
     );
     true
 }
@@ -651,6 +738,7 @@ fn apply_pending_camera_frame(world: &mut World) {
         &mut projection,
         bounds,
         aspect_ratio,
+        None,
     );
 
     if let Some(mut pending) = world.get_resource_mut::<PendingCameraFrame>() {
@@ -794,10 +882,11 @@ fn camera_aspect_ratio(camera: &Camera, projection: &Projection) -> f32 {
 
 fn orthographic_scale_for_bounds(
     bounds: EntityBounds,
-    orbit: &OrbitCamera,
+    view: Quat,
     aspect_ratio: f32,
+    clear: Option<ViewportClearArea>,
 ) -> f32 {
-    let view_rotation = orbit.rotation().inverse();
+    let view_rotation = view.inverse();
     let center = bounds.center();
     let mut min = Vec2::splat(f32::INFINITY);
     let mut max = Vec2::splat(f32::NEG_INFINITY);
@@ -808,7 +897,11 @@ fn orthographic_scale_for_bounds(
         max = max.max(camera_local.truncate());
     }
 
-    let projected_size = (max - min).abs();
+    let mut projected_size = (max - min).abs();
+    // Fitting into part of the window needs that much more of the view.
+    if let Some(clear) = clear {
+        projected_size *= clear.window / clear.rect.size().max(Vec2::ONE);
+    }
     let visible_height = projected_size
         .y
         .max(projected_size.x / aspect_ratio.max(0.1))
@@ -998,6 +1091,53 @@ fn update_camera_viewport(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plan framed beside a panel fills the clear part of the window and
+    /// is centred there, not under the panel.
+    #[test]
+    fn orthographic_framing_keeps_clear_of_panels() {
+        let bounds = EntityBounds {
+            min: Vec3::new(-10.0, 0.0, -4.0),
+            max: Vec3::new(10.0, 3.0, 4.0),
+        };
+        let mut orbit = OrbitCamera {
+            yaw: 0.0,
+            pitch: -std::f32::consts::FRAC_PI_2 + 1e-4,
+            projection_mode: CameraProjectionMode::Isometric,
+            ..default()
+        };
+        let mut transform = Transform::default();
+        let mut projection = Projection::Orthographic(OrthographicProjection::default_3d());
+        let window = Vec2::new(1200.0, 800.0);
+        frame_orbit_camera(
+            &mut orbit,
+            &mut transform,
+            &mut projection,
+            bounds,
+            1.5,
+            None,
+        );
+        let whole = orbit.orthographic_scale;
+        assert!(orbit.focus.abs_diff_eq(bounds.center(), 1e-4));
+
+        let clear = ViewportClearArea {
+            window,
+            rect: Rect::new(300.0, 0.0, 1200.0, 800.0),
+        };
+        frame_orbit_camera(
+            &mut orbit,
+            &mut transform,
+            &mut projection,
+            bounds,
+            1.5,
+            Some(clear),
+        );
+        assert!(orbit.orthographic_scale > whole, "fits a narrower area");
+        // The bounds' centre sits at the clear area's centre on screen.
+        let world_per_px = orbit.orthographic_scale * ORTHOGRAPHIC_VIEWPORT_HEIGHT / window.y;
+        let shift = (bounds.center() - orbit.focus).dot(*transform.right()) / world_per_px;
+        assert!((shift - 150.0).abs() < 0.5, "{shift}");
+    }
 
     #[test]
     fn restored_camera_survives_subsequent_control_frames() {

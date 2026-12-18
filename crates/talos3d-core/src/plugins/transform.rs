@@ -2213,12 +2213,19 @@ fn move_delta(world: &World, state: &TransformState, numeric_value: Option<f32>)
     let on_view_plane = state.axis == AxisConstraint::None
         && current_move_drag_plane_normal(world, state.axis)
             .is_some_and(|normal| normal != drafting_move_plane_normal(world));
-    let constrained_delta =
-        if state.axis == AxisConstraint::None && (target.is_some() || on_view_plane) {
-            delta
-        } else {
-            apply_move_constraint(delta, state.axis)
-        };
+    let constrained_delta = if state.axis == AxisConstraint::None && on_view_plane {
+        delta
+    } else if state.axis == AxisConstraint::None && active_drafting_frame(world).is_some() {
+        // On a drawing a free move slides along the sheet. A snap to a point
+        // above or below it (a roof ridge, a foundation corner) supplies only
+        // its position on the drawing, never a lift off the floor.
+        let normal = drafting_move_plane_normal(world);
+        delta - normal * delta.dot(normal)
+    } else if state.axis == AxisConstraint::None && target.is_some() {
+        delta
+    } else {
+        apply_move_constraint(delta, state.axis)
+    };
     Some(numeric_value.map_or(constrained_delta, |value| {
         numeric_move_delta(state.axis, constrained_delta, value)
     }))
@@ -3442,6 +3449,44 @@ mod tests {
         };
         assert_eq!(move_delta(&world, &state, None), Some(Vec3::Y * 8.5));
         assert_eq!(move_delta(&world, &state, Some(9.0)), Some(Vec3::Y * 9.0));
+    }
+
+    /// In Floor Plan view a free move slides an item along the floor. A snap
+    /// to a point above or below it moves it on the plan only, never through
+    /// the floor.
+    #[test]
+    fn a_floor_plan_move_stays_on_the_floor_when_it_snaps_off_it() {
+        let plane = crate::plugins::drafting::draft::default_plan_plane();
+        let mut world = World::new();
+        world.insert_resource(crate::plugins::cursor::DrawingPlane {
+            origin: plane.origin,
+            normal: plane.normal,
+            tangent: plane.tangent,
+            bitangent: plane.bitangent,
+        });
+        world.insert_resource(SnapResult {
+            target: Some(Vec3::new(2.0, -1.5, 4.0)),
+            ..Default::default()
+        });
+        let state = TransformState {
+            mode: TransformMode::Moving,
+            axis: AxisConstraint::None,
+            initial_cursor: Some(Vec3::ZERO),
+            ..Default::default()
+        };
+        assert_eq!(
+            move_delta(&world, &state, None),
+            Some(Vec3::new(2.0, -1.5, 4.0)),
+            "outside Floor Plan a free snap is three-dimensional"
+        );
+        let mut drafting = crate::plugins::drafting::DraftingWorkspaceState::default();
+        drafting.activate_for_test();
+        world.insert_resource(drafting);
+        let delta = move_delta(&world, &state, None).expect("delta");
+        assert!(
+            delta.abs_diff_eq(Vec3::new(2.0, 0.0, 4.0), 1e-5),
+            "{delta:?}"
+        );
     }
 
     fn linked_mesh_world() -> (World, BoxedEntity, BoxedEntity, Entity) {

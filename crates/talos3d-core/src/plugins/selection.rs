@@ -110,7 +110,7 @@ impl Plugin for SelectionPlugin {
             .init_resource::<GroupEditFocusSettings>()
             .init_resource::<OccurrenceEditContext>()
             .init_resource::<PreviousOccurrenceEditContext>()
-            .register_command(
+            .register_toggle_command(
                 CommandDescriptor {
                     id: "view.toggle_group_focus_hide".to_string(),
                     label: "Hide Outside Active Group".to_string(),
@@ -135,6 +135,7 @@ impl Plugin for SelectionPlugin {
                     capability_id: None,
                 },
                 execute_toggle_group_focus_hide,
+                group_focus_hides_outside,
             )
             .register_command(
                 CommandDescriptor {
@@ -722,6 +723,7 @@ fn capture_selection_press(
     }
     let step_out = !additive
         && !individual
+        && selection_has_outer_level(world)
         && click_is_outside_selection(world, raw_hit_entity, cursor_position);
     // Face/edge picking owns clicks inside the edited solid. Only a click
     // outside it belongs to object-level navigation.
@@ -913,6 +915,31 @@ fn click_is_outside_selection(world: &mut World, hit: Option<Entity>, position: 
                     && hit_id.is_some_and(|id| {
                         collect_group_members_recursive(world, subject_id.unwrap()).contains(&id)
                     }))
+    })
+}
+
+/// Whether an outside click has somewhere to step out to: an entered edit
+/// context, or a selected part of an aggregate. A top-level selection has
+/// none, so an outside click there is an ordinary click: it selects what it
+/// lands on, or clears the selection over empty space.
+fn selection_has_outer_level(world: &mut World) -> bool {
+    if world.resource::<FaceEditContext>().is_active()
+        || !world.resource::<GroupEditContext>().is_root()
+        || world
+            .get_resource::<OccurrenceEditContext>()
+            .is_some_and(|context| !context.is_root())
+    {
+        return true;
+    }
+    let selected: Vec<Entity> = world
+        .query_filtered::<Entity, With<Selected>>()
+        .iter(world)
+        .collect();
+    selected.iter().any(|entity| {
+        world.get::<GeneratedOccurrencePart>(*entity).is_some()
+            || world
+                .get::<ElementId>(*entity)
+                .is_some_and(|id| find_group_for_member(world, *id).is_some())
     })
 }
 
@@ -1450,6 +1477,12 @@ fn execute_exit_edit_context(
     })
 }
 
+fn group_focus_hides_outside(world: &World) -> bool {
+    world
+        .get_resource::<GroupEditFocusSettings>()
+        .is_some_and(|settings| settings.hide_outside)
+}
+
 fn execute_toggle_group_focus_hide(
     world: &mut World,
     parameters: &serde_json::Value,
@@ -1518,7 +1551,7 @@ fn handle_delete_shortcut(
     mut delete_entities_commands: MessageWriter<DeleteEntitiesCommand>,
 ) {
     if face_context.is_some_and(|context| context.is_active())
-        || !ownership.is_idle()
+        || !ownership.keyboard_is_free()
         || (!keys.just_pressed(KeyCode::Delete) && !keys.just_pressed(KeyCode::Backspace))
     {
         return;
@@ -4037,6 +4070,27 @@ mod tests {
         queue_native_edges(&mut app, window, &[Pressed, Released]);
         app.update();
         assert!(app.world().get::<Selected>(house).is_none());
+    }
+
+    /// With a top-level item selected, a click on another item selects it at
+    /// once; there is no enclosing level to step out to first.
+    #[test]
+    fn a_click_on_another_top_level_item_selects_it() {
+        let mut world = World::new();
+        world.init_resource::<SelectionPressCapture>();
+        world.init_resource::<DoubleClickTracker>();
+        world.init_resource::<GroupEditContext>();
+        world.init_resource::<FaceEditContext>();
+        let first = world.spawn((ElementId(1), Selected)).id();
+        let second = world.spawn(ElementId(2)).id();
+        assert!(!selection_has_outer_level(&mut world));
+        world.entity_mut(first).remove::<Selected>();
+        world.entity_mut(second).insert(Selected);
+        assert!(!selection_has_outer_level(&mut world));
+        world
+            .resource_mut::<GroupEditContext>()
+            .enter(ElementId(30));
+        assert!(selection_has_outer_level(&mut world));
     }
 
     #[test]

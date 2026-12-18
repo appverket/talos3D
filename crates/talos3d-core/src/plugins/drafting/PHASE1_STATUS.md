@@ -23,7 +23,7 @@ All phases complete. Production-ready.
 
 - **Plugin registered**: `talos3d-core/src/main.rs` adds `DraftingPlugin` after `DimensionLinePlugin`.
 - **MCP**: existing `create_entity` tool already dispatches to factory by `type_name: "drafting_dimension"`. Accepts kind variants `"linear"`, `"aligned"`, `"angular"`, `"radial"`, `"diameter"`, `"leader"`.
-- **Commands registered**: `drafting.toggle_visibility`, `drafting.set_preset_arch_imperial`, `drafting.set_preset_arch_metric`, `drafting.set_preset_eng_mm`, `drafting.set_preset_eng_inch`.
+- **Commands registered**: `drafting.toggle_visibility`, `drafting.set_dimension_style` (choice: `style`).
 - **Persistence**: `DocumentProperties.domain_defaults[drafting_annotations]` (distinct from legacy `dimension_annotations`). Bidirectional sync system. Legacy entries migrated on startup.
 - **2D export pipeline** (`plugins/vector_drawing.rs`):
   - `DrawingGeometry.drafting_primitives: Vec<Vec<DimPrimitive>>` field added

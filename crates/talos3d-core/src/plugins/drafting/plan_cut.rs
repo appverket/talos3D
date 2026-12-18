@@ -194,21 +194,48 @@ pub(crate) fn plan_view_active(world: &World) -> bool {
         .is_none_or(|draft| draft.node.plane.normal.normalize_or_zero().y.abs() > 0.99)
 }
 
-fn lowest_visible_geometry(world: &World) -> Option<f32> {
+/// World-space bounds of every mesh the drawing scene draws.
+fn visible_geometry_bounds(world: &World) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
     crate::plugins::drafting_sheet::capture::drawing_scene_subjects(world)
         .into_iter()
         .filter_map(|(_, subject)| {
+            // Children of a hidden group carry no Hidden of their own.
+            if world
+                .get::<InheritedVisibility>(subject.entity)
+                .is_some_and(|visibility| !visibility.get())
+            {
+                return None;
+            }
             let bounds = world.get::<Aabb>(subject.entity)?;
             let affine = subject.mesh_transform.affine();
             let centre: Vec3 = affine.transform_point3a(bounds.center).into();
-            let half = bounds.half_extents;
-            let reach = affine.matrix3.x_axis.y.abs() * half.x
-                + affine.matrix3.y_axis.y.abs() * half.y
-                + affine.matrix3.z_axis.y.abs() * half.z;
-            Some(centre.y - reach)
+            let half: Vec3 = bounds.half_extents.into();
+            let m = affine.matrix3;
+            let reach = Vec3::new(
+                m.x_axis.x.abs() * half.x + m.y_axis.x.abs() * half.y + m.z_axis.x.abs() * half.z,
+                m.x_axis.y.abs() * half.x + m.y_axis.y.abs() * half.y + m.z_axis.y.abs() * half.z,
+                m.x_axis.z.abs() * half.x + m.y_axis.z.abs() * half.y + m.z_axis.z.abs() * half.z,
+            );
+            let (min, max) = (centre - reach, centre + reach);
+            (min.is_finite() && max.is_finite()).then_some((min, max))
         })
-        .filter(|value| value.is_finite())
+}
+
+fn lowest_visible_geometry(world: &World) -> Option<f32> {
+    visible_geometry_bounds(world)
+        .map(|(min, _)| min.y)
         .reduce(f32::min)
+}
+
+/// What Floor Plan view shows: the geometry between its view depth and the
+/// cut, so framing the plan ignores the roof above and the site below.
+pub(crate) fn plan_content_bounds(world: &World) -> Option<crate::authored_entity::EntityBounds> {
+    let range = world.get_resource::<PlanCutState>()?.view_range()?;
+    let depth = range.view_depth_elevation_m.unwrap_or(f32::NEG_INFINITY);
+    visible_geometry_bounds(world)
+        .filter(|(min, max)| max.y >= depth && min.y <= range.cut_elevation_m)
+        .reduce(|(a_min, a_max), (b_min, b_max)| (a_min.min(b_min), a_max.max(b_max)))
+        .map(|(min, max)| crate::authored_entity::EntityBounds { min, max })
 }
 
 fn refresh_levels(world: &World, state: &mut PlanCutState, revision: Option<ModelRevision>) {
