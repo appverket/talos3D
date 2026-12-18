@@ -1354,6 +1354,13 @@ fn execute_show_command_palette(world: &mut World, _: &Value) -> Result<CommandR
     Ok(CommandResult::empty())
 }
 
+/// Frame the whole model without a status message, for a view change that
+/// reports itself (entering Floor Plan Mode).
+pub(crate) fn frame_camera_on_model_quietly(world: &mut World) -> bool {
+    snapshot_bounds_for_entities(world, false)
+        .is_some_and(|bounds| focus_orbit_camera_on_bounds(world, bounds))
+}
+
 fn frame_camera_for_entities(
     world: &mut World,
     selected_only: bool,

@@ -456,7 +456,10 @@ impl Plugin for DraftingPlugin {
             )
             .add_systems(
                 Update,
-                super::workspace::enforce_drafting_workspace_invariants,
+                (
+                    super::workspace::enforce_drafting_workspace_invariants,
+                    super::workspace::reframe_plan_clear_of_panels,
+                ),
             )
             .add_systems(
                 Update,

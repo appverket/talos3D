@@ -31,6 +31,7 @@ impl Plugin for CursorPlugin {
             .init_resource::<CursorSurfaceTriangle>()
             .init_resource::<DrawingPlane>()
             .init_resource::<ViewportUiInset>()
+            .init_resource::<ViewportOverlayInset>()
             .configure_sets(
                 Update,
                 (
@@ -83,6 +84,17 @@ struct SurfaceHit {
     entity: Entity,
     normal: Vec3,
     triangle: Option<[Vec3; 3]>,
+}
+
+/// Panels floating over the viewport's edges (unlike [`ViewportUiInset`],
+/// the viewport still runs under them, so picking is unaffected). Framing a
+/// view keeps clear of them. Published by the chrome each frame.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct ViewportOverlayInset {
+    /// Width the floating panels take from the viewport's left edge.
+    pub left: f32,
+    /// Floor Plan's own panels were drawn this frame, so `left` covers them.
+    pub plan_panels_drawn: bool,
 }
 
 #[derive(Resource, Default)]

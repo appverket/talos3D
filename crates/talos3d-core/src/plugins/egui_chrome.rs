@@ -2654,6 +2654,7 @@ struct ChromeData<'w, 's> {
     menu_bar_state: ResMut<'w, MenuBarState>,
     viewport_export_state: Res<'w, ViewportExportState>,
     viewport_ui_inset: ResMut<'w, ViewportUiInset>,
+    viewport_overlay_inset: ResMut<'w, crate::plugins::cursor::ViewportOverlayInset>,
     chrome_input_capture: ResMut<'w, ChromeInputCapture>,
     drag_state: ResMut<'w, ToolbarDragState>,
     viewport_context_menu: ResMut<'w, ViewportContextMenu>,
@@ -3149,6 +3150,8 @@ fn draw_egui_chrome(mut contexts: EguiContexts, mut data: ChromeData) {
     let available = remaining_available_rect(&ctx);
     #[cfg(feature = "perf-stats")]
     draw_perf_overlay(&ctx, available, &data.perf_stats);
+    let mut overlay_inset = crate::plugins::cursor::ViewportOverlayInset::default();
+    let mut stencil_drawn = false;
     if data.drafting_workspace_state.is_active() {
         if let Some(plan) = data.plan_cut_state.as_deref() {
             let stencil_open = data.stencil_panel.as_deref().map(|panel| panel.open);
@@ -3167,6 +3170,7 @@ fn draw_egui_chrome(mut contexts: EguiContexts, mut data: ChromeData) {
                 }
                 if panel.open {
                     if let Some(cache) = data.stencil_cache.as_deref() {
+                        stencil_drawn = true;
                         crate::plugins::drafting::stencil::draw_stencil_panel(
                             &ctx,
                             egui::Rect::from_min_max(
@@ -3181,7 +3185,26 @@ fn draw_egui_chrome(mut contexts: EguiContexts, mut data: ChromeData) {
                     }
                 }
             }
+            if strip.is_some() {
+                let shown: &[&str] = if stencil_drawn {
+                    &["floor_plan_levels", "floor_plan_stencil"]
+                } else {
+                    &["floor_plan_levels"]
+                };
+                let right_edge = shown
+                    .iter()
+                    .filter_map(|id| ctx.memory(|memory| memory.area_rect(egui::Id::new(*id))))
+                    .map(|rect| rect.max.x)
+                    .fold(available.min.x, f32::max);
+                overlay_inset = crate::plugins::cursor::ViewportOverlayInset {
+                    left: right_edge - available.min.x,
+                    plan_panels_drawn: true,
+                };
+            }
         }
+    }
+    if *data.viewport_overlay_inset != overlay_inset {
+        *data.viewport_overlay_inset = overlay_inset;
     }
 
     // With the patched bevy_egui, screen_rect is always the full window,

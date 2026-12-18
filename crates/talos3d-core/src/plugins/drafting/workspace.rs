@@ -72,6 +72,8 @@ struct DraftingWorkspaceBaseline {
 pub struct DraftingWorkspaceState {
     baseline: Option<DraftingWorkspaceBaseline>,
     active_draft_id: Option<ElementId>,
+    /// Frame the plan again once its panels are on screen, clear of them.
+    reframe_clear_of_panels: bool,
 }
 
 impl DraftingWorkspaceState {
@@ -155,8 +157,12 @@ pub fn execute_toggle_drafting_workspace(
 
     if requested {
         enter_drafting(world)?;
-        // Open on the whole plan, not wherever the 3D view happened to look.
-        crate::plugins::command_registry::frame_camera_on_document_open(world);
+        // Open on the whole plan, not wherever the 3D view happened to look,
+        // and again clear of the plan's panels once they are drawn.
+        crate::plugins::command_registry::frame_camera_on_model_quietly(world);
+        if let Some(mut state) = world.get_resource_mut::<DraftingWorkspaceState>() {
+            state.reframe_clear_of_panels = true;
+        }
         set_feedback(world, "Floor Plan Mode on");
     } else {
         exit_drafting(world)?;
@@ -169,6 +175,24 @@ pub fn execute_toggle_drafting_workspace(
     crate::plugins::render_pipeline::settle_surface_display_materials(world);
 
     Ok(workspace_result(world, requested))
+}
+
+/// The second framing on entering Floor Plan Mode: once the level picker and
+/// stencil are drawn, fit the plan into the part of the view they leave clear.
+pub(crate) fn reframe_plan_clear_of_panels(world: &mut World) {
+    let pending = world
+        .get_resource::<DraftingWorkspaceState>()
+        .is_some_and(|state| state.is_active() && state.reframe_clear_of_panels);
+    let drawn = world
+        .get_resource::<crate::plugins::cursor::ViewportOverlayInset>()
+        .is_some_and(|inset| inset.plan_panels_drawn);
+    if !(pending && drawn) {
+        return;
+    }
+    world
+        .resource_mut::<DraftingWorkspaceState>()
+        .reframe_clear_of_panels = false;
+    crate::plugins::command_registry::frame_camera_on_model_quietly(world);
 }
 
 /// Read-only command handler for agent/UI state inspection.
