@@ -20,7 +20,6 @@ use crate::{
         modeling::group::{GroupEditContext, GroupMembers},
         scene_ray,
         snap::{SnapResult, SnapSystems},
-        toolbar::{ToolbarDescriptor, ToolbarDock, ToolbarRegistryAppExt, ToolbarSection},
         tools::ActiveTool,
         ui::StatusBarData,
     },
@@ -60,7 +59,7 @@ impl Plugin for TapeToolPlugin {
                 id: "tools.tape".to_string(),
                 label: "Tape Measure".to_string(),
                 description: "Measure point-to-point distances".to_string(),
-                category: CommandCategory::Create,
+                category: CommandCategory::View,
                 parameters: None,
                 default_shortcut: Some("Shift+T".to_string()),
                 icon: Some("icon.tape".to_string()),
@@ -73,16 +72,6 @@ impl Plugin for TapeToolPlugin {
             },
             execute_tape_tool,
         )
-        .register_toolbar(ToolbarDescriptor {
-            id: "measure".into(),
-            label: "Measure".into(),
-            default_dock: ToolbarDock::Top,
-            default_visible: true,
-            sections: vec![ToolbarSection {
-                label: "Measure".into(),
-                command_ids: vec!["tools.tape".into()],
-            }],
-        })
         .add_systems(OnEnter(ActiveTool::Tape), initialize_tape_tool)
         .add_systems(OnExit(ActiveTool::Tape), cleanup_tape_tool)
         .add_systems(

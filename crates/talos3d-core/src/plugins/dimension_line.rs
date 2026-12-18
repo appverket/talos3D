@@ -1416,18 +1416,26 @@ impl Plugin for DimensionLinePlugin {
                 execute_toggle_dimension_line_visibility,
                 dimensions_shown,
             )
+            // Measuring and dimensioning share one toolbar: the Tape Measure
+            // alone at the far end of the top toolbars went unnoticed.
             .register_toolbar(ToolbarDescriptor {
                 id: "dimensions".to_string(),
-                label: "Dimensions".to_string(),
+                label: "Measure and Dimension".to_string(),
                 default_dock: ToolbarDock::Left,
                 default_visible: true,
-                sections: vec![ToolbarSection {
-                    label: "Annotate".to_string(),
-                    command_ids: vec![
-                        "dimensions.place".to_string(),
-                        "view.toggle_dimensions".to_string(),
-                    ],
-                }],
+                sections: vec![
+                    ToolbarSection {
+                        label: "Measure".to_string(),
+                        command_ids: vec!["tools.tape".to_string()],
+                    },
+                    ToolbarSection {
+                        label: "Annotate".to_string(),
+                        command_ids: vec![
+                            "dimensions.place".to_string(),
+                            "view.toggle_dimensions".to_string(),
+                        ],
+                    },
+                ],
             })
             .add_systems(
                 OnEnter(ActiveTool::PlaceDimensionLine),
