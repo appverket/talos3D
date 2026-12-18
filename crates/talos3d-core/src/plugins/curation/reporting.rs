@@ -254,7 +254,10 @@ pub fn knowledge_gap_incident(
     question: &str,
     kind: &str,
 ) -> (ReportHarnessIncident, bool) {
-    let path_kind = identifier_token(kind, "unspecified");
+    // A portable kind spelled as its wire kind or stem must reach the typed
+    // route that can release it, not the reference-passage route.
+    let path_kind = talos3d_knowledge_protocol::requested_path_kind(kind)
+        .map_or_else(|| identifier_token(kind, "unspecified"), str::to_owned);
     let topic_text = bounded_text(topic, 160, "unspecified_knowledge");
     let request = KnowledgeRequest {
         question: bounded_text(
@@ -1496,6 +1499,21 @@ fn persist(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::super::outbox_storage::FileBlobStore;
+    #[test]
+    fn a_wire_kind_gap_reaches_the_typed_route() {
+        let (incident, normalized) =
+            super::knowledge_gap_incident("plan_symbol", "Need symbols", "definition_library");
+        assert_eq!(
+            incident.applicability.path_kind.as_deref(),
+            Some("definition")
+        );
+        assert!(normalized);
+        let (incident, _) = super::knowledge_gap_incident("x", "q", "rule_pack");
+        assert_eq!(
+            incident.applicability.path_kind.as_deref(),
+            Some("rule_pack")
+        );
+    }
     #[test]
     fn invalid_retry_outcome_names_every_violated_field() {
         let report = super::RetryOutcome {

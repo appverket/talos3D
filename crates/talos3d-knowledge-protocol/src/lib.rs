@@ -38,6 +38,15 @@ pub fn portable_path_kind(kind: &str) -> Option<&'static str> {
         .find_map(|(k, path)| (*k == kind).then_some(*path))
 }
 
+/// The path kind an agent's spelling of a portable kind names: the wire kind
+/// (`definition_library.v1`), its unversioned stem (`definition_library`) or
+/// the path kind itself (`definition`). Other spellings are not portable kinds.
+pub fn requested_path_kind(kind: &str) -> Option<&'static str> {
+    KINDS.iter().find_map(|(wire, path)| {
+        (*wire == kind || *path == kind || wire.strip_suffix(".v1") == Some(kind)).then_some(*path)
+    })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = constrain_envelope)]
@@ -290,6 +299,18 @@ mod tests {
             "payload":if kind=="recipe.v1" { json!({"body":{"kind":"authoring_script","script":{}}}) } else { json!({}) },
             "applicability":"Protocol test only","limitations":[],"evidence":["Synthetic"],
             "redistribution_rights":"Original synthetic fixture","contains_private_context":false})
+    }
+    #[test]
+    fn agent_spellings_of_a_portable_kind_name_its_path_kind() {
+        for spelling in ["definition_library.v1", "definition_library", "definition"] {
+            assert_eq!(
+                requested_path_kind(spelling),
+                Some("definition"),
+                "{spelling}"
+            );
+        }
+        assert_eq!(requested_path_kind("generation_prior"), Some("prior"));
+        assert_eq!(requested_path_kind("rule_pack"), None);
     }
     fn accepts(value: &Value) -> bool {
         serde_json::from_value::<Asset>(value.clone())
