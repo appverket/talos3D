@@ -1551,7 +1551,7 @@ fn handle_delete_shortcut(
     mut delete_entities_commands: MessageWriter<DeleteEntitiesCommand>,
 ) {
     if face_context.is_some_and(|context| context.is_active())
-        || !ownership.is_idle()
+        || !ownership.keyboard_is_free()
         || (!keys.just_pressed(KeyCode::Delete) && !keys.just_pressed(KeyCode::Backspace))
     {
         return;

@@ -42,9 +42,13 @@ pub enum InputOwnership {
     /// Camera navigation (middle/right mouse, Alt-orbit, Space-pan, scroll-zoom)
     /// remains available.
     Modal(ModalKind),
-    /// The egui UI has focus (palette, property editing, text fields).
-    /// Nothing in the 3D viewport processes input.
+    /// The egui UI has keyboard focus (palette, property editing, text
+    /// fields, an open popup). Nothing in the 3D viewport processes input.
     UiCapture,
+    /// The pointer is over the chrome, which owns it. Viewport pointer input
+    /// is off, but the keyboard is free: what a shortcut does must not depend
+    /// on where the mouse happens to rest (Delete after a toolbar Undo).
+    PointerOverUi,
 }
 
 /// Which modal operation is active.
@@ -68,7 +72,13 @@ impl InputOwnership {
     }
 
     pub fn is_ui_capture(&self) -> bool {
-        matches!(self, Self::UiCapture)
+        matches!(self, Self::UiCapture | Self::PointerOverUi)
+    }
+
+    /// Whether keyboard shortcuts that do not depend on the pointer may run:
+    /// nothing modal is running and no text field or popup has the keyboard.
+    pub fn keyboard_is_free(&self) -> bool {
+        matches!(self, Self::Idle | Self::PointerOverUi)
     }
 }
 
@@ -140,11 +150,11 @@ fn sync_input_ownership(
     let new_ownership = if palette.is_open()
         || property_edit.is_active()
         || chrome_capture.wants_any_keyboard_input()
-        || chrome_capture.wants_any_pointer_input()
         || egui_wants.wants_any_keyboard_input()
-        || egui_wants.wants_any_pointer_input()
     {
         InputOwnership::UiCapture
+    } else if chrome_capture.wants_any_pointer_input() || egui_wants.wants_any_pointer_input() {
+        InputOwnership::PointerOverUi
     } else if handle_state.property_drag_active() {
         InputOwnership::Modal(ModalKind::HandleDrag)
     } else if !transform.is_idle() {

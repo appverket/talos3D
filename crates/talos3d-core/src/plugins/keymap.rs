@@ -540,7 +540,8 @@ pub fn dispatch_command_shortcuts(
     {
         return;
     }
-    if !ownership.map(|o| o.is_idle()).unwrap_or(true) {
+    let ownership = ownership.map(|o| o.clone()).unwrap_or_default();
+    if !ownership.keyboard_is_free() {
         return;
     }
 
@@ -572,8 +573,11 @@ pub fn dispatch_command_shortcuts(
             ShortcutContext::Global | ShortcutContext::Tool => true,
             // Move is also the way out of a drawing tool with a selection.
             // Otherwise M silently does nothing and later clicks keep drawing.
+            // A transform follows the pointer, so it starts only with the
+            // pointer in the viewport.
             ShortcutContext::Select => {
-                (in_select || binding.command_id == "modeling.move")
+                ownership.is_idle()
+                    && (in_select || binding.command_id == "modeling.move")
                     && transform_idle
                     && !face_editing
             }
@@ -641,6 +645,57 @@ mod tests {
             .world()
             .resource::<PendingCommandInvocations>()
             .is_empty());
+    }
+
+    /// With the pointer resting on a panel or the toolbar, the keyboard still
+    /// works: global shortcuts fire, but a transform, which follows the
+    /// pointer, waits for the viewport. A focused text field takes everything.
+    #[test]
+    fn shortcuts_do_not_depend_on_where_the_pointer_rests() {
+        let mut app = App::new();
+        let bindings = [
+            descriptor("core.undo", "Cmd+Z", None),
+            descriptor("modeling.rotate", "R", None),
+        ]
+        .iter()
+        .flat_map(descriptor_bindings)
+        .collect();
+        app.insert_resource(State::new(ActiveTool::Select))
+            .insert_resource(Keymap {
+                bindings,
+                ..Default::default()
+            })
+            .insert_resource(InputOwnership::PointerOverUi)
+            .init_resource::<PendingCommandInvocations>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(Update, dispatch_command_shortcuts);
+        let primary = if cfg!(target_os = "macos") {
+            KeyCode::SuperLeft
+        } else {
+            KeyCode::ControlLeft
+        };
+        let queued = |app: &mut App, keys: &[KeyCode]| {
+            app.world_mut()
+                .insert_resource(PendingCommandInvocations::default());
+            let mut input = ButtonInput::<KeyCode>::default();
+            for key in keys {
+                input.press(*key);
+            }
+            app.world_mut().insert_resource(input);
+            app.update();
+            !app.world()
+                .resource::<PendingCommandInvocations>()
+                .is_empty()
+        };
+        assert!(queued(&mut app, &[primary, KeyCode::KeyZ]), "undo fires");
+        assert!(!queued(&mut app, &[KeyCode::KeyR]), "rotate waits");
+        app.world_mut().insert_resource(InputOwnership::UiCapture);
+        assert!(
+            !queued(&mut app, &[primary, KeyCode::KeyZ]),
+            "text field owns keys"
+        );
+        app.world_mut().insert_resource(InputOwnership::Idle);
+        assert!(queued(&mut app, &[KeyCode::KeyR]), "rotate in the viewport");
     }
 
     #[test]
