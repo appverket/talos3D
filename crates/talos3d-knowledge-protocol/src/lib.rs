@@ -303,7 +303,11 @@ mod tests {
     #[test]
     fn agent_spellings_of_a_portable_kind_name_its_path_kind() {
         for spelling in ["definition_library.v1", "definition_library", "definition"] {
-            assert_eq!(requested_path_kind(spelling), Some("definition"), "{spelling}");
+            assert_eq!(
+                requested_path_kind(spelling),
+                Some("definition"),
+                "{spelling}"
+            );
         }
         assert_eq!(requested_path_kind("generation_prior"), Some("prior"));
         assert_eq!(requested_path_kind("rule_pack"), None);

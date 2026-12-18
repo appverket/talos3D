@@ -1503,10 +1503,16 @@ mod tests {
     fn a_wire_kind_gap_reaches_the_typed_route() {
         let (incident, normalized) =
             super::knowledge_gap_incident("plan_symbol", "Need symbols", "definition_library");
-        assert_eq!(incident.applicability.path_kind.as_deref(), Some("definition"));
+        assert_eq!(
+            incident.applicability.path_kind.as_deref(),
+            Some("definition")
+        );
         assert!(normalized);
         let (incident, _) = super::knowledge_gap_incident("x", "q", "rule_pack");
-        assert_eq!(incident.applicability.path_kind.as_deref(), Some("rule_pack"));
+        assert_eq!(
+            incident.applicability.path_kind.as_deref(),
+            Some("rule_pack")
+        );
     }
     #[test]
     fn invalid_retry_outcome_names_every_violated_field() {
