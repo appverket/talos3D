@@ -192,7 +192,14 @@ pub(crate) fn reframe_plan_clear_of_panels(world: &mut World) {
     world
         .resource_mut::<DraftingWorkspaceState>()
         .reframe_clear_of_panels = false;
-    crate::plugins::command_registry::frame_camera_on_model_quietly(world);
+    match super::plan_cut::plan_content_bounds(world) {
+        Some(bounds) => {
+            crate::plugins::camera::focus_orbit_camera_on_bounds(world, bounds);
+        }
+        None => {
+            crate::plugins::command_registry::frame_camera_on_model_quietly(world);
+        }
+    }
 }
 
 /// Read-only command handler for agent/UI state inspection.
