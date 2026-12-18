@@ -2441,9 +2441,16 @@ pub fn validate_geometry_control_changes(
             .set(parameter.name.clone(), old_value.value.clone());
         let actual = match &final_geometry {
             Some(value) => value,
-            None => final_geometry.insert(physical_geometry_signature(registry, after)?),
+            None => final_geometry.insert((
+                physical_geometry_signature(registry, after)?,
+                plan_symbol_signature(registry, after),
+            )),
         };
-        if *actual == physical_geometry_signature(registry, &without_change)? {
+        // A control that only its plan symbol reads, such as a door's leaf
+        // type or swing, is effective: the plan view draws it.
+        if actual.0 == physical_geometry_signature(registry, &without_change)?
+            && actual.1 == plan_symbol_signature(registry, &without_change)
+        {
             return Err(format!(
                 "Geometry control '{}' does not change the evaluated body in this state. Bind it to the Definition body or mark it as metadata; the edit and dependent opening changes were refused.",
                 parameter.name
@@ -2451,6 +2458,26 @@ pub fn validate_geometry_control_changes(
         }
     }
     Ok(())
+}
+
+/// The evaluated plan-symbol linework of an occurrence, if it has a symbol.
+fn plan_symbol_signature(
+    registry: &dyn crate::plugins::modeling::definition::DefinitionLookup,
+    identity: &OccurrenceIdentity,
+) -> Option<String> {
+    use crate::plugins::modeling::plan_symbol::{resolve_plan_symbol_with, symbol_variables};
+    let definition = registry
+        .effective_definition(&identity.definition_id)
+        .ok()?;
+    let symbol = resolve_plan_symbol_with(|id| registry.get(id), &definition)?;
+    let bounds = component_geometry_profile(registry, identity)
+        .ok()
+        .map(|(bounds, _)| (bounds.min, bounds.max));
+    let variables = symbol_variables(registry, &symbol.id, identity, bounds);
+    Some(format!(
+        "{:?}",
+        symbol.body.plan.as_ref()?.evaluate(&variables)
+    ))
 }
 
 fn physical_geometry_signature(
